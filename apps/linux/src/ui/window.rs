@@ -5,6 +5,7 @@
 //! view (`PinnedSplit`), outside every page.
 
 use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -15,7 +16,8 @@ use pytty_core::window_placement::{PlaceReport, WindowPlace};
 use pytty_core::workspace::WindowState;
 use pytty_core::{
     Action, Appearance, KeyAction, LayoutNode, LayoutNodeKind, MenuBarMode, PaneId, SearchCase,
-    SearchQuery, SearchStatus, SpaceId, SpaceSnapshot, TabId, TabSnapshot, WindowId, WindowSpaces,
+    SearchQuery, SearchStatus, SpaceId, SpaceSnapshot, TabId, TabMoveState, TabSnapshot,
+    Unavailable, WindowId, WindowSpaces, Workspace,
 };
 
 use super::app::{PyTTYApplication, with_ws};
@@ -86,6 +88,8 @@ mod imp {
         /// The submenu "Move to Space" of the tab context menu of all tab views. It gets
         /// its items when the menu opens (`fill_move_to_space`).
         pub move_to_space: OnceCell<gio::Menu>,
+        /// The toasts of the tabs that move to another machine.
+        pub moving: RefCell<HashMap<TabId, adw::Toast>>,
         /// The size of the session when the window was made, for the log at the map.
         pub saved_size: Cell<Option<(f64, f64)>>,
         /// GPU-composited overlay sliding current and neighbor tabs 1:1 with finger swipes.
@@ -3069,9 +3073,9 @@ impl PyTTYWindow {
         ) else {
             return;
         };
+        let machines = with_ws(|ws| machine_moves(ws, id, tab));
         let (spaces, reason) = with_ws(|ws| {
             let all = ws.spaces(id)?;
-            // A tab stays on its machine.
             let has_tab = |space: &&SpaceSnapshot| space.tabs.iter().any(|t| t.id == tab);
             let here = all.spaces.iter().find(has_tab)?;
             let others: Vec<(String, u64)> = all
@@ -3093,6 +3097,105 @@ impl PyTTYWindow {
         .unwrap_or_default();
         let menu = self.imp().move_to_space.get_or_init(gio::Menu::new);
         menus::fill_move_to_space(menu, &spaces, reason.as_deref());
+        menus::append_machine_moves(menu, &machines);
+    }
+
+    /// The tab of the open tab context menu (else of the selected page) goes to `machine`.
+    fn move_menu_tab_to_machine(&self, machine: Option<String>, space: Option<SpaceId>) {
+        let page = self.imp().menu_page.borrow().clone();
+        let page = page.or_else(|| self.tab_view().selected_page());
+        if let Some(tab) = page.as_ref().and_then(tab_of) {
+            self.move_tab_to_machine(tab, machine, space);
+        }
+    }
+
+    /// Moves `tab` to `machine` in this window (`Workspace::move_tab_to_machine`): asks first
+    /// when a program works, and says why when the tab cannot move. The core tells how it goes
+    /// ([`Self::tab_move`]).
+    pub fn move_tab_to_machine(&self, tab: TabId, machine: Option<String>, space: Option<SpaceId>) {
+        let Some(id) = self.id() else { return };
+        let to = machine.as_deref();
+        match with_ws(|ws| ws.move_tab_to_machine_unavailable(tab, id, to)) {
+            None => {}
+            Some(Unavailable::SameMachine) => return,
+            Some(Unavailable::NoMoveCommand) => {
+                self.toast("A tab with a program needs the move command of the machine");
+                return;
+            }
+            Some(reason) => {
+                self.toast(&reason.to_string());
+                return;
+            }
+        }
+        let (question, name) = with_ws(|ws| {
+            (
+                ws.move_tab_to_machine_question(tab, to),
+                ws.machine_name(to),
+            )
+        });
+        let Some(question) = question else {
+            start_tab_move(tab, id, to, space);
+            return;
+        };
+        let dialog = adw::AlertDialog::builder()
+            .heading(format!("Move to {name}?"))
+            .body(question)
+            .close_response("cancel")
+            .default_response("cancel")
+            .build();
+        dialog.add_responses(&[("cancel", "_Cancel"), ("move", "_Move")]);
+        dialog.set_response_appearance("move", adw::ResponseAppearance::Suggested);
+        dialog.connect_response(None, move |_, response| {
+            if response == "move" {
+                start_tab_move(tab, id, machine.as_deref(), space);
+            }
+        });
+        dialog.present(Some(self));
+    }
+
+    /// `WorkspaceEvent::TabMove`: a toast shows until the move ends. Then a toast with a button
+    /// that shows the tab there, or a dialog with the reason of a failure, which can be longer
+    /// than the line of a toast.
+    pub fn tab_move(&self, tab: TabId, title: &str, machine: &str, state: TabMoveState) {
+        let toasts = self.imp().toasts.get().expect("built");
+        let toast = |text: &str| adw::Toast::builder().title(text).use_markup(false).build();
+        if let Some(moving) = self.imp().moving.borrow_mut().remove(&tab) {
+            moving.dismiss();
+        }
+        match state {
+            TabMoveState::Started => {
+                let moving = toast(&format!(
+                    "Moving \u{201c}{title}\u{201d} to {machine}\u{2026}"
+                ));
+                moving.set_timeout(0);
+                self.imp().moving.borrow_mut().insert(tab, moving.clone());
+                toasts.add_toast(moving);
+            }
+            TabMoveState::Done { space } => {
+                let done = toast(&format!("\u{201c}{title}\u{201d} is on {machine}"));
+                done.set_button_label(Some("_Show"));
+                done.connect_button_clicked(move |_| {
+                    if let Some(app) = PyTTYApplication::get()
+                        && with_ws(|ws| ws.select_space(space))
+                    {
+                        app.pump();
+                        let window = with_ws(|ws| ws.window_of_space(space));
+                        if let Some(win) = window.and_then(|id| app.window(id)) {
+                            win.focus_terminal();
+                        }
+                    }
+                });
+                toasts.add_toast(done);
+            }
+            TabMoveState::Failed(reason) => {
+                let dialog = adw::AlertDialog::builder()
+                    .heading(format!("The Tab Did Not Move to {machine}"))
+                    .body(format!("{title}\n\n{reason}"))
+                    .build();
+                dialog.add_responses(&[("close", "_Close")]);
+                dialog.present(Some(self));
+            }
+        }
     }
 
     /// The tab of the open tab context menu (else of the selected page) goes to the end of
@@ -3234,6 +3337,16 @@ impl PyTTYWindow {
                 .activate(|win: &Self, _, param| {
                     if let Some(space) = param.and_then(|p| p.get::<u64>()) {
                         win.move_menu_tab_to_space(SpaceId::from_raw(space));
+                    }
+                })
+                .build(),
+            Entry::builder(menus::TAB_TO_MACHINE)
+                .parameter_type(Some(&<(String, u64)>::static_variant_type()))
+                .activate(|win: &Self, _, param| {
+                    if let Some((machine, space)) = param.and_then(|p| p.get::<(String, u64)>()) {
+                        let machine = Some(machine).filter(|m| !m.is_empty());
+                        let space = (space != 0).then(|| SpaceId::from_raw(space));
+                        win.move_menu_tab_to_machine(machine, space);
                     }
                 })
                 .build(),
@@ -3410,6 +3523,51 @@ fn take_pane_views(page: &adw::TabPage, spare: &mut Vec<PaneView>) {
             spare.push(pane_view);
         }
     }
+}
+
+fn start_tab_move(tab: TabId, window: WindowId, machine: Option<&str>, space: Option<SpaceId>) {
+    if with_ws(|ws| ws.move_tab_to_machine(tab, window, machine, space))
+        && let Some(app) = PyTTYApplication::get()
+    {
+        app.pump();
+    }
+}
+
+/// The other machines in "Move to Space" for `tab`, with their spaces. A machine with no space
+/// that has the name of the space of the tab also has an item that makes one.
+fn machine_moves(ws: &Workspace, window: WindowId, tab: TabId) -> Vec<menus::MachineMoves> {
+    let Some(all) = ws.spaces(window) else {
+        return Vec::new();
+    };
+    let has_tab = |space: &&SpaceSnapshot| space.tabs.iter().any(|t| t.id == tab);
+    let Some(here) = all.spaces.iter().find(has_tab) else {
+        return Vec::new();
+    };
+    let others = ws.machines(window).into_iter();
+    others
+        .filter(|row| row.machine != here.machine)
+        .map(|row| {
+            let there = all.spaces.iter().filter(|s| s.machine == row.machine);
+            let mut spaces: Vec<(String, u64)> = there
+                .clone()
+                .map(|s| (format!("{} {}", s.number, s.name), s.id.get()))
+                .collect();
+            let same = |name: &String| there.clone().any(|s| s.custom_name.as_ref() == Some(name));
+            match &here.custom_name {
+                Some(name) if !same(name) => {
+                    spaces.push((format!("New Space \u{201c}{name}\u{201d}"), 0))
+                }
+                None if spaces.is_empty() => spaces.push(("New Space".to_owned(), 0)),
+                _ => {}
+            }
+            let reason = ws.move_tab_to_machine_unavailable(tab, window, row.machine.as_deref());
+            menus::MachineMoves {
+                name: row.name,
+                machine: row.machine.unwrap_or_default(),
+                spaces: reason.map_or(Ok(spaces), |reason| Err(reason.to_string())),
+            }
+        })
+        .collect()
 }
 
 /// The view where the page of `drop` lands, for `create-window` of the tab view `source`

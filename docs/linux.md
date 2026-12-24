@@ -808,8 +808,13 @@ and no sidebar.
   that is empty. A row has the state symbol of the machine, its name, and `offline` or `...`
   for the connection. A click calls `select_machine`. At
   `WorkspaceEvent::MachineUnreachable` a toast says that the machine does not answer. The
-  spaces list shows only the spaces of the machine on screen, and "Move to Space" lists the
-  same spaces. The preset `machines` checks it (it needs a `tyttyy` binary, see the file).
+  spaces list shows only the spaces of the machine on screen. The preset `machines` checks it (it
+  needs a `tyttyy` binary, see the file).
+- **Move to a machine** (ADR 0038): the drop target of the sidebar takes a tab or an agent row on a
+  row of the machines list. The page of a dragged tab goes back to its view first (`drop_tab` with no
+  space), because the tab stays until the core sends `TabMove`. "Move to Space" of the tab menu has a
+  section for each other machine. `PyTTYWindow::tab_move` shows a toast until the move ends, then a
+  toast with Show, or a dialog with the reason of a failure. The preset `machines-move` checks it.
 - **Look**: the sidebar looks like a part of the terminal, as the sidebar of herdr. The
   colours and the font come from `Workspace::sidebar_look` (`docs/core-api.md`): the
   background with the opacity of the window (`window.opacity`), the text colour, a dim

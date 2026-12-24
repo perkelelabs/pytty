@@ -68,7 +68,7 @@ pub(super) struct RestoreCommandOverride {
 
 /// Static pane launch metadata copied on the UI thread for saving or checkpointing.
 #[derive(Clone, Debug, Default)]
-struct PaneCommandMeta {
+pub(super) struct PaneCommandMeta {
     config_command: Vec<String>,
     config_env: BTreeMap<String, String>,
     launch_command: Option<Vec<String>>,
@@ -81,8 +81,8 @@ struct PaneCommandMeta {
 
 /// Command and environment fields produced by [`decide_saved_command`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct SavedCommand {
-    command: Vec<String>,
+pub(super) struct SavedCommand {
+    pub(super) command: Vec<String>,
     exe: Option<PathBuf>,
     env: BTreeMap<String, String>,
     env_remove: Vec<String>,
@@ -1151,7 +1151,7 @@ impl Workspace {
         }
     }
 
-    fn pane_command_meta(&self, pane: &super::Pane) -> PaneCommandMeta {
+    pub(super) fn pane_command_meta(&self, pane: &super::Pane) -> PaneCommandMeta {
         let profile = self.config.profile(pane.profile.as_deref());
         let config_command = profile
             .and_then(|p| p.command.clone())
@@ -2964,7 +2964,7 @@ fn decide_saved_command(
 /// Query a live session for its working directory, command, and environment diff.
 /// The returned `bool` is `true` when a process-command query was attempted for a live
 /// target PID and failed (e.g. host-agent timeout or protocol < 1.6).
-fn capture_live_pane(
+pub(super) fn capture_live_pane(
     session: &Session,
     cached_cwd: Option<PathBuf>,
     meta: &PaneCommandMeta,

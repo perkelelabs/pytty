@@ -373,6 +373,7 @@ impl Sidebar {
             .list
             .add_controller(agent_drag_source(&agents.targets));
         lists.add_controller(drop_target(
+            &machines,
             &spaces,
             &list,
             &agents.list,
@@ -775,6 +776,18 @@ impl Sidebar {
             Some(i) => Some(self.rows.borrow().get(i)?.row.clone().upcast()),
             None => Some(self.agents_heading.clone().upcast()),
         }
+    }
+
+    /// Row `number` (from 1) of the machines list or of the agents list, for a drag of a debug
+    /// script.
+    pub fn debug_list_row(&self, machines: bool, number: usize) -> Option<gtk::Widget> {
+        let list = if machines {
+            &self.machines.list
+        } else {
+            &self.agents.list
+        };
+        let index = i32::try_from(number.checked_sub(1)?).ok()?;
+        list.row_at_index(index).map(Cast::upcast)
     }
 
     /// The context menu while it is open (debug scripts).
@@ -1673,12 +1686,44 @@ fn agent_drag_source(targets: &Rc<RefCell<Vec<Target>>>) -> gtk::DragSource {
     source
 }
 
-/// The drop target of the sidebar: a space row of this window goes to the place of the
+/// The row of `list` in the machines list at the point `x`, `y` of the lists, and its machine.
+fn machine_row_at(
+    target: &gtk::DropTarget,
+    list: &gtk::ListBox,
+    machines: &[Option<String>],
+    x: f64,
+    y: f64,
+) -> Option<(gtk::ListBoxRow, Option<String>)> {
+    let lists = target.widget().filter(|_| list.is_mapped())?;
+    let at = lists.compute_point(list, &gtk::graphene::Point::new(x as f32, y as f32))?;
+    if !list.contains(f64::from(at.x()), f64::from(at.y())) {
+        return None;
+    }
+    let row = list.row_at_y(at.y() as i32)?;
+    let machine = machines.get(usize::try_from(row.index()).ok()?)?.clone();
+    Some((row, machine))
+}
+
+/// The tab that a drag of `value` moves, if it is one.
+fn dragged_tab(value: &glib::Value) -> Option<TabId> {
+    if let Ok(page) = value.get::<adw::TabPage>() {
+        return page.child().downcast::<TabContent>().ok()?.tab();
+    }
+    if let Ok(SingleTabDrag(raw)) = value.get::<SingleTabDrag>() {
+        return Some(TabId::from_raw(raw));
+    }
+    let AgentTabDrag(raw) = value.get::<AgentTabDrag>().ok()?;
+    Some(TabId::from_raw(raw))
+}
+
+/// The drop target of the sidebar: a tab or an agent row goes to the machine of the row under
+/// the pointer (the core finds the space there), a space row of this window goes to the place of the
 /// row under the pointer, a tab moves to the space of that row, and an agent row moves
 /// its tab to another space row, heading row, or (in grouped order) agent row slot. A tab
 /// that the user drops elsewhere on the sidebar (also over a space row that is scrolled
 /// out) goes back to its place, and opens no new window.
 fn drop_target(
+    machines: &Machines,
     spaces: &Rc<RefCell<Vec<SpaceId>>>,
     list: &gtk::ListBox,
     agents_list: &gtk::ListBox,
@@ -1701,9 +1746,14 @@ fn drop_target(
         let lists = target.widget().and_downcast::<SidebarLists>()?;
         lists.agents_row_at(x, y)
     };
+    let (machine_list, machines) = (&machines.list, &machines.machines);
     // The value of a local drag is there during the motion, so the row can ask the core.
     target.set_preload(true);
     target.connect_motion(glib::clone!(
+        #[strong]
+        machines,
+        #[weak]
+        machine_list,
         #[strong]
         spaces,
         #[strong]
@@ -1718,6 +1768,24 @@ fn drop_target(
         gdk::DragAction::empty(),
         move |target, x, y| {
             let value = target.value();
+            let machine = machine_row_at(target, &machine_list, &machines.borrow(), x, y);
+            if let Some((row, machine)) = machine {
+                list.drag_unhighlight_row();
+                agents_list.drag_unhighlight_row();
+                let tab = value.as_ref().and_then(dragged_tab);
+                let window = window_of(&machine_list);
+                let accepts = tab.zip(window).is_some_and(|(tab, window)| {
+                    let to = machine.as_deref();
+                    with_ws(|ws| ws.move_tab_to_machine_unavailable(tab, window, to)).is_none()
+                });
+                if accepts {
+                    machine_list.drag_highlight_row(&row);
+                } else {
+                    machine_list.drag_unhighlight_row();
+                }
+                return gdk::DragAction::MOVE;
+            }
+            machine_list.drag_unhighlight_row();
             if let Some(row) = space_row_under(target, x, y) {
                 agents_list.drag_unhighlight_row();
                 let space = usize::try_from(row.index())
@@ -1761,15 +1829,22 @@ fn drop_target(
     ));
     target.connect_leave(glib::clone!(
         #[weak]
+        machine_list,
+        #[weak]
         list,
         #[weak]
         agents_list,
         move |_| {
+            machine_list.drag_unhighlight_row();
             list.drag_unhighlight_row();
             agents_list.drag_unhighlight_row();
         }
     ));
     target.connect_drop(glib::clone!(
+        #[strong]
+        machines,
+        #[weak]
+        machine_list,
         #[strong]
         spaces,
         #[strong]
@@ -1783,8 +1858,24 @@ fn drop_target(
         #[upgrade_or]
         false,
         move |target, value, x, y| {
+            machine_list.drag_unhighlight_row();
             list.drag_unhighlight_row();
             agents_list.drag_unhighlight_row();
+            let machine = machine_row_at(target, &machine_list, &machines.borrow(), x, y);
+            if let Some((_, machine)) = machine {
+                let tab = dragged_tab(value);
+                if let Ok(page) = value.get::<adw::TabPage>() {
+                    // Its page stays here until the move ends.
+                    drop_tab(page, None);
+                }
+                let win = machine_list.root().and_downcast::<PyTTYWindow>();
+                if let (Some(tab), Some(win)) = (tab, win) {
+                    // After the page is back in its view.
+                    glib::idle_add_local_once(move || win.move_tab_to_machine(tab, machine, None));
+                    return true;
+                }
+                return false;
+            }
             let space_row = space_row_under(target, x, y)
                 .and_then(|row| usize::try_from(row.index()).ok())
                 .and_then(|i| Some((i, *spaces.borrow().get(i)?)));

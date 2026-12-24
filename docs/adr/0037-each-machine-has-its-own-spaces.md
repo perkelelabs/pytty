@@ -1,6 +1,7 @@
 # Each machine has its own spaces, and the machine on screen is that of the space on screen
 
-Status: accepted. Extends ADR 0030 with a level above the space.
+Status: accepted. Extends ADR 0030 with a level above the space. ADR 0038 moves a tab to another
+machine.
 
 A pane can run on another machine through `tyttyy` (`[[hosts]]`). A program cannot move from
 one machine to another, but the user moves tabs between spaces all the time, because the

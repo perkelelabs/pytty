@@ -1116,7 +1116,16 @@ Each machine has its own spaces, and the spaces list shows those of the selected
   one, with a terminal in your home folder on that machine.
 - New tabs, splits, spaces and windows start on the selected machine. `Ctrl+1` to `Ctrl+9`,
   Next Space and Move Space count its spaces only.
-- A tab cannot move to a space of another machine, because its program cannot move.
+- To move a tab to another machine, drag it onto the machine. A row of the agents list moves its
+  tab in the same way. The tab goes to the space with the same name, and pytty makes the space when
+  the machine has none. A tab of a space that you gave no name goes to the space that you used last
+  there. "Move to Space" in the menu of the tab lists the spaces of all machines, to choose one.
+- A program does not move while it runs. A tab with a shell gets a new shell in the same folder. For a
+  tab with a program, the machine needs a
+  [move command](config.md#the-move-command) (on the Machines page of the settings): it ends the
+  program here and continues it there. An agent such as Claude continues its conversation. pytty asks
+  first when an agent works at the moment, or when the program is not an agent. When the move fails, the
+  tab stays, and pytty says why.
 - The symbol of a machine is the most urgent state of its spaces. The agents list shows the
   agents of the selected space. With **Agents of** set to all windows it shows those of all
   machines, with the name of the machine: `main: website`.

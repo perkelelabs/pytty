@@ -128,7 +128,7 @@
 //! | `tab-click <n> <button>` | Click tab `n` (from 1, as the tab bar shows them) with the mouse button `button` (3: right) through `docker/mouse-click.sh` (COMPOSITOR=x11) |
 //! | `tab-menu <n> [<item>]` | Fill the tab context menu for tab `n` (from 1) of the space on screen, as a right click does; with `item`, run the item of its submenu "Move to Space" with this label |
 //! | `tab-menu-items <what> = <items>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the submenu "Move to Space" of the tab context menu, as it was filled last, has the item labels `items`, as `space-menu-items` writes them |
-//! | `drag <what> tab\|space <n> space <m>` | Drag tab `n` (from 1) of the tab bar or the row of space `n` with the mouse onto the row of space `m` (`0`: the heading of the agents list) through `docker/mouse-drag.sh` (COMPOSITOR=x11), and print `<stem>-check <what>-window: ok\|FAIL`: ok when the window kept its place (the press did not drag the window) |
+//! | `drag <what> tab\|space\|agent <n> space\|machine <m>` | Drag tab `n` (from 1) of the tab bar or row `n` of the spaces or agents list with the mouse onto the row of machine `m` or space `m` (`0`: the heading of the agents list) through `docker/mouse-drag.sh` (COMPOSITOR=x11), and print `<stem>-check <what>-window: ok\|FAIL`: ok when the window kept its place (the press did not drag the window) |
 //! | `drag-from-newest <what> tab <n> space\|tab <m>` | Put the newest window over this one, click its selected tab, drag its tab `n` with the mouse onto the row of space `m` or tab `m` of this window (`docker/mouse-drag-windows.sh`, COMPOSITOR=x11), and print `<stem>-check <what>-window: ok\|FAIL`: ok when the newest window kept its place or closed |
 //! | `row-accepts <what> tab <n> space <m> = yes\|no` | Whether the row of space `m` takes a drop of tab `n` (from 1) of the space on screen: the core can move the tab there. The row highlights during a drag only then |
 //! | `in-newest <step>` | Run `step` on the newest terminal window that the core made, in place of the first window |
@@ -965,6 +965,8 @@ async fn run(win: &PyTTYWindow, script: &str, screenshot: Option<&std::path::Pat
                     let widget = match kind {
                         "tab" => win.debug_tab_widget(number),
                         "space" => win.sidebar().debug_row(number),
+                        "machine" => win.sidebar().debug_list_row(true, number),
+                        "agent" => win.sidebar().debug_list_row(false, number),
                         _ => None,
                     }?;
                     let (x, y) = win.debug_surface_point(&widget, 0.5, 0.5)?;

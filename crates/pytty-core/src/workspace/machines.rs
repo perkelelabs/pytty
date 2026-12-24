@@ -117,7 +117,11 @@ impl Workspace {
     }
 
     /// The space of `machine` that `window` showed last, else its first one.
-    fn space_of_machine(&self, window: WindowId, machine: Option<&str>) -> Option<SpaceId> {
+    pub(super) fn space_of_machine(
+        &self,
+        window: WindowId,
+        machine: Option<&str>,
+    ) -> Option<SpaceId> {
         let w = self.window(window)?;
         let spaces = w.layout.spaces_of_machine(machine).into_iter();
         let mut spaces = spaces.map(|at| w.layout.spaces()[at].id());

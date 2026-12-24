@@ -1,0 +1,50 @@
+# Tabs move to another machine (ADR 0038): a drag of a tab, or of a row of the agents list, onto
+# a row of the machines list, and "Move to Space" of the tab menu. The space is the one with
+# the same name, and pytty makes it when the machine has none. The other machine is a
+# `tyttyy serve` with its own state directory, and the move command is a script that continues
+# each program with an echo. Run with COMPOSITOR=x11, and with a tyttyy binary at
+# /target/tyttyy-bin/tyttyy in the target volume.
+exec mkdir -p ~/alpha ~/far/state ~/far/run ~/far/work ~/.config/pytty ~/.local/bin && cp /target/tyttyy-bin/tyttyy ~/.local/bin/ && chmod 700 ~/far/run
+exec printf '%s\n' '#!/bin/sh' "cd $HOME/far/work" "exec env XDG_STATE_HOME=$HOME/far/state XDG_RUNTIME_DIR=$HOME/far/run HOME=$HOME/far/work $HOME/.local/bin/tyttyy serve" > ~/far/serve; chmod +x ~/far/serve
+exec printf '%s\n' '#!/bin/sh' 'cat > ~/far/asked; sleep 2' '[ -e ~/far/fail ] && { echo "main has no room for the project" >&2; exit 1; }' "echo '{\"panes\":[{\"cwd\":\"/tmp\",\"command\":[\"/bin/sh\",\"-c\",\"printf \\\"\\\\\\\\033]7501;state=idle:app=codex\\\\\\\\033\\\\\\\\\\\\\\\\codex-continues\\\"; exec sleep 600\"]}]}'" > ~/far/move; chmod +x ~/far/move; cat ~/far/move
+exec printf '[[hosts]]\nname = "main"\ntransport = ["%s/far/serve"]\nmove_command = ["%s/far/move"]\n' "$HOME" "$HOME" > ~/.config/pytty/config.toml
+do reload_config
+machines start [pytty-test]|main
+do new_tab
+type PS1='$ '; cd ~/alpha; clear; echo shell-tab\n
+expect shell-tab
+# A tab with a shell, dragged onto the machine: no question, and the screen stays.
+drag tab-to-main tab 2 machine 2
+exec sleep 1
+shot moved
+machines after-tab [pytty-test]|main (idle)
+exec grep -q '"to":"main"' ~/far/asked && echo "machines-move-check asked: ok"
+# An agent that works: a question first.
+do new_tab
+type PS1='$ '; printf '\\e]7501;state=working:app=codex\\e\\\\'; clear; echo codex-here; sleep 600\n
+expect codex-here
+agents agent-here [2 ~ · codex (working)]
+drag agent-to-main agent 1 machine 2
+exec sleep 0.5
+shot question
+exec xdotool key Tab Return
+exec sleep 0.7
+shot moving
+exec sleep 2.5
+shot agent-moved
+machine-click 2
+expect codex-continues
+shot there
+# The tab menu names the spaces of the other machine.
+machine-click 1
+tab-menu 1
+tab-menu-items menu = (Needs 2 or more spaces)|1 tmp
+exec touch ~/far/fail
+do new_tab
+type PS1='$ '; clear; echo stays-here\n
+expect stays-here
+drag failure tab 2 machine 2
+exec sleep 2.5
+shot failed
+exec xdotool key Escape
+check-text still-here stays-here

@@ -126,6 +126,9 @@ pub struct HostConfig {
     pub name: String,
     /// Transport command; defaults to `["ssh", "<name>", "tyttyy", "serve"]`.
     pub transport: Option<Vec<String>>,
+    /// The program of this computer that moves the programs of a tab to this machine and back
+    /// (ADR 0038). Without it only tabs with no program can move.
+    pub move_command: Option<Vec<String>>,
     /// Attempt UDP transport upgrade after SSH handshake.
     pub udp: bool,
     /// Predictive echo latency threshold in milliseconds.
@@ -137,6 +140,7 @@ impl Default for HostConfig {
         Self {
             name: String::new(),
             transport: None,
+            move_command: None,
             udp: true,
             predictive_echo_ms: 50,
         }

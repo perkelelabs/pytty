@@ -18,6 +18,7 @@ mod focus_history;
 mod insert_path;
 mod link_opening;
 mod machines;
+mod move_machine;
 mod navigation;
 mod processes;
 mod relaunch;
@@ -86,6 +87,16 @@ pub enum WorkspaceEvent {
     MachineUnreachable {
         window: WindowId,
         machine: String,
+    },
+    /// The move of a tab to another machine ([`Workspace::move_tab_to_machine`]) started or
+    /// ended: tell the user. `title` is the title of the tab, `machine` the name of the target
+    /// for people.
+    TabMove {
+        window: WindowId,
+        tab: TabId,
+        title: String,
+        machine: String,
+        state: TabMoveState,
     },
     /// An event from a pane's session (title, bell, notification, clipboard write, exit).
     Pane {
@@ -228,6 +239,7 @@ pub use insert_path::{
     InsertPath, MAX_PATH_ITEMS, PathCompletion, PathItem, PathItemKind, PathList,
 };
 pub use machines::{MachineLink, MachineRow};
+pub use move_machine::TabMoveState;
 pub use navigation::{SidebarItem, SidebarNavigation};
 pub use processes::{MigrationReport, SessionBackend};
 pub use restore::{
@@ -448,8 +460,16 @@ pub enum Unavailable {
     LastSpace,
     /// Next Machine, Previous Machine: the config names no other machine.
     NoMachines,
-    /// Move Tab to Space: the space is on another machine, and a program cannot move there.
+    /// Move Tab to Space: the space is on another machine
+    /// ([`Workspace::move_tab_to_machine`] moves a tab there).
     OtherMachine,
+    /// Move Tab to Machine: the tab is on this machine.
+    SameMachine,
+    /// Move Tab to Machine: a program runs in the tab, and the config has no
+    /// `[[hosts]] move_command` for the machine.
+    NoMoveCommand,
+    /// Move Tab to Machine: the tab moves already.
+    Moving,
 }
 
 impl fmt::Display for Unavailable {
@@ -487,6 +507,9 @@ impl fmt::Display for Unavailable {
             Self::FewerSpaces(n) => return write!(f, "Needs {n} or more spaces"),
             Self::NoMachines => "Needs another machine",
             Self::OtherMachine => "The space is on another machine",
+            Self::SameMachine => "The tab is on this machine",
+            Self::NoMoveCommand => "Needs a move command for the machine",
+            Self::Moving => "The tab moves to another machine",
             Self::SameSpace => "The tab is in this space",
             Self::TmuxTab => "Not for a tmux tab",
             Self::FirstSpace => "The space is first",
@@ -741,6 +764,8 @@ pub struct Workspace {
     shows_machines: bool,
     /// The connection to each other machine at the last look, for `spaces_revision`.
     machine_links: Vec<(String, MachineLink)>,
+    /// The tabs on their way to another machine.
+    moves: move_machine::TabMoves,
     /// The program names of the panes, for the agents list.
     agent_panes: agents::AgentPanes,
     /// Debounced background writer that keeps `session.toml` current while running.
@@ -842,6 +867,7 @@ impl Workspace {
             shows_spaces: false,
             shows_machines: false,
             machine_links: Vec::new(),
+            moves: Default::default(),
             agent_panes: Default::default(),
             checkpoint: restore::Checkpointer::default(),
             checkpoint_dirty: false,
@@ -4057,6 +4083,7 @@ impl Workspace {
         self.take_installed_build();
         self.take_space_names();
         self.check_machine_links();
+        self.take_tab_moves();
         let mut exited = Vec::new();
         let mut links = Vec::new();
         let mut moved = Vec::new();
@@ -4148,7 +4175,9 @@ impl Workspace {
             self.open_link_of(pane, event);
         }
         for (pane, status) in exited {
-            self.program_ended(pane, status);
+            if !self.ended_in_move(pane, status) {
+                self.program_ended(pane, status);
+            }
         }
         self.poll_tmux();
         for window in regroup {

@@ -1132,7 +1132,7 @@ fn host_has_command(name: &str) -> bool {
 }
 
 #[cfg_attr(not(unix), allow(dead_code))]
-fn wrap_host_path(cmd: Vec<String>) -> Vec<String> {
+pub(super) fn wrap_host_path(cmd: Vec<String>) -> Vec<String> {
     // Ensure ~/.local/bin and /usr/local/bin are searchable on the host even when
     // flatpak-spawn --host inherits a minimal PATH.
     let mut argv = vec![

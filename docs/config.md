@@ -520,12 +520,14 @@ the sidebar:
 [[hosts]]
 name = "main"
 transport = ["peti", "connect", "main"]
+move_command = ["peti-sync", "move"]
 ```
 
 | Key | Default | Meaning |
 |---|---|---|
 | `name` | | The name in the machines list, and for `pytty new-tab --host` |
 | `transport` | `["ssh", "<name>", "tyttyy", "serve"]` | The command that connects its stdin and stdout to `tyttyy serve` on the machine |
+| `move_command` | | The command of this computer that moves the programs of a tab to the machine and back. Without it, only a tab with no program can move |
 | `udp` | `true` | Change to UDP after the SSH handshake. Not used with `transport` |
 | `predictive_echo_ms` | `50` | Show typed text before the machine echoes it, from this latency |
 
@@ -534,6 +536,34 @@ transport = ["peti", "connect", "main"]
 - When the machine does not answer, no terminal opens, and pytty says so.
 - When the connection ends, pytty connects again until the machine answers, and then sends what
   you typed in the meantime. Restored panes wait for the machine in the same way.
+
+### The move command
+
+A program cannot move while it runs. When the user moves a tab to another machine, pytty starts
+the move command on this computer. The command ends the programs of the tab, brings their files to
+the other machine, and says how each one continues there. It gets one JSON object on stdin:
+
+```json
+{"from": null, "to": "main", "panes": [
+  {"pid": 4242, "session": "1a2b", "cwd": "/home/me/site", "command": ["claude"]}]}
+```
+
+- `from` and `to` are names of `[[hosts]]`, and `null` is this computer. Between two other machines,
+  pytty uses the command of `to`.
+- `pid` is the first process of the pane, on the machine of the pane, or `null` when it ended. `session` is its `tyttyy`
+  session or `null`. `cwd` can be `null`. `command` is empty when only a shell runs, and always for a
+  pane of another machine.
+
+The answer on stdout has an item for each pane, in the same order:
+
+```json
+{"panes": [{"cwd": "/home/me/site", "command": ["claude", "--resume", "0eb3"]}]}
+```
+
+With no `command`, a shell starts in `cwd`. A shell also starts when the command ends. When the move
+is not possible, the command exits with a status that is not 0, and pytty shows the last line of
+its stderr. If it ended programs before that, it can print the answer with `back` in the place of
+`command`: the commands that continue the programs where they were.
 
 ## Importing from iTerm2
 

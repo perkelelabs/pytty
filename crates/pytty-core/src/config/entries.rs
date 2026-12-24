@@ -293,6 +293,12 @@ const MACHINE_FIELDS: &[EntryField] = &[
         "The command that connects to tyttyy on the machine, such as peti connect main. Empty: ssh with the name.",
         EntryFieldKind::Command,
     ),
+    field(
+        "move_command",
+        "Move command",
+        "The command of this computer that moves the programs of a tab to the machine and back, such as peti-sync move. Empty: only tabs with no program can move.",
+        EntryFieldKind::Command,
+    ),
 ];
 
 impl EntryKind {
@@ -688,9 +694,12 @@ impl Config {
                 .try_into::<LinkOpenConfig>()
                 .map(|rule| check_open_rule(&rule)),
             EntryKind::Machine => table.try_into::<HostConfig>().map(|host| {
-                let command = kind.fields().iter().position(|f| f.key == "transport");
-                let command = command.and_then(|i| values.get(i)?.as_deref());
-                check_machine(&host, command.unwrap_or_default())
+                let command = |key| {
+                    let at = kind.fields().iter().position(|f| f.key == key);
+                    let command = at.and_then(|i| values.get(i)?.as_deref());
+                    (key, command.unwrap_or_default())
+                };
+                check_machine(&host, [command("transport"), command("move_command")])
             }),
         };
         match problems {
@@ -779,8 +788,11 @@ impl ConfigFile {
     }
 }
 
-/// What is wrong with a machine whose form has the command line `command`.
-fn check_machine(host: &HostConfig, command: &str) -> Vec<(&'static str, String)> {
+/// What is wrong with a machine whose form has the command lines `commands`, with their keys.
+fn check_machine(
+    host: &HostConfig,
+    commands: [(&'static str, &str); 2],
+) -> Vec<(&'static str, String)> {
     let mut problems = Vec::new();
     match host.name.trim() {
         "" => problems.push(("name", "The machine needs a name".to_owned())),
@@ -791,9 +803,10 @@ fn check_machine(host: &HostConfig, command: &str) -> Vec<(&'static str, String)
         }
         _ => {}
     }
-    if !command.trim().is_empty() && words_of_line(command).is_none() {
-        let message = "A quote in this command does not end";
-        problems.push(("transport", message.to_owned()));
+    for (key, command) in commands {
+        if !command.trim().is_empty() && words_of_line(command).is_none() {
+            problems.push((key, "A quote in this command does not end".to_owned()));
+        }
     }
     problems
 }
@@ -1124,6 +1137,8 @@ text = "$0"
         assert_eq!(problem(&[("name", "-oProxyCommand=x")]), Some("name"));
         let open_quote = [("name", "a"), ("transport", "ssh 'a")];
         assert_eq!(problem(&open_quote), Some("transport"));
+        let open_quote = [("name", "a"), ("move_command", "x 'a")];
+        assert_eq!(problem(&open_quote), Some("move_command"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

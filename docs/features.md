@@ -135,7 +135,8 @@ on macOS, Windows and Linux. Tiers drive milestone order (see [roadmap.md](roadm
   row's context menu (macOS).
   On Linux, a machines list above the spaces shows this computer and the other machines of
   `[[hosts]]` that run `tyttyy`. Each machine has its own spaces, and new tabs start on the
-  machine on screen (ADR 0037).
+  machine on screen (ADR 0037). A tab dropped on a machine moves there, and its agents continue
+  their conversations (ADR 0038).
   Below the spaces, the sidebar shows the agents list: one row for each agent pane, with
   its state, its place (on Linux the title of the tab has its own line in the priority
   order) and the name of its program, grouped under a heading row for each

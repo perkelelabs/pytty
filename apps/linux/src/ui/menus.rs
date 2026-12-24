@@ -597,6 +597,45 @@ pub const TAB_TO_SPACE: &str = "tab-to-space";
 /// cannot move.
 pub const NOT_AVAILABLE: &str = "not-available";
 
+/// The window action of an item of "Move to Space" for another machine: its target is the name
+/// of the machine (empty: this computer) and the id of the space (0: the space with the name
+/// of the space of the tab).
+pub const TAB_TO_MACHINE: &str = "tab-to-machine";
+
+/// Another machine in the submenu "Move to Space".
+pub struct MachineMoves {
+    /// The heading.
+    pub name: String,
+    /// The first part of the target of [`TAB_TO_MACHINE`].
+    pub machine: String,
+    /// The labels and the ids of the spaces, or the reason why the tab cannot move there.
+    pub spaces: Result<Vec<(String, u64)>, String>,
+}
+
+/// Adds a section to the submenu "Move to Space" for each machine in `machines`.
+pub fn append_machine_moves(menu: &gio::Menu, machines: &[MachineMoves]) {
+    for machine in machines {
+        let section = gio::Menu::new();
+        match &machine.spaces {
+            Ok(spaces) => {
+                for (label, space) in spaces {
+                    let item = gio::MenuItem::new(Some(&menu_label(label)), None);
+                    item.set_action_and_target_value(
+                        Some(&format!("win.{TAB_TO_MACHINE}")),
+                        Some(&(machine.machine.as_str(), *space).to_variant()),
+                    );
+                    section.append_item(&item);
+                }
+            }
+            Err(reason) => section.append(
+                Some(&menu_label(reason)),
+                Some(&format!("win.{NOT_AVAILABLE}")),
+            ),
+        }
+        menu.append_section(Some(&menu_label(&machine.name)), &section);
+    }
+}
+
 /// Fills the submenu "Move to Space" of the tab context menu: an item for each space in
 /// `spaces` (the label and the id), or, when `reason` says why the tab cannot move, one
 /// dimmed item with the reason.

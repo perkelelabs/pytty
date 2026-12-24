@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use pytty_core::{
     Action, Config, Direction, GridSize, HostConfig, MachineLink, Notify, ProgramState, Session,
-    SessionConfig, SpawnOptions, Unavailable, Workspace, WorkspaceEvent,
+    SessionConfig, SpawnOptions, TabMoveState, Unavailable, Workspace, WorkspaceEvent,
 };
 use pytty_pty::PtySize;
 use pytty_pty::tyttyy::{Role, TyttyyConnection};
@@ -133,6 +133,7 @@ fn workspace_hosts_config_and_predictive_echo() {
     cfg.restore.processes = false;
     cfg.hosts.push(HostConfig {
         name: "remote-sim".into(),
+        move_command: None,
         transport: Some(vec![bin.clone(), "serve".into()]),
         udp: false,
         predictive_echo_ms: 50,
@@ -378,6 +379,7 @@ fn tyttyy_remote_udp_bridge_through_workspace() {
     cfg.restore.processes = false;
     cfg.hosts.push(HostConfig {
         name: "loopback".into(),
+        move_command: None,
         transport: Some(vec![bin, "127.0.0.1".into(), "serve".into()]),
         udp: true,
         predictive_echo_ms: 50,
@@ -1005,6 +1007,7 @@ impl Network {
         config.restore.processes = false;
         config.hosts.push(HostConfig {
             name: "far".into(),
+            move_command: None,
             transport: Some(vec!["/bin/sh".into(), "-c".into(), script]),
             udp: false,
             predictive_echo_ms: 50,
@@ -1211,7 +1214,7 @@ fn each_machine_has_its_own_spaces() {
     }
     assert!(ws.perform(Action::NextSpace, pane).unwrap());
 
-    // A program cannot move to another machine.
+    // A move to another space keeps the machine.
     let all = ws.spaces(win).unwrap();
     let tab = all.spaces[1].tabs[0].id;
     let local = all.spaces[0].id;
@@ -1252,6 +1255,154 @@ fn each_machine_has_its_own_spaces() {
     }
     assert_eq!(spaces_of(&ws, win), [(None, 1, 2, true)]);
     assert_eq!(names(&ws), [(None, true), (far, false)]);
+}
+
+/// Polls until the move of a tab ends, and gives its result.
+fn wait_for_move(ws: &mut Workspace) -> TabMoveState {
+    let start = Instant::now();
+    loop {
+        for event in ws.poll_events() {
+            match event {
+                WorkspaceEvent::TabMove { state, .. } if state != TabMoveState::Started => {
+                    return state;
+                }
+                _ => {}
+            }
+        }
+        assert!(start.elapsed() < Duration::from_secs(15), "no result");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The user names and the numbers of tabs of the spaces, with their machine.
+fn named_spaces(
+    ws: &Workspace,
+    win: pytty_core::WindowId,
+) -> Vec<(Option<String>, Option<String>, usize)> {
+    let spaces = ws.spaces(win).unwrap().spaces.into_iter();
+    spaces
+        .map(|s| (s.machine, s.custom_name, s.tabs.len()))
+        .collect()
+}
+
+#[test]
+fn a_tab_moves_to_another_machine_and_back() {
+    let Ok(bin) = find_tyttyy_bin() else {
+        eprintln!("skipping: tyttyy binary not present");
+        return;
+    };
+    let state = TempState::new("move");
+    let network = Network::new(&state);
+    network.connect();
+    let mut config = network.config(&bin);
+    config.window.confirm_close = false;
+    config.window.undo_close_seconds = 0;
+    config.terminal.command = vec!["/bin/sh".into()];
+    // The move command ends the program and continues it with the name of the target.
+    let script = state.dir.join("move");
+    let asked = state.dir.join("asked");
+    std::fs::write(
+        &script,
+        format!(
+            r#"question=$(cat); echo "$question" >> {asked}
+to=$(echo "$question" | sed 's/.*"to":\("[a-z]*"\|null\).*/\1/; s/"//g')
+for pid in $(echo "$question" | grep -o '"pid":[0-9]*' | cut -d: -f2); do kill -9 $pid; done
+if [ -e {fail} ]; then
+  echo '{{"panes":[{{"back":["/bin/sh","-c","echo CONTINUES-HERE; cat"]}}]}}'
+  echo 'the disk is full' >&2; exit 1
+fi
+echo '{{"panes":[{{"cwd":"/tmp","command":["/bin/sh","-c","echo MOVED-TO-'$to' $PWD; cat"]}}]}}'
+"#,
+            asked = asked.display(),
+            fail = state.dir.join("fail").display(),
+        ),
+    )
+    .unwrap();
+    let command = vec!["/bin/sh".to_owned(), script.display().to_string()];
+    let program = SpawnOptions {
+        command: Some(vec!["/bin/sh".into(), "-c".into(), "cat".into()]),
+        ..SpawnOptions::default()
+    };
+    // A window with a shell in its first space, and a program in the space `active`.
+    let open = |config: Config| {
+        let mut ws = workspace_with_machines(config);
+        let win = ws.open_window(None).unwrap();
+        wait_for_link(&mut ws, win, MachineLink::Connected);
+        let first = ws.focused_pane(win).unwrap();
+        let here = ws.new_space(first, &program, Some("active".into()));
+        (ws, win, first, here.unwrap().unwrap())
+    };
+    let far = Some("far".to_owned());
+    let named = |machine: &Option<String>, tabs| (machine.clone(), Some("active".to_owned()), tabs);
+
+    // A program needs the move command; a shell does not.
+    let (mut ws, win, first, here) = open(config.clone());
+    let why = |ws: &Workspace, tab, machine| ws.move_tab_to_machine_unavailable(tab, win, machine);
+    let needs = Some(Unavailable::NoMoveCommand);
+    assert_eq!(why(&ws, here.tab, Some("far")), needs);
+    assert_eq!(why(&ws, here.tab, None), Some(Unavailable::SameMachine));
+    assert!(!ws.move_tab_to_machine(here.tab, win, Some("far"), None));
+    let shell = ws.tab_showing(first).unwrap();
+    assert!(ws.move_tab_to_machine(shell, win, Some("far"), None));
+    let result = wait_for_move(&mut ws);
+    assert!(matches!(result, TabMoveState::Done { .. }), "{result:?}");
+    let unnamed = (far.clone(), None, 1);
+    assert_eq!(named_spaces(&ws, win), [named(&None, 1), unnamed]);
+    drop(ws);
+    config.hosts[0].move_command = Some(command);
+    let (mut ws, win, first, here) = open(config);
+    let why = |ws: &Workspace, tab, machine| ws.move_tab_to_machine_unavailable(tab, win, machine);
+
+    // A failure continues the program here.
+    std::fs::write(state.dir.join("fail"), "").unwrap();
+    assert!(ws.move_tab_to_machine(here.tab, win, Some("far"), None));
+    assert_eq!(why(&ws, here.tab, Some("far")), Some(Unavailable::Moving));
+    let failed = TabMoveState::Failed("the disk is full".into());
+    assert_eq!(wait_for_move(&mut ws), failed);
+    let pane = ws.space_pane(here.space).unwrap();
+    let text = |ws: &Workspace, pane| ws.session_handle(pane).unwrap();
+    wait_for_text(&text(&ws, pane), "CONTINUES-HERE", Duration::from_secs(5));
+    assert_eq!(named_spaces(&ws, win)[1..], [named(&None, 1)]);
+    std::fs::remove_file(state.dir.join("fail")).unwrap();
+
+    // The tab goes to a new space with the name of its space, and the screen stays.
+    ws.focus_pane(first);
+    assert!(ws.move_tab_to_machine(here.tab, win, Some("far"), None));
+    let TabMoveState::Done { space } = wait_for_move(&mut ws) else {
+        panic!("the move failed");
+    };
+    assert_eq!(named_spaces(&ws, win)[1..], [named(&far, 1)]);
+    assert_eq!(ws.focused_pane(win), Some(first));
+    let there = ws.space_pane(space).unwrap();
+    assert_eq!(machine_of(&ws, there), far);
+    wait_for_text(
+        &text(&ws, there),
+        "MOVED-TO-far /tmp",
+        Duration::from_secs(5),
+    );
+
+    // The next one finds the space by its name, and a space that the user chose wins.
+    let next = ws.new_space(first, &program, Some("Active".into()));
+    let next = next.unwrap().unwrap();
+    assert!(ws.move_tab_to_machine(next.tab, win, Some("far"), None));
+    assert_eq!(wait_for_move(&mut ws), TabMoveState::Done { space });
+    assert_eq!(named_spaces(&ws, win)[1..], [named(&far, 2)]);
+    let home = ws.space_showing(first).unwrap();
+    let tab = ws.tab_showing(there).unwrap();
+    assert!(ws.move_tab_to_machine(tab, win, None, Some(home)));
+    assert_eq!(wait_for_move(&mut ws), TabMoveState::Done { space: home });
+    assert_eq!(named_spaces(&ws, win), [(None, None, 2), named(&far, 1)]);
+    let back = ws.spaces(win).unwrap().spaces[0].active_tab;
+    assert_eq!(back, 1, "the moved tab is the active one of its space");
+    let back = ws.space_pane(home).unwrap();
+    assert_eq!(machine_of(&ws, back), None);
+    wait_for_text(
+        &text(&ws, back),
+        "MOVED-TO-null /tmp",
+        Duration::from_secs(5),
+    );
+    let asked = std::fs::read_to_string(asked).unwrap();
+    assert!(asked.contains(r#""from":"far","to":null"#), "{asked}");
 }
 
 #[test]
@@ -1332,6 +1483,7 @@ fn a_real_machine_continues_after_its_transport_ends() {
     config.restore.processes = false;
     config.hosts.push(HostConfig {
         name: "real".into(),
+        move_command: None,
         transport: Some(vec!["/bin/sh".into(), "-c".into(), script]),
         ..HostConfig::default()
     });

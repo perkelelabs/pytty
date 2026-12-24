@@ -859,6 +859,18 @@ impl PyTTYApplication {
                     win.toast(&format!("{machine} does not answer"));
                 }
             }
+            WorkspaceEvent::TabMove {
+                window,
+                tab,
+                title,
+                machine,
+                state,
+            } => {
+                let win = self.window(window).or_else(|| self.main_window());
+                if let Some(win) = win {
+                    win.tab_move(tab, &title, &machine, state);
+                }
+            }
             WorkspaceEvent::ShowFind { pane } => {
                 if let Some(win) = self.window_of(pane) {
                     win.show_find(pane);
