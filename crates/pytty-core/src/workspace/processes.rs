@@ -71,6 +71,10 @@ pub(super) struct Processes {
     /// While restoring: local `tyttyy` sessions tagged with `pytty_pane` waiting to be shown again.
     #[cfg(unix)]
     pub(super) detached_tyttyy: Vec<(String, PaneId)>,
+    /// Sessions that started elsewhere and wait for a tab ([`Workspace::show_new_sessions`]).
+    pub(super) new_sessions: Vec<(String, String)>,
+    /// `[restore] show_new_sessions` started the connections to the machines.
+    pub(super) follows_machines: bool,
     /// Active `tyttyy serve` connections keyed by host name (`"local"` or `[[hosts]]` name).
     pub(super) tyttyy_hosts: BTreeMap<String, Arc<pytty_pty::tyttyy::TyttyyConnection>>,
     /// After a machine did not answer: until then a new tab for one that is not connected
@@ -170,7 +174,7 @@ impl Workspace {
     /// Start the connections to the machines of the config, and keep them: the machines list
     /// shows which ones answer, and a new tab must not wait for ssh.
     pub(super) fn connect_machines(&mut self) {
-        if self.shows_machines {
+        if self.shows_machines || self.shows_new_sessions() {
             let hosts = self.config.hosts.iter().map(|host| host.name.clone());
             for host in hosts.filter(|host| host != "local").collect::<Vec<_>>() {
                 match self.remote_connection(&host) {

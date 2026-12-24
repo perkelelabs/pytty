@@ -41,6 +41,9 @@ pytty on another computer opened there (`[[hosts]]`), and those of `tyttyy spawn
 space with the name of its directory. A session has one size: that of the program that the user used
 last. When the last browser goes, the sessions of others get back the size that they had.
 
+For the other direction, a tab in pytty for each terminal that starts here, turn on
+[Show terminals opened elsewhere](user-guide.md#terminals-opened-elsewhere) there.
+
 ## Phone
 
 Add the page to the home screen: it then opens without the bars of the browser.

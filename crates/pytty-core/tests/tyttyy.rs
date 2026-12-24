@@ -1616,3 +1616,231 @@ fn a_pane_of_this_computer_reads_paths_as_they_are() {
     let pane = ws.focused_pane(win).unwrap();
     assert!(!ws.send_files(pane, vec![FileToSend::Path("/etc/hosts".into())]));
 }
+
+/// Polls until `done`, as a frontend does.
+fn poll_until(ws: &mut Workspace, what: &str, mut done: impl FnMut(&Workspace) -> bool) {
+    let start = Instant::now();
+    while !done(ws) {
+        assert!(start.elapsed() < Duration::from_secs(10), "no {what}");
+        thread::sleep(Duration::from_millis(20));
+        ws.poll_events();
+    }
+}
+
+/// Polls long enough for a wrong tab to show.
+fn poll_for_a_while(ws: &mut Workspace) {
+    for _ in 0..50 {
+        thread::sleep(Duration::from_millis(20));
+        ws.poll_events();
+    }
+}
+
+fn tab_count(ws: &Workspace, window: pytty_core::WindowId) -> usize {
+    let spaces = ws.spaces(window).unwrap().spaces;
+    spaces.iter().map(|space| space.tabs.len()).sum()
+}
+
+/// A terminal of another client, as the web version starts it.
+fn start_elsewhere(conn: &Arc<TyttyyConnection>) -> String {
+    let command = ["/bin/sh".into(), "-c".into(), "echo ELSEWHERE; cat".into()];
+    let size = PtySize::new(80, 24);
+    let started = conn.spawn_and_attach(None, &command, None, &[], size, &[]);
+    started.unwrap().0
+}
+
+fn following(mut config: Config) -> Config {
+    config.restore.show_new_sessions = true;
+    // Not `enable_local_tyttyy`: "far" is the `tyttyy` of this computer too.
+    config.restore.processes = true;
+    config.window.confirm_close = false;
+    config.window.undo_close_seconds = 0;
+    config.terminal.command = vec!["/bin/sh".into(), "-c".into(), "cat".into()];
+    config
+}
+
+#[test]
+fn a_terminal_that_starts_elsewhere_gets_a_tab() {
+    let Ok(bin) = find_tyttyy_bin() else {
+        eprintln!("skipping: tyttyy binary not present");
+        return;
+    };
+    let state = TempState::new("follow");
+    let network = Network::new(&state);
+    network.connect();
+    let web = TyttyyConnection::connect("local", vec![bin.clone(), "serve".into()]).unwrap();
+    let before = start_elsewhere(&web);
+
+    for machines in [true, false] {
+        let (mut ws, _) = Workspace::new(following(network.config(&bin)), Arc::new(|_: Notify| {}));
+        ws.set_shows_spaces(true);
+        ws.set_shows_machines(machines);
+        let win = ws.open_window(None).unwrap();
+        let focused = ws.focused_pane(win).unwrap();
+        // What ran before the start.
+        poll_until(&mut ws, "tab of the old session", |ws| {
+            tab_count(ws, win) == 2
+        });
+        // What starts while pytty runs.
+        let id = start_elsewhere(&web);
+        poll_until(&mut ws, "tab of the new session", |ws| {
+            tab_count(ws, win) == 3
+        });
+        poll_for_a_while(&mut ws);
+        assert_eq!(tab_count(&ws, win), 3, "a session has two tabs");
+        assert_eq!(ws.focused_pane(win), Some(focused), "the view changed");
+
+        let spaces = ws.spaces(win).unwrap().spaces;
+        assert_eq!(spaces.len(), 2, "both are in the space of the machine");
+        assert_eq!(spaces[1].machine.as_deref(), machines.then_some("far"));
+        let pane = spaces[1].tabs[1].focused;
+        let session = ws.session(pane).unwrap();
+        assert_eq!(session.tyttyy_identity(), Some(("far".into(), id.clone())));
+        assert_eq!(session.tyttyy_role(), Some(Role::Writer));
+        wait_for_text(session, "ELSEWHERE", Duration::from_secs(5));
+        assert!(session.send_typed_bytes(b"typed-here\r"));
+        wait_for_text(session, "typed-here", Duration::from_secs(5));
+
+        // It ends for both, and does not come back.
+        ws.close_pane(pane);
+        poll_until(&mut ws, "end of the session", |_| {
+            let list = web.sessions().unwrap();
+            !list
+                .iter()
+                .any(|s| s.id == id && s.state == pytty_pty::tyttyy::SessionLifecycle::Running)
+        });
+        poll_for_a_while(&mut ws);
+        assert_eq!(tab_count(&ws, win), 2);
+        // A quit leaves the terminals of the others running.
+        ws.save_session(&state.dir.join("saved"), false).unwrap();
+        drop(ws);
+        thread::sleep(Duration::from_millis(300));
+        let list = web.sessions().unwrap();
+        let old = list.iter().find(|s| s.id == before).unwrap();
+        assert_eq!(old.state, pytty_pty::tyttyy::SessionLifecycle::Running);
+    }
+}
+
+#[test]
+fn own_and_closed_terminals_get_no_second_tab() {
+    let Ok(bin) = find_tyttyy_bin() else {
+        eprintln!("skipping: tyttyy binary not present");
+        return;
+    };
+    let state = TempState::new("follow-own");
+    let network = Network::new(&state);
+    network.connect();
+    let mut config = following(network.config(&bin));
+    config.window.undo_close_seconds = 60;
+    let mut ws = workspace_with_machines(config);
+    let win = ws.open_window(None).unwrap();
+    wait_for_link(&mut ws, win, MachineLink::Connected);
+    assert!(ws.select_machine(win, Some("far")).unwrap());
+    let pane = ws.focused_pane(win).unwrap();
+    assert!(ws.perform(Action::NewTab, pane).unwrap());
+    poll_for_a_while(&mut ws);
+    assert_eq!(tab_count(&ws, win), 3);
+
+    // Closed with Undo Close: the program still runs, also when the host tells it again.
+    let pane = ws.focused_pane(win).unwrap();
+    assert!(ws.perform(Action::CloseTab, pane).unwrap());
+    network.lose();
+    network.connect();
+    poll_for_a_while(&mut ws);
+    wait_for_link(&mut ws, win, MachineLink::Connected);
+    poll_for_a_while(&mut ws);
+    assert_eq!(tab_count(&ws, win), 2);
+    let pane = ws.focused_pane(win).unwrap();
+    assert!(ws.perform(Action::UndoClose, pane).unwrap());
+    assert_eq!(tab_count(&ws, win), 3);
+}
+
+#[test]
+fn a_terminal_that_starts_while_the_network_is_away_gets_a_tab_later() {
+    let Ok(bin) = find_tyttyy_bin() else {
+        eprintln!("skipping: tyttyy binary not present");
+        return;
+    };
+    let state = TempState::new("follow-lost");
+    let network = Network::new(&state);
+    network.connect();
+    let mut ws = workspace_with_machines(following(network.config(&bin)));
+    let win = ws.open_window(None).unwrap();
+    wait_for_link(&mut ws, win, MachineLink::Connected);
+    network.lose();
+    poll_for_a_while(&mut ws);
+    let web = TyttyyConnection::connect("local", vec![bin, "serve".into()]).unwrap();
+    start_elsewhere(&web);
+    poll_for_a_while(&mut ws);
+    assert_eq!(tab_count(&ws, win), 1);
+    network.connect();
+    poll_until(&mut ws, "tab after the reconnect", |ws| {
+        tab_count(ws, win) == 2
+    });
+}
+
+#[test]
+fn a_terminal_that_starts_elsewhere_gets_no_tab_by_default() {
+    let Ok(bin) = find_tyttyy_bin() else {
+        eprintln!("skipping: tyttyy binary not present");
+        return;
+    };
+    let state = TempState::new("follow-off");
+    let network = Network::new(&state);
+    network.connect();
+    let mut config = following(network.config(&bin));
+    config.restore.show_new_sessions = false;
+    let mut ws = workspace_with_machines(config);
+    let win = ws.open_window(None).unwrap();
+    wait_for_link(&mut ws, win, MachineLink::Connected);
+    let web = TyttyyConnection::connect("local", vec![bin, "serve".into()]).unwrap();
+    start_elsewhere(&web);
+    poll_for_a_while(&mut ws);
+    assert_eq!(tab_count(&ws, win), 1);
+}
+
+/// Quitting then ends the programs, so pytty must not hold the terminals of others.
+#[test]
+fn a_terminal_that_starts_elsewhere_gets_no_tab_when_quitting_ends_programs() {
+    let Ok(bin) = find_tyttyy_bin() else {
+        eprintln!("skipping: tyttyy binary not present");
+        return;
+    };
+    let state = TempState::new("follow-ends");
+    let network = Network::new(&state);
+    network.connect();
+    let mut config = following(network.config(&bin));
+    config.restore.processes = false;
+    let mut ws = workspace_with_machines(config);
+    let win = ws.open_window(None).unwrap();
+    wait_for_link(&mut ws, win, MachineLink::Connected);
+    let web = TyttyyConnection::connect("local", vec![bin, "serve".into()]).unwrap();
+    let id = start_elsewhere(&web);
+    poll_for_a_while(&mut ws);
+    assert_eq!(tab_count(&ws, win), 1);
+    drop(ws);
+    thread::sleep(Duration::from_millis(300));
+    let list = web.sessions().unwrap();
+    let session = list.iter().find(|s| s.id == id).unwrap();
+    assert_eq!(session.state, pytty_pty::tyttyy::SessionLifecycle::Running);
+}
+
+#[test]
+fn the_session_that_receives_a_file_gets_no_tab() {
+    let Ok(bin) = find_tyttyy_bin() else {
+        eprintln!("skipping: tyttyy binary not present");
+        return;
+    };
+    let state = TempState::new("follow-file");
+    let network = Network::new(&state);
+    network.connect();
+    let mut ws = workspace_with_machines(following(network.config(&bin)));
+    let win = ws.open_window(None).unwrap();
+    wait_for_link(&mut ws, win, MachineLink::Connected);
+    let web = TyttyyConnection::connect("local", vec![bin, "serve".into()]).unwrap();
+    let command = ["/bin/sh", "-c", "cat", "pytty-receive", "a.png"].map(str::to_owned);
+    let size = PtySize::new(80, 24);
+    web.spawn_and_attach(None, &command, None, &[], size, &[])
+        .unwrap();
+    poll_for_a_while(&mut ws);
+    assert_eq!(tab_count(&ws, win), 1);
+}
