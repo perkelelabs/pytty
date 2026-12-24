@@ -20,6 +20,7 @@ mod link_opening;
 mod machines;
 mod move_machine;
 mod navigation;
+mod new_sessions;
 mod processes;
 mod relaunch;
 mod restore;
@@ -4094,6 +4095,7 @@ impl Workspace {
         self.take_space_names();
         self.check_machine_links();
         self.take_tab_moves();
+        self.show_new_sessions();
         let mut exited = Vec::new();
         let mut links = Vec::new();
         let mut moved = Vec::new();

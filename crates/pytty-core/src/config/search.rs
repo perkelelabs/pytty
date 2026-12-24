@@ -167,6 +167,7 @@ mod tests {
                     "restore.commands",
                     "restore.skip_commands",
                     "restore.processes",
+                    "restore.show_new_sessions",
                     "restore.skip",
                     "window.columns",
                     "window.rows",

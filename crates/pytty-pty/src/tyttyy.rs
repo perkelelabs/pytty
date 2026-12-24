@@ -431,6 +431,7 @@ enum Reply {
         echo_enabled: bool,
         size: PtySize,
     },
+    Created(Box<SessionSummary>),
     Exited {
         session: String,
         status: ExitStatus,
@@ -508,6 +509,7 @@ fn decode_reply(tag: u8, body: &[u8]) -> io::Result<Option<Reply>> {
             size: d.size()?,
         },
         103 => match d.u8()? {
+            1 => Reply::Created(Box::new(d.summary()?)),
             2 => Reply::Exited {
                 session: d.str()?,
                 status: d.exit_status()?,
@@ -688,6 +690,10 @@ pub struct TyttyyConnection {
     failed: AtomicBool,
     /// Runs when the connection comes or goes, on a thread of the connection.
     on_link: Mutex<Option<LinkCallback>>,
+    /// Runs when [`Self::take_found_sessions`] has something, while somebody follows the
+    /// sessions of the host ([`Self::follow_sessions`]).
+    on_found: Mutex<Option<LinkCallback>>,
+    found: Mutex<Vec<SessionSummary>>,
     server_minor: AtomicU16,
     proc: Mutex<Option<Arc<TransportProc>>>,
     pending: Mutex<HashMap<u64, Waiter>>,
@@ -766,6 +772,8 @@ impl TyttyyConnection {
             always: AtomicBool::new(false),
             failed: AtomicBool::new(false),
             on_link: Mutex::new(None),
+            on_found: Mutex::new(None),
+            found: Mutex::new(Vec::new()),
             server_minor: AtomicU16::new(0),
             proc: Mutex::new(None),
             pending: Mutex::new(HashMap::new()),
@@ -855,6 +863,57 @@ impl TyttyyConnection {
     fn tell_link(&self) {
         let callback = self.on_link.lock().clone();
         if let Some(callback) = callback {
+            callback();
+        }
+    }
+
+    /// From now on, collect the running sessions of the host for
+    /// [`Self::take_found_sessions`]: those that run now, those that any client starts later,
+    /// and after a lost connection all of them again. The sessions of this client are among
+    /// them. `callback` runs when there are some, on a thread of the connection. It must not
+    /// wait. This function does not wait either.
+    pub fn follow_sessions(self: &Arc<Self>, callback: impl Fn() + Send + Sync + 'static) {
+        *self.on_found.lock() = Some(Arc::new(callback));
+        let conn = self.clone();
+        let spawned = thread::Builder::new()
+            .name("tyttyy-sessions".into())
+            .spawn(move || conn.find_sessions());
+        if let Err(err) = spawned {
+            log::warn!("tyttyy host {}: {err}", self.host);
+        }
+    }
+
+    /// Undo [`Self::follow_sessions`].
+    pub fn unfollow_sessions(&self) {
+        *self.on_found.lock() = None;
+        self.found.lock().clear();
+    }
+
+    pub fn follows_sessions(&self) -> bool {
+        self.on_found.lock().is_some()
+    }
+
+    /// The sessions found since the last call ([`Self::follow_sessions`]). One can come more
+    /// than one time, and can have ended since.
+    pub fn take_found_sessions(&self) -> Vec<SessionSummary> {
+        std::mem::take(&mut *self.found.lock())
+    }
+
+    /// Reads the list of the host. Not on the reader thread, which must bring the reply.
+    fn find_sessions(self: &Arc<Self>) {
+        if self.is_connected() && self.follows_sessions() {
+            match self.sessions() {
+                Ok(list) => self.found_sessions(list),
+                Err(err) => log::warn!("tyttyy host {}: {err}", self.host),
+            }
+        }
+    }
+
+    fn found_sessions(&self, mut list: Vec<SessionSummary>) {
+        let callback = self.on_found.lock().clone();
+        list.retain(|session| session.state == SessionLifecycle::Running);
+        if let Some(callback) = callback.filter(|_| !list.is_empty()) {
+            self.found.lock().append(&mut list);
             callback();
         }
     }
@@ -1095,6 +1154,8 @@ impl TyttyyConnection {
                 }
             }
         }
+        // What started while there was no connection.
+        self.find_sessions();
         Ok(())
     }
 
@@ -1173,6 +1234,10 @@ impl TyttyyConnection {
     }
 
     fn handle_unsolicited(self: &Arc<Self>, msg: Reply) {
+        if let Reply::Created(session) = msg {
+            self.found_sessions(vec![*session]);
+            return;
+        }
         let Some(session) = Self::reply_session(&msg) else {
             return;
         };
