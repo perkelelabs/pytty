@@ -104,3 +104,14 @@ cbindgen_bin() {
     command -v cbindgen
   fi
 }
+
+# generate_ffi_header <cbindgen> <output>: the C header of pytty-ffi. cbindgen splits "PyTTY"
+# into PY_TTY in the enum constants; the Swift sources and the docs use PYTTY_.
+generate_ffi_header() {
+  local ffi raw
+  ffi=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../crates/pytty-ffi" && pwd)
+  raw=$(mktemp)
+  "$1" --quiet --config "$ffi/cbindgen.toml" --crate pytty-ffi --output "$raw" "$ffi"
+  sed 's/PY_TTY_/PYTTY_/g' "$raw" >"$2"
+  rm -f "$raw"
+}

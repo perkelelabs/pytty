@@ -50,7 +50,7 @@ generated() {
   local header=crates/pytty-ffi/include/pytty.h cbindgen fresh
   cbindgen=$(cbindgen_bin)
   fresh=$(mktemp)
-  "$cbindgen" --quiet --config crates/pytty-ffi/cbindgen.toml --crate pytty-ffi --output "$fresh" crates/pytty-ffi
+  generate_ffi_header "$cbindgen" "$fresh"
   diff -u "$header" "$fresh" || die "$header is stale: apps/macos/scripts/build-core.sh regenerates it (cbindgen $CBINDGEN_VERSION)"
   rm -f "$fresh"
 }
