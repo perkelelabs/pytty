@@ -2,12 +2,15 @@ import AppKit
 import PyTTYCore
 import PyTTYModel
 
-/// The sidebar of a window (ADR 0030, ADR 0031): the list of its spaces above and the
+/// The sidebar of a window (ADR 0030, ADR 0031): the machines list (ADR 0037; hidden when there
+/// is only this computer), the list of the spaces of the machine on screen and the
 /// agents list below, each in its own scroll view with its heading fixed above it and a
 /// draggable horizontal divider between them. Styled from the terminal's colours and font
 /// (`SidebarLook`). One per `WindowGroup`; the tab window on screen hosts it
 /// (`TabWindowController.hostSidebar`). It never takes keyboard focus.
 final class SidebarView: NSView {
+    /// A press on row `index` of the machines list.
+    var onPressMachine: ((Int) -> Void)?
     /// A press (a click, or VoiceOver's press) on space row `index`.
     var onPress: ((Int) -> Void)?
     /// A press on row `index` of the agents list (an agent pane or a space heading).
@@ -22,6 +25,10 @@ final class SidebarView: NSView {
     var onDragDivider: ((UInt32) -> Void)?
     /// A double click on the divider grip resets it to the default place.
     var onResetDivider: (() -> Void)?
+
+    private let machinesHeading = SidebarView.makeHeading("machines")
+    private let machinesScroll = SidebarView.makeScrollView()
+    private let machinesDoc = SidebarListDocument(label: "Machines")
 
     private let spacesHeading = SidebarView.makeHeading("spaces")
     private let spacesScroll = SidebarView.makeScrollView()
@@ -38,6 +45,8 @@ final class SidebarView: NSView {
     private let tierDivider = NonInteractiveView()
     private let noAgents = NSTextField(labelWithString: "no agents")
 
+    private(set) var machineRows: [SidebarListRow] = []
+    /// The rows of the spaces list.
     private(set) var rows: [SidebarListRow] = []
     private(set) var agentRows: [SidebarListRow] = []
     /// Whether the agents list currently lays out in `priority` order.
@@ -90,6 +99,7 @@ final class SidebarView: NSView {
 
     override init(frame: NSRect) {
         super.init(frame: frame)
+        machinesScroll.documentView = machinesDoc
         spacesScroll.documentView = spacesDoc
         agentsScroll.documentView = agentsDoc
 
@@ -112,15 +122,17 @@ final class SidebarView: NSView {
 
         dividerGrip.onDrag = { [weak self] pointInWindow in
             guard let self else { return }
-            let y = self.convert(pointInWindow, from: nil).y
             let (top, bottom) = self.sectionExtents(width: self.bounds.width)
-            let share = SidebarSplitLayout.share(at: Double(y), height: Double(self.bounds.height),
+            let machines = self.machinesHeight(top: top, bottom: bottom)
+            let y = self.convert(pointInWindow, from: nil).y - machines
+            let share = SidebarSplitLayout.share(at: Double(y), height: Double(self.bounds.height - machines),
                                                  top: top, bottom: bottom)
             self.onDragDivider?(share)
         }
         dividerGrip.onDoubleClick = { [weak self] in self?.onResetDivider?() }
 
-        for view in [spacesHeading, spacesScroll, dividerLine, agentsHeader, agentsScroll, dividerGrip] {
+        for view in [machinesHeading, machinesScroll, spacesHeading, spacesScroll, dividerLine,
+                     agentsHeader, agentsScroll, dividerGrip] {
             addSubview(view)
         }
     }
@@ -150,6 +162,8 @@ final class SidebarView: NSView {
 
     private func applyLook(_ look: SidebarLook) {
         appearance = NSAppearance(named: look.isDark ? .darkAqua : .aqua)
+        machinesHeading.font = look.boldFont
+        machinesHeading.textColor = look.dim
         spacesHeading.font = look.boldFont
         spacesHeading.textColor = look.dim
         agentsHeading.font = look.boldFont
@@ -159,6 +173,7 @@ final class SidebarView: NSView {
         sortButton.applyLook(look)
         dividerLine.layer?.backgroundColor = look.divider.cgColor
         tierDivider.layer?.backgroundColor = look.tierDivider.cgColor
+        machineRows.forEach { $0.applyLook(look) }
         rows.forEach { $0.applyLook(look) }
         agentRows.forEach { $0.applyLook(look) }
         needsLayout = true
@@ -188,9 +203,11 @@ final class SidebarView: NSView {
         return Self.headingTop + lineH + Self.headingBottom
     }
 
-    /// Shows these space rows and agent rows (`no agents` for none). Rows whose data did not
+    /// Shows these machine rows (no list for none), space rows and agent rows (`no agents` for
+    /// none). Rows whose data did not
     /// change are untouched: `agentPanesRevision` changes on every pane title change.
-    func show(_ spaces: [SidebarListRow.Data], agents: [SidebarListRow.Data], isPriority: Bool = false) {
+    func show(_ spaces: [SidebarListRow.Data], agents: [SidebarListRow.Data],
+              machines: [SidebarListRow.Data] = [], isPriority: Bool = false) {
         if agentsIsPriority != isPriority {
             agentsIsPriority = isPriority
             needsLayout = true
@@ -202,6 +219,9 @@ final class SidebarView: NSView {
             tierDividerIndex = nextTierDivider
             needsLayout = true
         }
+        fill(&machineRows, in: machinesDoc, machines)
+        machinesHeading.isHidden = machines.isEmpty
+        machinesScroll.isHidden = machines.isEmpty
         fill(&rows, in: spacesDoc, spaces)
         fill(&agentRows, in: agentsDoc, agents)
         noAgents.isHidden = !agents.isEmpty
@@ -227,6 +247,14 @@ final class SidebarView: NSView {
             }
         }
         if changed { needsLayout = true }
+    }
+
+    /// The height of the machines section, 0 with no rows: that of all its rows, at most what
+    /// the two lists below do not need. The divider shares the height below it.
+    private func machinesHeight(top: SidebarSectionExtent, bottom: SidebarSectionExtent) -> CGFloat {
+        let rows = machineRows.map { Double($0.fittingHeight(forWidth: max(1, bounds.width))) }
+        return CGFloat(SidebarSplitLayout.machines(
+            height: Double(bounds.height), heading: Double(headingHeight), rows: rows, top: top, bottom: bottom))
     }
 
     private func sectionExtents(width: CGFloat) -> (SidebarSectionExtent, SidebarSectionExtent) {
@@ -275,14 +303,22 @@ final class SidebarView: NSView {
 
         let (topExtent, bottomExtent) = sectionExtents(width: w)
         let sep = CGFloat(SidebarSplitLayout.separator)
-        let divY = CGFloat(SidebarSplitLayout.divide(height: Double(h), share: dividerShare,
-                                                     top: topExtent, bottom: bottomExtent)).rounded()
+        let machinesH = machinesHeight(top: topExtent, bottom: bottomExtent)
+        let machinesHeadingH = min(headingH, machinesH)
+        machinesHeading.frame = NSRect(x: inset, y: Self.headingTop, width: max(0, w - inset * 2),
+                                       height: max(0, machinesHeadingH - Self.headingTop - Self.headingBottom))
+        machinesScroll.frame = NSRect(x: 0, y: machinesHeadingH, width: w, height: machinesH - machinesHeadingH)
+        layoutDocument(machinesDoc, rows: machineRows, width: w, placeholder: nil, isPriority: false, tierDivider: nil)
+
+        let divY = machinesH + CGFloat(SidebarSplitLayout.divide(
+            height: Double(h - machinesH), share: dividerShare, top: topExtent, bottom: bottomExtent)).rounded()
         dividerY = divY
 
-        let topHeadingH = min(headingH, max(0, divY))
-        spacesHeading.frame = NSRect(x: inset, y: Self.headingTop, width: max(0, w - inset * 2),
+        let topHeadingH = min(headingH, max(0, divY - machinesH))
+        spacesHeading.frame = NSRect(x: inset, y: machinesH + Self.headingTop, width: max(0, w - inset * 2),
                                      height: max(0, topHeadingH - Self.headingTop - Self.headingBottom))
-        spacesScroll.frame = NSRect(x: 0, y: topHeadingH, width: w, height: max(0, divY - topHeadingH))
+        spacesScroll.frame = NSRect(x: 0, y: machinesH + topHeadingH, width: w,
+                                    height: max(0, divY - machinesH - topHeadingH))
         layoutDocument(spacesDoc, rows: rows, width: w, placeholder: nil, isPriority: false, tierDivider: nil)
 
         dividerLine.frame = NSRect(x: 0, y: divY, width: w, height: sep)
@@ -373,17 +409,18 @@ final class SidebarView: NSView {
     /// Scrolls a newly selected row of navigation mode into view in its own scroll view
     /// (only a new one: the user can scroll away from it).
     private func scrollToSelection() {
-        let selected = (rows + agentRows).first { $0.data?.isSelected == true }
+        let selected = (machineRows + rows + agentRows).first { $0.data?.isSelected == true }
         guard selected?.data?.item != scrolledTo else { return }
         scrolledTo = selected?.data?.item
         guard let selected else { return }
         selected.scrollToVisible(selected.bounds)
     }
 
-    /// The press of a row: a space row selects its space, an agent/heading row goes to its target.
+    /// The press of a row: a machine or space row shows its machine or space, an agent/heading row goes to its target.
     func activate(_ row: SidebarListRow) {
         if let index = rows.firstIndex(of: row) { onPress?(index) }
         else if let index = agentRows.firstIndex(of: row) { onPressAgent?(index) }
+        else if let index = machineRows.firstIndex(of: row) { onPressMachine?(index) }
     }
 
     // MARK: Mouse (from the rows, which get the events)
@@ -450,14 +487,16 @@ final class SidebarView: NSView {
     }
 }
 
-/// One row of the spaces list or the agents list. Space rows, heading rows and single-line
+/// One row of the machines, spaces or agents list. Machine rows, space rows, heading rows and single-line
 /// grouped agent rows are compact (0 pt vertical padding, 6 pt side padding, square corners);
 /// multi-line grouped agent rows add 2 pt top/bottom padding; priority agent rows add 4 pt
 /// top/bottom padding and use the Option B layout (2-line task title + dim metadata, or 1-line
 /// compact location + right-aligned dim program). Styled from `SidebarLook`.
 final class SidebarListRow: NSView {
-    /// What a row shows: a space, an agent pane, or a space heading in the grouped agents list.
+    /// What a row shows: a machine (nil: this computer), a space, an agent pane, or a space
+    /// heading in the grouped agents list.
     enum Item: Equatable {
+        case machine(String?)
         case space(UInt64)
         case agent(PaneID)
         case heading(space: UInt64, title: String)
@@ -480,7 +519,8 @@ final class SidebarListRow: NSView {
         var isSelected: Bool
         /// Bold primary text for an agent row that needs the user (Blocked, Error, Done).
         var attention: Bool = false
-        /// Agent program suffix (`<name>` or `<name> · <label>`).
+        /// Agent program suffix (`<name>` or `<name> · <label>`); for a machine that is not
+        /// connected, the state of the connection (`offline`), and its name is dim.
         var subtitle = ""
         /// True while the agents list shows in `priority` order (Option B layout).
         var isPriority: Bool = false
@@ -608,6 +648,28 @@ final class SidebarListRow: NSView {
             || old?.isPriority != data.isPriority || hadTitle != hasTitle
 
         switch data.item {
+        case .machine:
+            symbolLabel.isHidden = false
+            numberLabel.isHidden = true
+            secondaryLabel.isHidden = true
+            if !secondaryLabel.stringValue.isEmpty { secondaryLabel.stringValue = "" }
+            if old == nil || old?.state != data.state {
+                symbolLabel.stringValue = Core.symbol(of: data.state) ?? ""
+                symbolLabel.textColor = look?.color(for: data.state) ?? fg
+            }
+            if modeChanged { Self.configureLabel(primaryLabel, multiline: false) }
+            primaryLabel.font = font
+            primaryLabel.textColor = data.subtitle.isEmpty ? fg : dim
+            if modeChanged || old?.title != data.title {
+                primaryLabel.stringValue = data.title
+            }
+            programLabel.isHidden = data.subtitle.isEmpty
+            programLabel.font = secFont
+            programLabel.textColor = dim
+            if modeChanged || old?.subtitle != data.subtitle {
+                programLabel.stringValue = data.subtitle
+            }
+
         case .space:
             symbolLabel.isHidden = false
             numberLabel.isHidden = false
@@ -787,6 +849,10 @@ final class SidebarListRow: NSView {
         let symW = symbolColumnWidth
 
         switch data.item {
+        case .machine:
+            symbolLabel.frame = NSRect(x: inset, y: 0, width: symW, height: lineH)
+            layoutCompact(x: inset + symW, y: 0, width: max(0, w - inset * 2 - symW))
+
         case .space:
             let numW = numberColumnWidth
             symbolLabel.frame = NSRect(x: inset, y: 0, width: symW, height: lineH)
@@ -813,28 +879,7 @@ final class SidebarListRow: NSView {
                         height: max(0, bounds.height - metaY - pad))
                 } else {
                     // Priority 1-line compact row.
-                    let leadingNat = Self.singleLineWidth(of: primaryLabel)
-                    let trailingNat = programLabel.stringValue.isEmpty
-                        ? 0 : Self.singleLineWidth(of: programLabel)
-                    let widths = sidebarCompactRowWidths(
-                        available: Double(textW),
-                        leadingNatural: Double(leadingNat),
-                        trailingNatural: Double(trailingNat),
-                        gap: Double(Self.priorityProgramGap))
-                    let leadingW = CGFloat(widths.leading)
-                    let trailingW = CGFloat(widths.trailing)
-                    primaryLabel.frame = NSRect(x: x, y: pad, width: leadingW, height: lineH)
-                    let secH = secondaryLineHeight
-                    let primaryFont = primaryLabel.font ?? look?.font
-                    let secFont = programLabel.font ?? look?.secondaryFont
-                    let baselineShift: CGFloat = if let primaryFont, let secFont {
-                        min(max(0, (primaryFont.ascender - secFont.ascender).rounded()), max(0, lineH - secH))
-                    } else {
-                        max(0, ((lineH - secH) / 2).rounded())
-                    }
-                    programLabel.frame = NSRect(
-                        x: x + textW - trailingW, y: pad + baselineShift,
-                        width: trailingW, height: secH)
+                    layoutCompact(x: x, y: pad, width: textW)
                 }
             } else if !secondaryLabel.isHidden {
                 // Grouped multi-line row.
@@ -852,10 +897,38 @@ final class SidebarListRow: NSView {
         }
     }
 
+    /// One line: the primary label at the left, the dim program label at the right.
+    private func layoutCompact(x: CGFloat, y: CGFloat, width: CGFloat) {
+        let lineH = lineHeight
+        let leadingNat = Self.singleLineWidth(of: primaryLabel)
+        let trailingNat = programLabel.stringValue.isEmpty
+            ? 0 : Self.singleLineWidth(of: programLabel)
+        let widths = sidebarCompactRowWidths(
+            available: Double(width),
+            leadingNatural: Double(leadingNat),
+            trailingNatural: Double(trailingNat),
+            gap: Double(Self.priorityProgramGap))
+        let leadingW = CGFloat(widths.leading)
+        let trailingW = CGFloat(widths.trailing)
+        primaryLabel.frame = NSRect(x: x, y: y, width: leadingW, height: lineH)
+        let secH = secondaryLineHeight
+        let primaryFont = primaryLabel.font ?? look?.font
+        let secFont = programLabel.font ?? look?.secondaryFont
+        let baselineShift: CGFloat = if let primaryFont, let secFont {
+            min(max(0, (primaryFont.ascender - secFont.ascender).rounded()), max(0, lineH - secH))
+        } else {
+            max(0, ((lineH - secH) / 2).rounded())
+        }
+        programLabel.frame = NSRect(
+            x: x + width - trailingW, y: y + baselineShift,
+            width: trailingW, height: secH)
+    }
+
     /// Snapshot of the actual rendered AppKit subviews (for debug automation).
     func debugLayoutInfo() -> DebugLayoutInfo {
         let mode: String
         switch data?.item {
+        case .machine: mode = "machine"
         case .space: mode = "space"
         case .heading: mode = "heading"
         case .agent:

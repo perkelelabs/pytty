@@ -469,6 +469,17 @@ pub unsafe extern "C" fn pytty_app_set_shows_spaces(app: *mut PyTTYApp, shows: b
     unsafe { self::app(app) }.ws.set_shows_spaces(shows);
 }
 
+/// The frontend shows the machines above the spaces (`pytty_app_machines`, ADR 0037). Call it
+/// one time at start, after `pytty_app_set_shows_spaces` and before a restore. It starts the
+/// connections to the `[[hosts]]`. Without it all spaces are spaces of this computer.
+///
+/// # Safety
+/// `app` is a live `PyTTYApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pytty_app_set_shows_machines(app: *mut PyTTYApp, shows: bool) {
+    unsafe { self::app(app) }.ws.set_shows_machines(shows);
+}
+
 /// The width of the sidebar of a window in points: the width that the user set
 /// (`pytty_app_set_sidebar_width`, also from a restore), else `[sidebar] width` (default 200).
 /// Read it when the sidebar shows.

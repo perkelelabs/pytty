@@ -34,6 +34,7 @@ struct SettingsSectionView: View {
     private func entryAnchor(_ kind: EntryKind) -> String {
         switch kind {
         case .trigger: return "triggers"
+        case .machine: return "machines"
         case .linkRule: return "links.rules"
         case .linkOpen: return "links.open"
         }

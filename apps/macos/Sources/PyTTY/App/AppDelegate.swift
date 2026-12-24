@@ -63,6 +63,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         core.setAppearance(dark: systemIsDark)
         // The app shows spaces (ADR 0030): before the restore, which then keeps them.
         core.setShowsSpaces(true)
+        // And the machines above them (ADR 0037).
+        core.setShowsMachines(true)
         // The last session comes back with `[restore] enabled` (or after a relaunch);
         // otherwise a fresh window unless only a waiting hotkey window was restored.
         if core.restoreOnLaunch() == 0 && core.waitingHotkeyWindow == 0 { newWindow() }

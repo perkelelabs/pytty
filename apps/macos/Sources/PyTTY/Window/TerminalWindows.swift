@@ -391,6 +391,8 @@ final class TerminalWindows: CoreDelegate {
             smokeLog("activate window \(event.window)")
             FocusPolicy.show(window)
             FocusPolicy.activate()
+        case PYTTY_EVENT_KIND_MACHINE_UNREACHABLE:
+            showMachineUnreachable(event.text ?? "", in: groups[event.window]?.activeWindow)
         case PYTTY_EVENT_KIND_UPDATE_INSTALLED:
             updateEvents = true
         case PYTTY_EVENT_KIND_QUIT:
@@ -823,6 +825,18 @@ final class TerminalWindows: CoreDelegate {
         } else if !FocusPolicy.isSmokeTest {
             alert.runModal()
         }
+    }
+
+    /// A new terminal could not start on `machine`. One sheet at a time: each press of New Tab
+    /// sends the event again.
+    private func showMachineUnreachable(_ machine: String, in window: NSWindow?) {
+        smokeLog("machine unreachable \(machine)")
+        guard let window, window.attachedSheet == nil else { return }
+        let alert = NSAlert()
+        alert.messageText = "\(machine) does not answer"
+        alert.informativeText = "No terminal opened. pytty tries to connect again until the machine answers."
+        alert.alertStyle = .warning
+        alert.beginSheetModal(for: window)
     }
 
     /// A program asks to read the clipboard (OSC 52): with `confirm`, ask first, on the window

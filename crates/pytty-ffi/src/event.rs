@@ -113,6 +113,9 @@ pub enum PyTTYEventKind {
     SidebarNavigation,
     /// Toggle or focus the docked multi-line composer for `pane`.
     ToggleComposer,
+    /// A new terminal in `window` could not start, because the machine `text` does not
+    /// answer: tell the user.
+    MachineUnreachable,
 }
 
 /// The state a tab indicator shows (`StatusChanged`).
@@ -480,7 +483,13 @@ pub unsafe extern "C" fn pytty_app_poll_events(
                 e.code = i32::from(pending);
                 e
             }
-            WorkspaceEvent::MachineUnreachable { .. } | WorkspaceEvent::TabMove { .. } => continue,
+            WorkspaceEvent::MachineUnreachable { window, machine } => {
+                Builder::new(PyTTYEventKind::MachineUnreachable)
+                    .window(window)
+                    .text(&machine)
+            }
+            // No call of this ABI moves a tab to another machine.
+            WorkspaceEvent::TabMove { .. } => continue,
             WorkspaceEvent::SidebarNavigation(window) => {
                 Builder::new(PyTTYEventKind::SidebarNavigation).window(window)
             }
