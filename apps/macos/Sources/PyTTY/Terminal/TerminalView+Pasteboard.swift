@@ -17,6 +17,13 @@ extension NSPasteboard {
         string(forType: .string) ?? (readObjects(forClasses: [NSURL.self]) as? [URL])?
             .map(\.absoluteString).joined(separator: " ")
     }
+
+    /// The image on this pasteboard as PNG, such as a screenshot.
+    var pngImage: Data? {
+        if let png = data(forType: .png) { return png }
+        guard let tiff = data(forType: .tiff) else { return nil }
+        return NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:])
+    }
 }
 
 extension TerminalView {
@@ -49,16 +56,22 @@ extension TerminalView {
         if let window { alert.beginSheetModal(for: window, completionHandler: finish) } else { finish(alert.runModal()) }
     }
 
-    /// Pastes what `pb` holds: files as paths quoted by the core for the shell, anything else
-    /// its text. Returns whether there was something to paste.
+    /// Pastes what `pb` holds: files as paths quoted by the core for the shell, else its text,
+    /// else its image as the path of a new file. For a pane on another machine the core first
+    /// copies files and images there. Returns whether there was something to paste.
     func insert(_ pb: NSPasteboard, trailingSpace: Bool = false) -> Bool {
         if let paths = pb.filePaths {
+            if core.sendFiles(paths, pane: pane) { return true }
             guard let dropped = core.droppedPaths(paths, pane: pane) else { return false }
             paste(text: dropped.text + (trailingSpace ? " " : ""), dropped: dropped.confirm)
             return true
         }
-        guard let text = pb.terminalText(), !text.isEmpty else { return false }
-        paste(text: text)
+        if let text = pb.terminalText(), !text.isEmpty {
+            paste(text: text)
+            return true
+        }
+        guard let image = pb.pngImage else { return false }
+        core.sendData(image, name: "image.png", pane: pane)
         return true
     }
 

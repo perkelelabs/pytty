@@ -21,6 +21,7 @@ use crate::{ExitStatus, ProcessInfo, Pty, PtyMaster, PtyReader, PtySize, PtyWrit
 
 #[cfg(unix)]
 mod migrate;
+mod put_file;
 #[cfg(unix)]
 pub use migrate::{TyttyyAdoptRequest, TyttyyHandedOff, adopt_into_tyttyy, handoff_from_tyttyy};
 

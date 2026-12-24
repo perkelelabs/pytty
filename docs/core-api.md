@@ -516,6 +516,7 @@ Windows uses `WINDOWS_DEFAULTS`, then `PC_DEFAULTS`; Linux uses `LINUX_DEFAULTS`
 | `Pane { pane, event }` | Session events: `OpenUrl(url)` and `OpenFile { path, line, column, directory }` (open them with the default application of the system), `ShowInFileManager { path, directory }` (see [Links](#links-and-smart-selection)), `ProgramFailed { program, error }` (a program for this pane did not start: tell the user), `CommandFinished { exit_code, duration, command_line }`, `StatusChanged(PaneStatus)` (see [Shell integration](#shell-integration-and-program-status)), `TitleChanged`, `CwdChanged(Cwd { path, host })`, `Bell`, `Notification { title, body }` (OSC 9/777), `Progress` (OSC 9;4), `ClipboardWrite { target, text }` (OSC 52 write), `ClipboardReadRequest { target, confirm }` (OSC 52 read, see the Sessions table), `BadgeFormat(format)` (OSC 1337 SetBadgeFormat, decoded; empty removes the badge), `RemoteHostChanged(Option<RemoteHost { user, host }>)` (the machine the shell runs on changed), `Semantic(SemanticMark)` (OSC 133 A/B/C/D), `ITerm2 { key, value }` (OSC 1337 pass-through), `Download { name, data }` (a file the program sent with OSC 1337 File `inline=0`; ask before saving; none with `[images] downloads = "deny"`), `ChildExited(ExitStatus)`. |
 | `CopyToClipboard { text, target }` | Write the clipboard (`Standard`) or primary selection (`Primary`). |
 | `PasteRequested { pane, target }` | Read that clipboard, call `paste(pane, text)`. |
+| `FilesReady { pane, text, confirm }`, `FilesFailed { pane, error }` | The answer to `send_files` (see [Quoting of dropped paths](#quoting-of-dropped-paths)). |
 | `PasteEscapedRequested { pane }` | Read the clipboard (`Standard`), call `paste_escaped(pane, text)` (see [Quoting of dropped paths](#quoting-of-dropped-paths)). |
 | `ShowFind { pane }`, `SearchUpdated { pane, status }` | Show / update the find bar (`status.total_matches`, `status.selected`, `status.complete`); for Find Globally re-read `search_results()`. |
 | `ActivateWindow(window)` | Bring the window to the front and focus it (`reveal_match` jumped there). |
@@ -1061,6 +1062,23 @@ when a path has a control character (in any mode: Ctrl-A, Ctrl-K and CR in a fil
 a shell line). On Windows it is also set for `$`, a backtick, `%`, `!`, `&`, `^`, `'`, `"`,
 `|`, `<`, `>` and U+2018 to U+201F in a path, whatever shell was detected: the detection
 can be wrong, and cmd reads `|`, `<` and `>` in the single quotes of the other shells.
+
+```rust
+ws.send_files(pane, files) -> bool   // FileToSend::Path(path) | Data { name, data }
+```
+
+A path of this computer means nothing to a program on another machine. For a pane of a remote
+`tyttyy` host, `send_files` copies the files there, at most 100 MB each and no folders. `Data`
+is for bytes that are in no file, such as an image on the clipboard, and also works in a pane
+of this computer. The files go to `pasted/` in the state directory of pytty on the machine
+of the pane, readable only by the user, and those older than 30 days are removed at the next
+one. The copy goes through a short-lived session of the `tyttyy` connection
+(`TyttyyConnection::put_file`), so it needs no other login, but `sh`, `head`, `mktemp` and
+`base64` on the machine. The answer is an event: `FilesReady { pane, text, confirm }` has the
+quoted paths with a space at the end, to paste as `DroppedPaths`, and `FilesFailed { pane,
+error }` typed nothing. `false` means that there is nothing to copy: use `dropped_paths`. The C
+ABI is `pytty_app_send_files` and `pytty_app_send_data`. Only the macOS app calls it now. A
+program behind an `ssh` that runs in a pane is not found: such a pane is on this computer.
 
 ```rust
 ws.paste_escaped(pane, text) -> Result<QuotedPaste>   // Pasted | NeedsConfirmation(quoted)

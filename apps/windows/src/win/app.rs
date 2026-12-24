@@ -644,6 +644,8 @@ impl App {
                     self.paste_quoted(pane, outcome);
                 }
             }
+            // Nothing here calls `send_files` yet.
+            WorkspaceEvent::FilesReady { .. } | WorkspaceEvent::FilesFailed { .. } => {}
             WorkspaceEvent::InsertPathReady { pane } => {
                 if let Some(window) = self.window_of_pane(pane) {
                     window.insert_path_ready(pane);
