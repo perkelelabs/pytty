@@ -34,7 +34,8 @@ crates/
   pytty-text     Fonts: discovery/fallback, shaping (harfrust), rasterizer trait
                  (CoreText / DirectWrite / swash), procedural sprites (box drawing etc.)
   pytty-render   wgpu renderer: cell grid -> instanced quads + glyph atlas; surface abstraction
-  pytty-frame    The core <-> renderer contract: plain-data `Frame`, no locks, no GPU types
+  pytty-frame    The core <-> renderer contract: plain-data `Frame`, no locks, no GPU types;
+                 `wire` has frames as bytes, for the browser
   pytty-ipc      Scripting socket (Unix socket / named pipe), versioned JSON lines: server and client
   pytty-cli      The `pytty` command line over pytty-ipc; the Windows and Linux binaries embed it
   pytty-version  The version that pytty shows to people (docs/building.md#version)
@@ -48,6 +49,8 @@ apps/
   macos          Swift 6 + AppKit, links PyTTYCore.xcframework built from pytty-ffi
   windows        Rust + windows-rs: Win32, DWM Mica, custom tab strip, DirectComposition surface
   linux          Rust + gtk4-rs + libadwaita: AdwTabView, dmabuf texture + GtkGraphicsOffload
+  web            pytty in a browser (web.md): `server` (std threads, HTTP and WebSocket) runs the core,
+                 `client` is the renderer as WebAssembly, `page` is everything around the panes
   windows-installer  `pytty-setup`: the Windows installer and uninstaller, one exe, per user
 docs/            this documentation
 ```

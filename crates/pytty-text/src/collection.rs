@@ -518,10 +518,16 @@ impl<R: Rasterizer> FaceSet<R> {
         self.files
             .entry(path.to_owned())
             .or_insert_with(|| {
-                let file = std::fs::File::open(path).ok()?;
-                // SAFETY: font files are not modified while mapped (same assumption as fontique).
-                let map = unsafe { memmap2::Mmap::map(&file) }.ok()?;
-                Some(Blob::new(Arc::new(map)))
+                #[cfg(target_family = "wasm")]
+                return crate::platform::web::font(path);
+                #[cfg(not(target_family = "wasm"))]
+                {
+                    let file = std::fs::File::open(path).ok()?;
+                    // SAFETY: font files are not modified while mapped (same assumption as
+                    // fontique).
+                    let map = unsafe { memmap2::Mmap::map(&file) }.ok()?;
+                    Some(Blob::new(Arc::new(map)))
+                }
             })
             .clone()
     }
@@ -600,6 +606,14 @@ static DISCOVERY: LazyLock<Mutex<Discovery>> = LazyLock::new(|| {
     })
 });
 
+/// Makes a font file known by its bytes (the web has no font files).
+#[cfg(target_family = "wasm")]
+pub(crate) fn add_font(name: &str, data: Vec<u8>) {
+    let blob = Blob::new(Arc::new(data));
+    discovery().collection.register_fonts(blob.clone(), None);
+    crate::platform::web::add_font(name, blob);
+}
+
 fn discovery() -> MutexGuard<'static, Discovery> {
     DISCOVERY.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -633,9 +647,11 @@ impl Discovery {
     /// Adds every system font to the collection (slow, once per process).
     fn scan_system(&mut self) {
         if !self.scanned {
+            #[cfg(not(target_family = "wasm"))]
             let started = std::time::Instant::now();
             self.collection.load_system_fonts();
             self.scanned = true;
+            #[cfg(not(target_family = "wasm"))]
             log::debug!("scanned the system fonts in {:.1?}", started.elapsed());
         }
     }

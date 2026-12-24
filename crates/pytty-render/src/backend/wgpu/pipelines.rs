@@ -133,7 +133,7 @@ impl DeviceResources {
         if let Some(found) = pipelines.iter().find(|p| p.factory.format == format) {
             return found.clone();
         }
-        let started = std::time::Instant::now();
+        let started = crate::Instant::now();
         let factory = Factory {
             device: device.clone(),
             module: self.module.clone(),

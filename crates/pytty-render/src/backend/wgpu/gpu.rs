@@ -59,8 +59,11 @@ impl Gpu {
         let backends = backends_for(target);
         let mut shared = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
         shared.retain(|(_, gpu)| gpu.upgrade().is_some_and(|gpu| !gpu.is_lost()));
+        // Each canvas has a WebGL context of its own, and a device cannot draw in another one.
+        let shareable = !cfg!(target_family = "wasm");
         let existing = shared
             .iter()
+            .filter(|_| shareable)
             .find(|(b, _)| *b == backends)
             .and_then(|(_, gpu)| gpu.upgrade());
         if let Some(gpu) = existing {
@@ -119,7 +122,7 @@ impl Gpu {
         instance: wgpu::Instance,
         surface: Option<&wgpu::Surface<'_>>,
     ) -> Result<Arc<Gpu>, RenderError> {
-        let started = std::time::Instant::now();
+        let started = crate::Instant::now();
         let adapter = request_adapter(&instance, surface)?;
         let info = adapter.get_info();
         log::debug!("GPU adapter: {} ({:?})", info.name, info.backend);
@@ -215,6 +218,8 @@ const WINDOW_BACKENDS: wgpu::Backends = if cfg!(target_os = "macos") {
     wgpu::Backends::METAL
 } else if cfg!(windows) {
     wgpu::Backends::DX12
+} else if cfg!(target_family = "wasm") {
+    wgpu::Backends::GL
 } else {
     wgpu::Backends::VULKAN
 };

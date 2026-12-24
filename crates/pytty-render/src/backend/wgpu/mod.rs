@@ -12,6 +12,7 @@ mod mipmap;
 mod output;
 mod pipelines;
 mod resources;
+#[cfg_attr(target_family = "wasm", path = "staging_web.rs")]
 mod staging;
 
 use std::mem::size_of;
@@ -182,6 +183,7 @@ impl WgpuBackend {
             &atlases,
         );
         Ok(Self {
+            staging: Staging::new(&gpu.queue),
             gpu,
             pending_size: None,
             rows: vertex_buffer(&device, "pytty rows", QUAD_SIZE),
@@ -203,7 +205,6 @@ impl WgpuBackend {
             background: None,
             badge: None,
             max_texture_size,
-            staging: Staging::new(),
             encoder: None,
             // Uniforms, backgrounds, two atlases, rows and two growing buffers.
             allocations: 7,

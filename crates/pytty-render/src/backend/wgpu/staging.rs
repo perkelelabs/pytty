@@ -46,7 +46,8 @@ pub(super) struct Staging {
 }
 
 impl Staging {
-    pub fn new() -> Self {
+    /// The web version writes with `queue`; here the copies are commands of the frame.
+    pub fn new(_queue: &wgpu::Queue) -> Self {
         Self {
             ready: Vec::new(),
             active: Vec::new(),
@@ -307,7 +308,7 @@ mod tests {
             usage: wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let mut staging = Staging::new();
+        let mut staging = Staging::new(&gpu.queue);
         for _ in 0..20 {
             let mut encoder = device.create_command_encoder(&Default::default());
             staging.write_buffer(device, &mut encoder, &target, 0, &[&[0; 4096]]);

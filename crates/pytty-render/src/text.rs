@@ -49,7 +49,8 @@ impl SharedText {
         let mut shared = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
         shared.retain(|text| text.strong_count() > 0);
         let found = shared.iter().filter_map(Weak::upgrade).find(|text| {
-            text.windowed == windowed && text.scale_factor == scale_factor && text.config == *config
+            !cfg!(target_family = "wasm") // each canvas has its own device, and so its own atlas
+                && text.windowed == windowed && text.scale_factor == scale_factor && text.config == *config
         });
         let text = match found {
             Some(text) => text,

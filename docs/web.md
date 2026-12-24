@@ -1,0 +1,75 @@
+# Web version
+
+`pytty-web` is pytty in a browser. It runs on the computer that has the terminals and shows them on
+a desktop, where it looks and works like the Linux app, and on a phone, where it has a view for touch.
+ADR 0039 has the reasons for the design.
+
+## Build and run
+
+```sh
+just web build    # -> build/web/bin/pytty-web and build/web/share/pytty-web (the page)
+just web run      # for this computer only: http://127.0.0.1:8790
+```
+
+| Option | |
+|---|---|
+| `--owner <login>` | Only this Tailscale login gets in. The page needs `tailscale serve` in front of it |
+| `--anyone` | No login: for tests on this computer. Who opens the page has your shell |
+| `--port <port>` | Default 8790, always on 127.0.0.1 |
+| `--agent <command>` | The command of the New Agent button. A shell stays in the tab when it ends |
+| `--links <first>-<last>` | Ports for links to servers on the computer (below) |
+| `--page <folder>` | The page, default `../share/pytty-web` next to the program |
+
+On the tailnet:
+
+```sh
+pytty-web --owner you@example.com --agent claude --links 9001-9008
+tailscale serve --bg --https=443 http://127.0.0.1:8790
+for port in $(seq 9001 9008); do tailscale serve --bg --https=$port http://127.0.0.1:$port; done
+```
+
+**The page is a shell on the computer.** Never put it behind Tailscale Funnel or another public
+address: the login header can be trusted only from `tailscale serve`.
+
+The settings, spaces and tabs are those of pytty on that computer (`config.toml` and the state
+directory). Do not run the Linux app and `pytty-web` with one state directory at the same time.
+
+## Sessions of other programs
+
+While a browser is connected, each running `tyttyy` session of the computer gets a tab: those that a
+pytty on another computer opened there (`[[hosts]]`), and those of `tyttyy spawn`. The tab is in the
+space with the name of its directory. A session has one size: that of the program that the user used
+last. When the last browser goes, the sessions of others get back the size that they had.
+
+## Phone
+
+Add the page to the home screen: it then opens without the bars of the browser.
+
+- Swipe left or right: the next pane. All panes of all spaces of the machine are in one row.
+- The button at the top left or the title: machines, spaces and agents. It has a colour when an agent
+  waits for you.
+- `+`: a new agent (`--agent`); the box with a plus: a new terminal.
+- The field at the bottom sends its text and Enter. Each pane keeps its own text that is not sent.
+- With an agent, the keys are: the previous and the next message of yours, Esc, arrows, Enter,
+  Ctrl+Enter, Shift+Tab, Tab, Ctrl+C, Ctrl+O and paste. With a shell, those of a shell.
+- A tap opens a link. A long press selects a word, and then a drag selects more; Copy is above.
+
+## Your own messages
+
+`scroll_to_prompt:-1` and `:1` (Ctrl+Shift+Z and Ctrl+Shift+X, or the blue keys on the phone) go to
+your previous and next message in the conversation of an agent. All frontends have this
+([core-api.md](core-api.md)).
+
+## Links to servers on the computer
+
+An agent often prints a link to a server that it started, such as `http://127.0.0.1:8094/`. On another
+computer or a phone that address is the wrong machine. With `--links`, the page opens
+`https://<name>:9001/` instead, and the server passes everything on that port to port 8094 of the
+computer, also WebSockets, for the owner only. The last 8 addresses (of `9001-9008`) work at the same
+time; a new one takes the port that was not used for the longest time.
+
+## Keys that a browser keeps
+
+A browser does not give a page Ctrl+T, Ctrl+N and Ctrl+W. In a window of its own (install the page as
+an app) or in full screen in Chrome it gives them. Ctrl+Shift+V, Shift+Insert and Super+V paste, and
+in an agent also Ctrl+V.

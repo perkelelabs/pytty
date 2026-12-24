@@ -5,6 +5,8 @@
 //! applied by the core), so the renderer never needs to know terminal semantics. Plain data,
 //! no locks, no GPU types.
 
+pub mod wire;
+
 use bitflags::bitflags;
 pub use compact_str::CompactString;
 

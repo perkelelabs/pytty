@@ -21,6 +21,11 @@ wgpu = { version = "30", default-features = false, features = ["std", "parking_l
 [lints]
 workspace = true
 
+[target.'cfg(target_family = "wasm")'.dependencies]
+web-sys = { version = "0.3", features = ["HtmlCanvasElement"] }
+web-time = "1"
+wgpu = { version = "30", default-features = false, features = ["std", "wgsl", "webgl", "fragile-send-sync-non-atomic-wasm"] }
+
 [dev-dependencies]
 cpu-time = "1.0.0"
 png = "0.18"

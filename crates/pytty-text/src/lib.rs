@@ -31,6 +31,18 @@ use shape::Shaper;
 pub use shape::{Fit, RunCell, ShapedGlyph};
 pub use sprite::Sprite;
 
+/// Makes a font known by its bytes, for a web page. Font sets that exist keep what they have.
+#[cfg(target_family = "wasm")]
+pub fn add_font(name: &str, data: Vec<u8>) {
+    collection::add_font(name, data);
+}
+
+/// The clusters that no font has since the last call, for a web page that can get more fonts.
+#[cfg(target_family = "wasm")]
+pub fn take_missing_text() -> Vec<String> {
+    platform::web::take_missing_text()
+}
+
 /// The family of the installed font with PostScript name `name` (`"JetBrainsMono-Bold"` is
 /// JetBrains Mono), for settings that name fonts that way (iTerm2's). `None` when no
 /// installed font has that name. macOS's hidden SF Mono answers as "SF Mono".

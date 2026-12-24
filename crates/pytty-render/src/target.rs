@@ -47,6 +47,9 @@ pub enum SurfaceTarget {
     MetalLayer(MetalLayer),
     #[cfg(windows)]
     Windows(WindowsTarget),
+    /// A canvas of a web page, drawn with WebGL 2.
+    #[cfg(target_family = "wasm")]
+    Canvas(web_sys::HtmlCanvasElement),
     /// An offscreen texture, read back with
     /// [`Renderer::read_pixels`](crate::Renderer::read_pixels) (tests, screenshots).
     Offscreen,

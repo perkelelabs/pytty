@@ -10,7 +10,7 @@ pub(super) const OFFSCREEN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg
 pub(super) enum Output {
     #[cfg(target_os = "macos")]
     Metal(super::metal::MetalOutput),
-    #[cfg(windows)]
+    #[cfg(any(windows, target_family = "wasm"))]
     Surface(SurfaceOutput),
     Offscreen(wgpu::Texture),
     #[cfg(target_os = "linux")]
@@ -24,14 +24,14 @@ pub(super) struct FrameTarget {
 }
 
 pub(super) enum Present {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_family = "wasm"))]
     Surface(wgpu::SurfaceTexture),
     /// With what to tell once it reaches the display.
     #[cfg(target_os = "macos")]
     Drawable(super::metal::Drawable, Option<crate::backend::PresentTrace>),
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_family = "wasm"))]
 pub(super) struct SurfaceOutput {
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
@@ -57,8 +57,23 @@ pub(super) fn create_surface(
     Ok(Some(surface))
 }
 
+/// Creates the wgpu surface of a canvas.
+#[cfg(target_family = "wasm")]
+pub(super) fn create_surface(
+    instance: &wgpu::Instance,
+    target: &SurfaceTarget,
+) -> Result<Option<wgpu::Surface<'static>>, RenderError> {
+    match target {
+        SurfaceTarget::Canvas(canvas) => instance
+            .create_surface(wgpu::SurfaceTarget::Canvas(canvas.clone()))
+            .map(Some)
+            .map_err(|e| RenderError::Surface(e.to_string())),
+        _ => Ok(None),
+    }
+}
+
 /// macOS presents to its `CAMetalLayer` directly and Linux into dmabufs: no wgpu surfaces.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_family = "wasm")))]
 pub(super) fn create_surface(
     _instance: &wgpu::Instance,
     _target: &SurfaceTarget,
@@ -74,14 +89,17 @@ impl Output {
         width: u32,
         height: u32,
     ) -> Result<Self, RenderError> {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_family = "wasm"))]
         if let Some(surface) = surface {
             return Ok(Output::Surface(SurfaceOutput::new(
                 surface, gpu, width, height,
             )?));
         }
-        #[cfg(not(windows))]
-        debug_assert!(surface.is_none(), "only Windows targets have wgpu surfaces");
+        #[cfg(not(any(windows, target_family = "wasm")))]
+        debug_assert!(
+            surface.is_none(),
+            "only Windows and the web have wgpu surfaces"
+        );
         match target {
             // SAFETY: `MetalLayer::new` made the caller guarantee a live CAMetalLayer.
             #[cfg(target_os = "macos")]
@@ -110,7 +128,7 @@ impl Output {
         match self {
             #[cfg(target_os = "macos")]
             Output::Metal(_) => frame * super::metal::DRAWABLES as u64,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_family = "wasm"))]
             Output::Surface(_) => frame * 2,
             Output::Offscreen(_) => frame,
             #[cfg(target_os = "linux")]
@@ -123,7 +141,7 @@ impl Output {
         match self {
             #[cfg(target_os = "macos")]
             Output::Metal(_) => super::metal::VIEW_FORMAT,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_family = "wasm"))]
             Output::Surface(s) => s.view_format,
             Output::Offscreen(_) => OFFSCREEN_FORMAT,
             #[cfg(target_os = "linux")]
@@ -135,7 +153,7 @@ impl Output {
         match self {
             #[cfg(target_os = "macos")]
             Output::Metal(metal) => metal.resize(width, height),
-            #[cfg(windows)]
+            #[cfg(any(windows, target_family = "wasm"))]
             Output::Surface(s) => {
                 s.config.width = width;
                 s.config.height = height;
@@ -165,7 +183,7 @@ impl Output {
         match self {
             #[cfg(target_os = "macos")]
             Output::Metal(metal) => metal.acquire(gpu, background),
-            #[cfg(windows)]
+            #[cfg(any(windows, target_family = "wasm"))]
             Output::Surface(s) => s.acquire(gpu),
             Output::Offscreen(texture) => Ok(Some(FrameTarget {
                 view: texture.create_view(&wgpu::TextureViewDescriptor::default()),
@@ -199,7 +217,7 @@ impl Output {
     pub fn present(
         &self,
         #[cfg_attr(
-            not(windows),
+            not(any(windows, target_family = "wasm")),
             allow(unused_variables, reason = "only surfaces present through wgpu")
         )]
         queue: &wgpu::Queue,
@@ -211,7 +229,7 @@ impl Output {
                 Output::Metal(metal) => metal.present(drawable, trace),
                 _ => unreachable!("drawables come from Metal outputs"),
             },
-            #[cfg(windows)]
+            #[cfg(any(windows, target_family = "wasm"))]
             Present::Surface(texture) => queue.present(texture),
         }
     }
@@ -234,7 +252,7 @@ fn offscreen_texture(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Te
     })
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_family = "wasm"))]
 impl SurfaceOutput {
     fn new(
         surface: wgpu::Surface<'static>,

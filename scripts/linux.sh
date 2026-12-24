@@ -12,6 +12,7 @@
 #   scripts/linux.sh test-as-user [cargo args] tests as a user that is not root (default: the
 #                                             restore tests of pytty-core)
 #   scripts/linux.sh cargo <args>             any cargo command
+#   scripts/linux.sh web                      the web version (docs/web.md) -> build/web/
 #   scripts/linux.sh shell                    interactive shell in the container
 #   scripts/linux.sh package [rpm|deb|flatpak] .rpm (Fedora 44), .deb (Ubuntu 26.04), .flatpak
 #                                             into build/linux/packages, install-tested
@@ -99,6 +100,10 @@ case "$cmd" in
     build) run cargo build -p pytty-linux -p pytty-ptyd "$@" ;;
     test) run bash -c 'cargo test --workspace "$@" && desktop-file-validate apps/linux/data/*.desktop' _ "$@" ;;
     cargo) run cargo "$@" ;;
+    web)
+        # The page and its server, out of the target volume.
+        run bash -c 'apps/web/build.sh && mkdir -p build && rm -rf build/web && cp -r "$CARGO_TARGET_DIR/web" build/web'
+        ;;
     test-as-user)
         # Tests run as a non-root user: built as root, run as a user of their own; only
         # test executables, never a binary that they need. By default the restore tests

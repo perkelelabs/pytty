@@ -29,11 +29,11 @@ impl WgpuAtlasStore {
         static IDS: AtomicU64 = AtomicU64::new(1);
         let id = IDS.fetch_add(1, Ordering::Relaxed);
         Self {
+            staging: Staging::new(&gpu.queue),
             gpu,
             id,
             textures: [None, None],
             generation: 0,
-            staging: Staging::new(),
             encoder: None,
             allocations: 0,
         }

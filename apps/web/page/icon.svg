@@ -1,0 +1,101 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="body" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2e3d70"/>
+      <stop offset="1" stop-color="#192140"/>
+    </linearGradient>
+    <linearGradient id="screen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#141b30"/>
+      <stop offset="1" stop-color="#0d1222"/>
+    </linearGradient>
+    <linearGradient id="wood" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#8b5424"/>
+      <stop offset="0.30" stop-color="#d89755"/>
+      <stop offset="0.62" stop-color="#c47f3d"/>
+      <stop offset="1" stop-color="#75451d"/>
+    </linearGradient>
+    <linearGradient id="hoop" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#374151"/>
+      <stop offset="0.42" stop-color="#838c99"/>
+      <stop offset="1" stop-color="#374151"/>
+    </linearGradient>
+    <clipPath id="bodyClip">
+      <rect x="8" y="8" width="112" height="104" rx="16"/>
+    </clipPath>
+    <clipPath id="bucketClip">
+      <path d="M63 67 L102 67 L97.5 98.5 C97 101.8 90.5 104 82.5 104 C74.5 104 68 101.8 67.5 98.5 Z"/>
+    </clipPath>
+    <clipPath id="capClip">
+      <path d="M62 63 C62 46 75 37 88 38 C98 39 105 47 106 60 L106 63 Z"/>
+    </clipPath>
+  </defs>
+
+  <!-- Soft bottom shadow -->
+  <rect x="8" y="13" width="112" height="104" rx="16" fill="#090d19"/>
+
+  <!-- Rounded terminal body with subtle vertical pyjama stripes -->
+  <rect x="8" y="8" width="112" height="104" rx="16" fill="url(#body)"/>
+  <g clip-path="url(#bodyClip)" opacity="0.38">
+    <rect x="18" y="8" width="6" height="104" fill="#4b60a8"/>
+    <rect x="34" y="8" width="6" height="104" fill="#4b60a8"/>
+    <rect x="50" y="8" width="6" height="104" fill="#4b60a8"/>
+    <rect x="66" y="8" width="6" height="104" fill="#4b60a8"/>
+    <rect x="82" y="8" width="6" height="104" fill="#4b60a8"/>
+    <rect x="98" y="8" width="6" height="104" fill="#4b60a8"/>
+  </g>
+
+  <!-- Inner terminal screen -->
+  <rect x="14" y="14" width="100" height="92" rx="10" fill="url(#screen)"/>
+
+  <!-- Top window dots -->
+  <circle cx="25" cy="24" r="2.6" fill="#e05a47"/>
+  <circle cx="34" cy="24" r="2.6" fill="#fde68a"/>
+  <circle cx="43" cy="24" r="2.6" fill="#8ce99a"/>
+
+  <!-- Prompt chevron and cozy mint underscore cursor with clear breathing room -->
+  <path d="M24 46 L38.5 57.5 L24 69" fill="none" stroke="#f7f3e3" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="41" y="66" width="13.5" height="6" rx="3" fill="#8ce99a"/>
+
+  <!-- Sleepy crescent moon in top-right -->
+  <path d="M98 20.5 A6.8 6.8 0 1 0 106 28 A5.2 5.2 0 1 1 98 20.5 Z" fill="#fde68a"/>
+
+  <!-- Wooden pytty (sauna bucket) -->
+  <g>
+    <ellipse cx="82.5" cy="103" rx="17" ry="3" fill="#060911" opacity="0.75"/>
+    <!-- Bucket body -->
+    <path d="M63 67 L102 67 L97.5 98.5 C97 101.8 90.5 104 82.5 104 C74.5 104 68 101.8 67.5 98.5 Z" fill="url(#wood)"/>
+    <!-- Stave seams -->
+    <g clip-path="url(#bucketClip)" stroke="#693b16" stroke-width="1.5" opacity="0.55">
+      <line x1="71" y1="67" x2="72.5" y2="103"/>
+      <line x1="78.5" y1="67" x2="79.2" y2="104"/>
+      <line x1="86.5" y1="67" x2="85.8" y2="104"/>
+      <line x1="94" y1="67" x2="92.5" y2="103"/>
+    </g>
+    <!-- Two steel hoops -->
+    <g clip-path="url(#bucketClip)">
+      <path d="M62 76 Q82.5 80.5 103 76 L103 80.2 Q82.5 84.7 62 80.2 Z" fill="url(#hoop)"/>
+      <path d="M65 90.5 Q82.5 94.5 100 90.5 L100 94.7 Q82.5 98.7 65 94.7 Z" fill="url(#hoop)"/>
+    </g>
+    <!-- Subtle shadow right under the nightcap cuff -->
+    <path d="M62.5 67 L102.5 67 L102.1 70.5 Q82.5 72.5 62.9 70.5 Z" fill="#4f2b0f" opacity="0.65"/>
+  </g>
+
+  <!-- Cozy red-and-cream striped pyjama nightcap (yomyssy) perched cleanly inside screen -->
+  <g>
+    <!-- Cap body: rich coral-red base with balanced cream pyjama stripes -->
+    <path d="M62 63 C62 46 75 37 88 38 C98 39 105 47 106 60 L106 63 Z" fill="#d94f43"/>
+    <g clip-path="url(#capClip)">
+      <path d="M58 50 L87 34 L90.5 40 L61.5 56 Z" fill="#f7f3e3"/>
+      <path d="M64 60 L96 42 L99.5 48 L67.5 66 Z" fill="#f7f3e3"/>
+      <path d="M77 67 L105 51 L108.5 57 L80.5 73 Z" fill="#f7f3e3"/>
+    </g>
+    <!-- Subtle darker border along cap silhouette -->
+    <path d="M62 63 C62 46 75 37 88 38 C98 39 105 47 106 60 L106 63 Z" fill="none" stroke="#a63329" stroke-width="1" opacity="0.4"/>
+    <!-- Fluffy cream cuff/brim -->
+    <rect x="60" y="60.5" width="45" height="8.5" rx="4.25" fill="#f7f3e3"/>
+    <rect x="60" y="65.5" width="45" height="3.5" rx="1.75" fill="#e2dac0"/>
+    <!-- Warm cream/gold pom-pom inside screen boundary -->
+    <circle cx="105.5" cy="59.5" r="5.6" fill="#fde68a"/>
+    <circle cx="103.9" cy="57.7" r="1.8" fill="#fef9c3"/>
+  </g>
+</svg>

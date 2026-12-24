@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>pytty</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#222226">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="pytty">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon.svg">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="stylesheet" href="style.css">
+<script type="module" src="main.js"></script>
+</head>
+<body>
+<div id="app">
+  <header id="top"></header>
+  <main id="body">
+    <aside id="sidebar" class="terminal-look"></aside>
+    <div id="sidebar-grip"></div>
+    <div id="area">
+      <div id="panes"></div>
+      <div id="sequence" class="osd" hidden></div>
+      <div id="toasts"></div>
+    </div>
+  </main>
+  <div id="shade" hidden></div>
+  <footer id="hand" hidden></footer>
+</div>
+<textarea id="input" aria-label="Terminal input" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" tabindex="-1"></textarea>
+<div id="lost" class="osd" hidden>Connecting…</div>
+</body>
+</html>

@@ -12,6 +12,7 @@ lists each package and tool, so one pass sets up a new host.
 | Core, all crates | `cargo test` |
 | Windows (from macOS or Linux) | `just windows` (see [Windows](#windows) below) |
 | Linux (Docker) | `scripts/linux.sh build` (see [Linux](#linux-docker) below) |
+| Web (Docker) | `just web build` (see [web.md](web.md)) |
 | macOS app | see `apps/macos` section below |
 
 The `justfile` gives short names to the common commands: `just` lists them. For example

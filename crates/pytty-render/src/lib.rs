@@ -33,6 +33,11 @@ use text::SharedText;
 pub use adapter::{AdapterInfo, adapter_info};
 use pytty_frame::{Frame, ImageFit};
 pub use pytty_text::{CellMetrics, FontConfig};
+#[cfg(not(target_family = "wasm"))]
+pub(crate) use std::time::Instant;
+#[cfg(target_family = "wasm")]
+pub(crate) use web_time::Instant;
+
 #[cfg(target_os = "macos")]
 pub use target::MetalLayer;
 pub use target::SurfaceTarget;
@@ -125,14 +130,14 @@ fn background_rect(
 pub fn warm_up(font: &FontConfig, scale_factor: f32) -> WarmUp {
     let font = font.clone();
     let gpu = spawn("pytty-warm-up-gpu", || {
-        let started = std::time::Instant::now();
+        let started = Instant::now();
         match backend::wgpu::warm_up() {
             Ok(()) => log::debug!("GPU warm-up done in {:.1?}", started.elapsed()),
             Err(err) => log::warn!("GPU warm-up: {err}"),
         }
     });
     let fonts = spawn("pytty-warm-up-fonts", move || {
-        let started = std::time::Instant::now();
+        let started = Instant::now();
         match SharedText::get(&font, scale_factor, true) {
             Ok(text) => {
                 let mut state = text.lock();

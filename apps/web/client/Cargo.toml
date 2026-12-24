@@ -1,0 +1,24 @@
+[package]
+name = "pytty-web-client"
+description = "The renderer of pytty in a web page"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+# Empty on other targets, so that a build of the whole workspace works everywhere.
+[target.'cfg(target_family = "wasm")'.dependencies]
+console_error_panic_hook = "0.1"
+js-sys = "0.3"
+pytty-frame = { version = "0.1.0", path = "../../../crates/pytty-frame" }
+pytty-render = { version = "0.1.0", path = "../../../crates/pytty-render" }
+pytty-text = { version = "0.1.0", path = "../../../crates/pytty-text" }
+wasm-bindgen = "0.2"
+web-sys = { version = "0.3", features = ["HtmlCanvasElement"] }
+
+[lints]
+workspace = true
