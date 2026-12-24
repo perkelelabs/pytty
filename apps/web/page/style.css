@@ -26,7 +26,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 button { border: 0; background: none; padding: 0; }
 :focus-visible { outline: 2px solid color-mix(in srgb, var(--accent) 60%, transparent); outline-offset: -2px; }
 
-#app { position: fixed; inset: 0 0 auto; height: var(--height, 100dvh); display: flex; flex-direction: column; }
+#app { position: fixed; inset: var(--top, 0px) 0 auto; height: var(--height, 100dvh); display: flex; flex-direction: column; }
 #body { flex: 1; min-height: 0; display: flex; position: relative; }
 #area { flex: 1; min-width: 0; position: relative; overflow: hidden; background: var(--term-bg); }
 #panes { position: absolute; inset: 0; }

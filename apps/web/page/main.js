@@ -544,11 +544,22 @@ function shape() {
 
 function fitKeyboard() {
   // The keyboard of an iPhone covers the page; the part above it is the visual viewport.
+  // `innerHeight` can shrink with the keyboard too, so a text field with the focus also counts.
   const view = visualViewport;
-  const covered = innerHeight - view.height > 80;
-  document.documentElement.style.setProperty("--height", covered ? `${view.height}px` : "100dvh");
-  document.documentElement.style.setProperty("--bottom", covered ? "0px" : "env(safe-area-inset-bottom)");
+  const writes = isHand() && !!document.activeElement?.matches("textarea, input:not([type=checkbox])");
+  const covered = writes || innerHeight - view.height > 80;
   scrollTo(0, 0);
+  const root = document.documentElement.style;
+  root.setProperty("--height", covered ? `${view.height}px` : "100dvh");
+  root.setProperty("--bottom", innerHeight - view.height > 80 || (writes && view.height < screen.height * 0.75) ? "0px" : "env(safe-area-inset-bottom)");
+  // The phone can also move the visual viewport down to show the field.
+  root.setProperty("--top", covered ? `${view.offsetTop}px` : "0px");
+}
+
+/** The phone does not always tell when its keyboard is in place. */
+function fitSoon() {
+  fitKeyboard();
+  for (const time of [100, 350, 700]) setTimeout(fitKeyboard, time);
 }
 
 async function start() {
@@ -577,6 +588,9 @@ async function start() {
   addEventListener("blur", () => send("blur"));
   visualViewport.addEventListener("resize", fitKeyboard);
   visualViewport.addEventListener("scroll", fitKeyboard);
+  document.addEventListener("focusin", fitSoon);
+  document.addEventListener("focusout", fitSoon);
+  $("text").addEventListener("input", fitKeyboard);
   addEventListener("pointerdown", () => {
     if (globalThis.Notification?.permission === "default") Notification.requestPermission();
   }, { once: true });
