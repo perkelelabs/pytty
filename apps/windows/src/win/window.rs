@@ -355,6 +355,9 @@ pub struct Window {
 
 impl Window {
     pub fn create(app: &Rc<App>, kind: WindowKind, core: WindowId) -> Result<Rc<Self>> {
+        // Each `ws()` borrow ends with its own statement: two in one expression panic.
+        let theme = Theme::from_config(app.ws().config(), kind == WindowKind::Quake);
+        let show_tab_bar_buttons = app.ws().config().window.tab_bar_buttons;
         let window = Rc::new(Self {
             app: app.clone(),
             kind,
@@ -369,10 +372,10 @@ impl Window {
                 focused: false,
                 // A new core window is focused.
                 core_focused: true,
-                theme: Theme::from_config(app.ws().config(), kind == WindowKind::Quake),
+                theme,
                 snapshot: None,
                 chrome: ChromeLayout::default(),
-                show_tab_bar_buttons: app.ws().config().window.tab_bar_buttons,
+                show_tab_bar_buttons,
                 hover: ChromeHit::None,
                 pressed: ChromeHit::None,
                 tracking_client: false,

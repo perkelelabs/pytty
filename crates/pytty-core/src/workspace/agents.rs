@@ -1582,6 +1582,7 @@ mod tests {
     /// The rows name the spaces, and the name of a space can change with no event (the
     /// answer of a repository search): the revision of the list changes with the revision of
     /// the spaces.
+    #[cfg(unix)]
     #[test]
     fn the_revision_changes_when_a_space_gets_another_name() {
         let mut config = crate::Config::default();

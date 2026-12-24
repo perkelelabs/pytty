@@ -12,6 +12,8 @@ and wired in with `[patch]` in the workspace root. Differences from upstream, al
   Windows SDK downloaded by cargo-xwin (`patches/0001-msvc-cross-libc.patch` applies the
   libc file to msvc compile steps only; Ghostty's own CI cannot cross-compile msvc).
   Override the SDK location with `GHOSTTY_MSVC_SYSROOT` (cargo-xwin layout: `crt/`, `sdk/`).
+- `patches/0002-msvc-stl-clang-version.patch` lets the C++ parts build with the STL of MSVC
+  14.52, which wants a newer Clang than the one in Zig 0.16.
 - `-Dtarget=<arch>-windows-msvc` is passed for every `*-windows-msvc` build, native ones
   included: Zig's native Windows target is the GNU ABI, whose static library cannot link
   into an MSVC binary.
