@@ -3,7 +3,9 @@
 
 mod agy;
 mod codex;
+mod screen;
 
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
@@ -51,6 +53,9 @@ pub struct Chat {
     ended: Arc<AtomicBool>,
     /// The conversation that the screen of Codex names.
     shown: Arc<Mutex<Option<String>>>,
+    outputs: Sender<Output>,
+    /// What the page knows of the screen.
+    status: RefCell<Value>,
 }
 
 impl Drop for Chat {
@@ -67,6 +72,8 @@ impl Chat {
             agent,
             ended: Arc::default(),
             shown: Arc::default(),
+            outputs: outputs.clone(),
+            status: RefCell::default(),
         };
         let (stop, shown) = (chat.ended.clone(), chat.shown.clone());
         std::thread::spawn(move || {
@@ -112,15 +119,27 @@ impl Chat {
         chat
     }
 
-    /// Whether [`Self::screen`] needs the text of the pane.
-    pub fn reads_screen(&self) -> bool {
-        self.agent == Agent::Codex
-    }
-
-    /// A screen without a status line, as while a list is open, changes nothing.
+    /// The text of the pane changed.
     pub fn screen(&self, text: &str) {
-        if let Some(id) = codex::shown(text) {
+        // A screen without a status line, as while a list is open, changes nothing.
+        if self.agent == Agent::Codex
+            && let Some(id) = codex::shown(text)
+        {
             *self.shown.lock().unwrap_or_else(PoisonError::into_inner) = Some(id);
+        }
+        let work = screen::work(self.agent, text);
+        // The status line of Codex has what is left of its limits; its file has what is used.
+        let limits = match self.agent {
+            Agent::Codex => Vec::new(),
+            Agent::Claude | Agent::Antigravity => screen::limits(text),
+        };
+        let status = json!({
+            "t": "chat_status", "pane": self.pane, "limits": limits,
+            "work": work.map(|(text, about)| json!({ "text": text, "about": about })),
+        });
+        if *self.status.borrow() != status {
+            let _ = self.outputs.send(Output::Json(status.clone()));
+            self.status.replace(status);
         }
     }
 }
@@ -283,7 +302,14 @@ fn entry_items(entry: &Value, items: &mut Vec<Value>) {
                 items.push(json!({ "is": "me", "text": text }));
             }
         }
-        // A message that the user sent while the agent worked.
+        // A message that waits while the agent works. Notices for the agent wait there too.
+        Some("queue-operation") => {
+            let text = text_of(&entry["content"]);
+            items.push(json!({
+                "is": "queue", "does": entry["operation"], "hidden": is_notice(&text), "text": text,
+            }));
+        }
+        // The agent has read a message that waited.
         Some("attachment") => {
             let sent = &entry["attachment"];
             if sent["type"] == "queued_command"

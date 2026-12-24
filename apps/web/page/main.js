@@ -5,7 +5,7 @@ import { connect, get, send } from "./link.js";
 import * as panes from "./panes.js";
 import { focusInput, startInput } from "./input.js";
 import { showHand, startHand } from "./hand.js";
-import { chatButton, chatItems, showChat } from "./chat.js";
+import { chatButton, chatItems, chatStatus, showChat } from "./chat.js";
 
 /** The state of the server's window. */
 export const S = {};
@@ -468,6 +468,7 @@ const messages = {
     else settings();
   },
   chat: chatItems,
+  chat_status: chatStatus,
   show_find: ({ pane }) => find(pane),
   found,
   composer() { document.querySelector("#write textarea")?.focus(); },

@@ -366,13 +366,11 @@ impl App {
         Some(Chat::open(pane.get(), agent, pid, outputs))
     }
 
-    /// Gives the chats the screens that name their conversation.
+    /// Gives the chats the screens of their agents.
     fn read_screens(&self) {
         for chat in self.clients.values().filter_map(|c| c.chat.as_ref()) {
             let session = self.ws.session(PaneId::from_raw(chat.pane));
-            if chat.reads_screen()
-                && let Some(text) = session.and_then(|session| session.text(false).ok())
-            {
+            if let Some(text) = session.and_then(|session| session.text(false).ok()) {
                 chat.screen(&text);
             }
         }
