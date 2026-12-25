@@ -96,6 +96,8 @@ fn add_tab(node: &Node, session: &str) {
             mine: &mine,
             fates: &BTreeMap::new(),
             pinned: &HashSet::new(),
+            base_titles: &BTreeMap::new(),
+            mine_titles: &BTreeMap::new(),
         };
         ((), state.edit(&edit, clock))
     });

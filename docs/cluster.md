@@ -174,7 +174,7 @@ The state is `{"spaces","tabs","sessions"}`. A session is `"<machine>/<id>"`, an
 |---|---|
 | space | `place` (`machine`, `order`), `name` |
 | tab | `place` (`space`, `order`), `title`, `nodes`: the split tree, each split before its two parts |
-| session | `fate`: `open`, `ended` (its program ended), `closed` (a user closed it), `aside` (it has its own window on one computer, such as the hotkey window) |
+| session | `fate`: `open`, `ended` (its program ended), `closed` (a user closed it), `aside` (it has its own window on one computer, such as the hotkey window); `title`: dynamic reported pane title (`Option<String>`) |
 
 A tab is shown while one of its sessions is not gone. So the `sessions` are the tombstones, and a tab that a
 member changed without a network while another closed it stays closed. `order` is a text between those of the

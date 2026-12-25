@@ -29,7 +29,7 @@ final class TerminalView: UIView, UIGestureRecognizerDelegate, UIEditMenuInterac
     /// Shows the terminal and changes nothing for the program: it is next to the page of the user.
     var isPreview = false {
         didSet {
-            isAccessibilityElement = !isPreview
+            readingShows()
             guard isPreview != oldValue, let surface else { return }
             pytty_surface_set_preview(surface, isPreview)
             renderer.wake()
@@ -86,12 +86,76 @@ final class TerminalView: UIView, UIGestureRecognizerDelegate, UIEditMenuInterac
     /// The pane closed: frees the renderer.
     func teardown() {
         NotifyRouter.shared.unregister(pane: pane)
+        reading?.close()
+        reading = nil
+        isClosed = true
         renderer.detach(freeing: surface, layer: layer)
         surface = nil
         blinkTimer?.invalidate()
         autoscroll?.invalidate()
         scrollGlide?.invalidate()
         removeFromSuperview()
+    }
+
+    // MARK: The conversation of the agent
+
+    /// Over the terminal, also while it is hidden because it is not certain. Not inside: for iOS a
+    /// view with text input has no parts.
+    private(set) var reading: ReadView?
+    /// The conversation shows, and not the terminal.
+    var isReading: Bool { reading?.isHidden == false }
+    private(set) var isClosed = false
+    /// For a conversation that can still turn out not to be certain.
+    private var tookKeyboardAway = false
+
+    /// Shows the conversation of the agent `name`; nil: the terminal.
+    func read(_ name: String?) {
+        guard reading?.name != name else { return }
+        let hadKeyboard = hasKeyboard
+        reading?.close()
+        reading = nil
+        if let name {
+            let view = ReadView(name: name, pane: pane, core: core, terminal: self)
+            reading = view
+            placeReading()
+        }
+        readingShows()
+        // The way to a conversation is for reading: its keyboard opens with a tap on the field.
+        if hadKeyboard, isReading {
+            tookKeyboardAway = true
+            _ = super.resignFirstResponder()
+        }
+    }
+
+    override var frame: CGRect { didSet { placeReading() } }
+
+    override func didMoveToSuperview() {
+        super.didMoveToSuperview()
+        placeReading()
+    }
+
+    private func placeReading() {
+        guard let reading, let superview else { return }
+        reading.frame = frame
+        if reading.superview !== superview { superview.insertSubview(reading, aboveSubview: self) }
+    }
+
+    /// The view of the conversation knows (no longer) whether it has the right one.
+    func readingChanged() {
+        let hadKeyboard = hasKeyboard || (tookKeyboardAway && reading?.isSure == false)
+        tookKeyboardAway = false
+        readingShows()
+        if hadKeyboard, !hasKeyboard || (isReading && isFirstResponder) { _ = becomeFirstResponder() }
+        AppModel.shared.readingChanged()
+    }
+
+    private func readingShows() {
+        reading?.isHidden = reading?.isSure == false
+        reading?.isLive = !isPreview
+        reading?.accessibilityElementsHidden = isPreview
+        isAccessibilityElement = !isPreview && !isReading
+        accessibilityElementsHidden = !isAccessibilityElement
+        if KeyBar.shared.terminal === self { KeyBar.shared.isForReading = isReading }
     }
 
     // MARK: Surface
@@ -146,7 +210,10 @@ final class TerminalView: UIView, UIGestureRecognizerDelegate, UIEditMenuInterac
         renderer.wake()
     }
 
-    func outputDidChange() { updateBlink() }
+    func outputDidChange() {
+        updateBlink()
+        reading?.screenChanged()
+    }
 
     private var metrics: PyTTYSurfaceMetrics? {
         surface.map { pytty_surface_metrics($0) }.flatMap { $0.cell_height > 0 ? $0 : nil }
@@ -180,15 +247,35 @@ final class TerminalView: UIView, UIGestureRecognizerDelegate, UIEditMenuInterac
     override var canBecomeFirstResponder: Bool { window?.rootViewController?.presentedViewController == nil }
     override var inputAccessoryView: UIView? { KeyBar.shared }
 
+    /// The user closed the keyboard: other terminals do not open it.
+    private static var isKeyboardClosed = false
+    static var wantsKeyboard: Bool { !isKeyboardClosed }
+    var hasKeyboard: Bool { isFirstResponder || reading?.field.isFirstResponder == true }
+
     override func becomeFirstResponder() -> Bool {
+        if isReading { return reading?.field.becomeFirstResponder() ?? false }
         let ok = super.becomeFirstResponder()
         if ok {
-            KeyBar.shared.terminal = self
-            KeyBar.shared.show(mods: latched)
-            pytty_app_focus_pane(core.handle, pane)
+            tookKeyboard()
             updateBlink()
         }
         return ok
+    }
+
+    func tookKeyboard() {
+        Self.isKeyboardClosed = false
+        KeyBar.shared.terminal = self
+        KeyBar.shared.isForReading = isReading
+        KeyBar.shared.show(mods: latched)
+        focus()
+    }
+
+    func focus() { pytty_app_focus_pane(core.handle, pane) }
+
+    func hideKeyboard(byUser: Bool = false) {
+        if byUser { Self.isKeyboardClosed = true }
+        _ = reading?.field.resignFirstResponder()
+        _ = resignFirstResponder()
     }
 
     override func resignFirstResponder() -> Bool {
@@ -231,10 +318,18 @@ final class TerminalView: UIView, UIGestureRecognizerDelegate, UIEditMenuInterac
                       width: Double(metrics.cell_width) / scale, height: Double(metrics.cell_height) / scale)
     }
 
+    private func showMods() {
+        KeyBar.shared.show(mods: latched)
+        reading?.keys.show(mods: latched)
+    }
+
     func toggle(_ modifier: Int32) {
         latched ^= UInt16(modifier)
-        KeyBar.shared.show(mods: latched)
+        showMods()
     }
+
+    /// Text of the row.
+    func insert(_ text: String) { isReading && !isLatched ? reading?.insert(text) : insertText(text) }
 
     /// A key of the row.
     func press(_ code: UInt16, mods: UInt16 = 0) {
@@ -247,7 +342,7 @@ final class TerminalView: UIView, UIGestureRecognizerDelegate, UIEditMenuInterac
         let mods = mods | latched
         if latched != 0 {
             latched = 0
-            KeyBar.shared.show(mods: 0)
+            showMods()
         }
         send(code, mods: mods, text: text, unshifted: unshifted)
         send(code, mods: mods, action: PY_TTY_KEY_ACTION_RELEASE)

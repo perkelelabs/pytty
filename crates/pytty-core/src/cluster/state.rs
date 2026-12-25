@@ -79,6 +79,9 @@ pub(crate) struct TabPlace {
 pub(crate) struct SessionRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fate: Option<Field<Fate>>,
+    /// Dynamic pane title reported out-of-band (e.g. `set-pane-title` IPC).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<Field<Option<String>>>,
 }
 
 /// Why a session is in no tab.
@@ -307,6 +310,12 @@ impl TabRecord {
     }
 }
 
+impl SessionRecord {
+    fn newest(&self) -> u64 {
+        stamp_of(&self.fate).max(stamp_of(&self.title))
+    }
+}
+
 /// What the layout of a member changed since its last look at the state.
 pub(crate) struct Edit<'a> {
     /// The layout after the last look.
@@ -318,6 +327,10 @@ pub(crate) struct Edit<'a> {
     /// Sessions that this member shows outside its tabs (the pinned pane): their tabs stay as
     /// they are for the others.
     pub pinned: &'a HashSet<String>,
+    /// Dynamic reported pane titles after the last look (`session_ref -> Option<title>`).
+    pub base_titles: &'a BTreeMap<String, Option<String>>,
+    /// Dynamic reported pane titles now for panes open in this member's shared layout.
+    pub mine_titles: &'a BTreeMap<String, Option<String>>,
 }
 
 impl State {
@@ -328,7 +341,7 @@ impl State {
     pub fn newest(&self) -> u64 {
         let spaces = self.spaces.values().map(SpaceRecord::newest);
         let tabs = self.tabs.values().map(TabRecord::newest);
-        let sessions = self.sessions.values().map(|s| stamp_of(&s.fate));
+        let sessions = self.sessions.values().map(SessionRecord::newest);
         spaces.chain(tabs).chain(sessions).max().unwrap_or(0)
     }
 
@@ -349,9 +362,20 @@ impl State {
             sessions: join_all(&mut self.sessions, theirs.sessions, |mine, theirs| {
                 SessionRecord {
                     fate: join(&mut mine.fate, theirs.fate),
+                    title: join(&mut mine.title, theirs.title),
                 }
             }),
         }
+    }
+
+    pub fn session_titles(&self) -> BTreeMap<String, Option<String>> {
+        self.sessions
+            .iter()
+            .filter_map(|(id, record)| {
+                let field = record.title.as_ref()?;
+                Some((id.clone(), field.is.clone()))
+            })
+            .collect()
     }
 
     pub fn fate(&self, session: &str) -> Option<&Field<Fate>> {
@@ -449,7 +473,21 @@ impl State {
                 continue;
             }
             let fate = Some(Field { at: at(), is: fate });
-            new.sessions.insert(session, SessionRecord { fate });
+            new.sessions
+                .insert(session, SessionRecord { fate, title: None });
+        }
+        for (session, mine_title) in edit.mine_titles {
+            let changed = match edit.base_titles.get(session) {
+                Some(old) => old != mine_title,
+                None => mine_title.is_some(),
+            };
+            if changed {
+                let record = new.sessions.entry(session.clone()).or_default();
+                record.title = Some(Field {
+                    at: at(),
+                    is: mine_title.clone(),
+                });
+            }
         }
 
         let shown = self.spaces();
@@ -625,7 +663,8 @@ impl State {
             };
             let is = Fate::Ended;
             let fate = Some(Field { at, is });
-            new.sessions.insert(was.to_owned(), SessionRecord { fate });
+            new.sessions
+                .insert(was.to_owned(), SessionRecord { fate, title: None });
         }
         self.merge(new)
     }
@@ -637,7 +676,7 @@ impl State {
             at: clock.stamp(),
             is: fate,
         });
-        let record = SessionRecord { fate };
+        let record = SessionRecord { fate, title: None };
         new.sessions.insert(session.to_owned(), record);
         self.merge(new)
     }
@@ -668,7 +707,7 @@ impl State {
             .flat_map(|tab| self::sessions(tab.nodes()))
             .collect();
         self.sessions
-            .retain(|id, session| named.contains(&**id) || stamp_of(&session.fate) >= limit);
+            .retain(|id, session| named.contains(&**id) || session.newest() >= limit);
     }
 }
 

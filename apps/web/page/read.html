@@ -20,14 +20,15 @@ button { font: inherit; color: inherit; border: 0; background: none; padding: 0;
 <script type="module">
 // The view for the web view of an app (docs/web.md). The app gives the messages of
 // crates/pytty-read to `pyttyRead.message`, and gets `{ t, ... }` in its handler "read".
-import { View } from "./read.js";
+import { setLocale, View } from "./read.js";
 
 const send = (t, message = {}) => window.webkit?.messageHandlers?.read?.postMessage(JSON.stringify({ t, ...message }));
 let view = null;
 window.pyttyRead = {
   /** Begins the conversation of an agent with this name. */
-  open(name) {
+  open(name, locale) {
     view?.close();
+    if (locale) setLocale(locale);
     view = new View({
       name, send, link: (url) => url,
       path: (path) => send("open_path", { path }),
@@ -37,6 +38,8 @@ window.pyttyRead = {
     });
     document.body.append(view.element);
   },
+  /** The size of the text in percent. */
+  textSize(percent) { document.body.style.webkitTextSizeAdjust = `${percent}%`; },
   message: (message) => view?.message(message),
   sent: (text) => view?.sent(text),
   jump: (way) => view?.jump(way),
