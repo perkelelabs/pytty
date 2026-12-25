@@ -4,7 +4,8 @@ Builds the Windows packages from a release build: the installer and a portable z
 
 .DESCRIPTION
 Expects `cargo build --release -p pytty-windows --target <Target>` and
-`apps/windows/scripts/fetch-conpty.sh <Target> release` to have run. Writes, in <OutDir>:
+`apps/windows/scripts/fetch-conpty.sh <Target> release` to have run, and
+`apps/web/build.sh target/windows/web` for the web page. Writes, in <OutDir>:
 
     pytty-setup-<version>-<arch>.exe   the installer (apps/windows-installer, one exe)
     pytty-<version>-<arch>.zip         the same app, portable
@@ -13,6 +14,7 @@ Both hold this layout (the installer also installs its uninstaller, pytty-setup.
 
     pytty.exe, conpty.dll, OpenConsole.exe   the app and its sideloaded ConPTY
     bin\pytty.exe                            the console CLI (the pytty-console binary)
+    web\                                    the files of the web page (docs/web.md)
     LICENSE.txt, licenses.md
 
 pytty-setup is built twice: without a payload (that build is the uninstaller), then with
@@ -46,6 +48,7 @@ foreach ($file in 'pytty.exe', 'conpty.dll', 'OpenConsole.exe') {
     Copy-Item (Join-Path $build $file) $stage
 }
 Copy-Item (Join-Path $build 'pytty-console.exe') (Join-Path $stage 'bin/pytty.exe')
+Copy-Item -Recurse (Join-Path $targetDir 'web') $stage
 Copy-Item (Join-Path $root 'LICENSE') (Join-Path $stage 'LICENSE.txt')
 Copy-Item (Join-Path $root 'docs/licenses.md') $stage
 

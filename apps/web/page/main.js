@@ -5,7 +5,7 @@ import { connect, get, send } from "./link.js";
 import * as panes from "./panes.js";
 import { focusInput, startInput } from "./input.js";
 import { showHand, startHand } from "./hand.js";
-import { chatButton, chatItems, chatStatus, showChat } from "./chat.js";
+import { showScroll } from "./scroll.js";
 
 /** The state of the server's window. */
 export const S = {};
@@ -165,7 +165,6 @@ function drawTop() {
     iconButton("tab-new", "New Tab", () => { run("new_tab"); focusInput(); }),
     ...(S.new_agent ? [iconButton("list-add", "New Agent", newAgent)] : []),
     tabs,
-    ...[chatButton()].filter(Boolean),
     el("button.flat", { title: "Activity", ariaLabel: "Activity", tabIndex: -1, onclick: () => palette("activity") },
       el("span", { id: "count" }, String(S.tabs.length))),
     iconButton("open-menu", "Main Menu", mainMenu),
@@ -184,7 +183,7 @@ function drawHandTop(top) {
   top.replaceChildren(lists,
     el("div", { id: "place", onclick: openDrawer }, el("b", {}, place?.title ?? "pytty"),
       el("small", {}, [machine, place?.space, S.row.length > 1 ? `${here + 1}/${S.row.length}` : null].filter(Boolean).join(" · "))),
-    ...[chatButton(), S.new_agent && iconButton("list-add", "New Agent", newAgent)].filter(Boolean),
+    ...(S.new_agent ? [iconButton("list-add", "New Agent", newAgent)] : []),
     iconButton("tab-new", "New Terminal", () => run("new_tab")),
     iconButton("open-menu", "Main Menu", mainMenu));
 }
@@ -212,6 +211,7 @@ function drawSidebar() {
   if (bar.hidden) return;
   const scrolled = Object.fromEntries([...bar.querySelectorAll(".list")].map((list) => [list.dataset.list, list.scrollTop]));
   const parts = [];
+  if (S.cluster_problem) parts.push(el("div.problem", { role: "status" }, `Tabs are not shared: ${S.cluster_problem}`));
   if (S.machines.length) {
     const rows = S.machines.map((machine) => {
       const there = machine.link === "here" || machine.link === "connected";
@@ -467,15 +467,11 @@ const messages = {
     else if (ui === "rename_space") renameSpace(space);
     else settings();
   },
-  chat: chatItems,
-  chat_status: chatStatus,
   show_find: ({ pane }) => find(pane),
   found,
   composer() { document.querySelector("#write textarea")?.focus(); },
   hover({ link }) { document.body.classList.toggle("on-link", link); },
-  open({ url }) {
-    if (!window.open(panes.address(url), "_blank", "noopener")) return;
-  },
+  open: ({ url, pane }) => { window.open(panes.address(url, pane), "_blank", "noopener"); },
   fullscreen() {
     if (document.fullscreenElement) { document.exitFullscreen(); return; }
     document.documentElement.requestFullscreen?.().then(() => navigator.keyboard?.lock?.()).catch(() => {});
@@ -491,6 +487,9 @@ const messages = {
 function colours() {
   const { look } = S;
   const root = document.documentElement.style;
+  // The bars go with the colours of the terminal, which can follow another screen than this one.
+  const [r, g, b] = [1, 3, 5].map((at) => parseInt(look.background.slice(at, at + 2), 16));
+  root.colorScheme = 0.3 * r + 0.59 * g + 0.11 * b < 128 ? "dark" : "light";
   root.setProperty("--term-bg", look.background);
   root.setProperty("--term-text", look.foreground);
   root.setProperty("--term-dim", look.dim);
@@ -520,8 +519,12 @@ function draw(changes) {
       gone: (id) => !alive.has(id) && !S.layout.panes.some((pane) => pane.id === id),
     });
     showHand();
-    showChat();
   }
+  if (has("focus", "server")) {
+    sessionStorage.setItem("server", S.server);
+    sessionStorage.setItem("pane", S.focus);
+  }
+  if (has("scroll")) showScroll();
   if (has("sequence")) {
     $("sequence").hidden = !S.sequence;
     $("sequence").textContent = `${S.sequence} …`;
@@ -537,7 +540,6 @@ export const focusedPane = () => S.layout?.panes.find((pane) => pane.id === S.fo
 function shape() {
   document.body.classList.toggle("hand", isHand());
   $("hand").hidden = !isHand();
-  if (S.layout) showChat();
   closeDrawer();
   closeMenu();
   if (S.look) { panes.useLook(S.look); draw(S); }
@@ -572,10 +574,15 @@ async function start() {
   shape();
   await panes.start();
   connect({
+    // After a sleep of the phone the page comes back to its pane, also when it was loaded again.
+    place() {
+      const [server, pane] = [S.server, S.focus].map((now, i) => now ?? sessionStorage.getItem(["server", "pane"][i]));
+      return server && pane ? `?server=${server}&pane=${pane}` : "";
+    },
     open() {
       $("lost").hidden = true;
       panes.forget();
-      if (S.look) { sendView(); showChat(true); }
+      if (S.look) sendView();
       if (document.hasFocus()) send("focus");
     },
     lost() { $("lost").hidden = false; },

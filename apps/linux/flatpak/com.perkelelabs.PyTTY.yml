@@ -13,6 +13,12 @@ finish-args:
   # host (as Ghostty's Flatpak does). `all` includes `dri`.
   - --device=all
   - --share=ipc
+  # The web page of `[web]` and the members of `[cluster]` listen on 127.0.0.1 of the host,
+  # and Tailscale on the host says who the user is
+  - --share=network
+  - --filesystem=/run/tailscale:ro
+  # The devices that can connect (docs/cluster.md)
+  - --filesystem=xdg-config/tyttyy:ro
   - --socket=wayland
   - --socket=fallback-x11
   # Terminals run the user's shell on the host: Development portal (HostCommand),
@@ -95,6 +101,9 @@ modules:
       - CARGO_ENCODED_RUSTFLAGS="--sysroot=$PWD/rust-std-musl/rust-std-${FLATPAK_ARCH}-unknown-linux-musl"
         cargo --offline build --release -p pytty-host-agent --target ${FLATPAK_ARCH}-unknown-linux-musl
       - install -Dm755 target/${FLATPAK_ARCH}-unknown-linux-musl/release/pytty-host-agent -t /app/libexec
+      # The web page (docs/web.md): its renderer is WebAssembly, with an official rust-std too
+      - PYTTY_WASM_SYSROOT="$PWD/rust-std-wasm/rust-std-wasm32-unknown-unknown"
+        apps/web/build.sh /app/share/pytty/web
       - install -Dm644 apps/linux/data/com.perkelelabs.PyTTY.desktop -t /app/share/applications
       - install -Dm644 apps/linux/data/com.perkelelabs.PyTTY.metainfo.xml -t /app/share/metainfo
       # `flatpak info` shows the version of the newest release in the metainfo. A build that is
@@ -144,3 +153,7 @@ modules:
         sha256: 077a34ee391534782ff4b33e7d47f9517f694b92ae7c60e2a8526cce043da8ad
         dest: rust-std-musl
         only-arches: [x86_64]
+      - type: archive
+        url: https://static.rust-lang.org/dist/rust-std-1.100.1-wasm32-unknown-unknown.tar.xz
+        sha256: 8021de8ffd8f11cd1f745fc9ea3cb3f48f6f4de453684aea7fd6e6d75c37a1f1
+        dest: rust-std-wasm

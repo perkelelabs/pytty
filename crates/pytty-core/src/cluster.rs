@@ -59,6 +59,16 @@ pub fn owner(config: &Config) -> io::Result<String> {
     }
 }
 
+/// Whether a connection to a server on 127.0.0.1 can be from `tailscale serve`: on Linux another
+/// user of this computer could write a login of their own in the header.
+pub fn check_sender(stream: &TcpStream) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    gate::check_sender(stream, Tailscale::default().socket())?;
+    #[cfg(not(target_os = "linux"))]
+    let _ = stream;
+    Ok(())
+}
+
 /// The name of this member: `[cluster] name`, else `found` of the app, else the host name.
 pub(crate) fn own_name(config: &Config, found: Option<&str>) -> String {
     let host = pytty_pty::hostname().unwrap_or_default();

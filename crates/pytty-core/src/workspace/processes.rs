@@ -178,6 +178,17 @@ impl Workspace {
         Ok(conn)
     }
 
+    /// The connections to the other machines, by the name of the machine, also those that are
+    /// down now. For the frontends that reach files and ports there.
+    pub fn machine_connections(
+        &self,
+    ) -> impl Iterator<Item = (&str, &Arc<pytty_pty::tyttyy::TyttyyConnection>)> {
+        let hosts = self.processes.tyttyy_hosts.iter();
+        hosts
+            .map(|(name, conn)| (name.as_str(), conn))
+            .filter(|(name, _)| *name != "local")
+    }
+
     /// Start the connections to the machines of the config, and keep them: the machines list
     /// shows which ones answer, and a new tab must not wait for ssh.
     pub(super) fn connect_machines(&mut self) {

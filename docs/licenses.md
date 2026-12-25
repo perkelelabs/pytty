@@ -45,9 +45,9 @@ unmodified from Microsoft's `Microsoft.Windows.Console.ConPTY` NuGet package (bu
 https://github.com/microsoft/terminal; version pinned in `apps/windows/scripts/fetch-conpty.sh`).
 MIT License, Copyright (c) Microsoft Corporation.
 
-## Fonts and icons of the web version
+## Fonts and icons of the web page
 
-The page of `pytty-web` ([web.md](web.md)) has these files, unmodified:
+The web page ([web.md](web.md)) has these files, unmodified:
 
 - `fonts/`: Adwaita Mono and Adwaita Sans of GNOME
   (https://gitlab.gnome.org/GNOME/adwaita-fonts), SIL OFL 1.1 (the text below), Copyright (c)

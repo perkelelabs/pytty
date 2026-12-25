@@ -108,6 +108,7 @@ pub struct Config {
     pub keys: KeysConfig,
     pub sidebar: SidebarConfig,
     pub cluster: ClusterConfig,
+    pub web: WebConfig,
     pub profiles: BTreeMap<String, Profile>,
     /// `"shortcut" = "action"`, layered over the platform defaults. `"unbind"` removes one.
     pub keybindings: BTreeMap<String, String>,
@@ -745,6 +746,20 @@ section! {
     }
 }
 
+section! {
+    /// `[web]`: this pytty in a browser (ADR 0041).
+    pub struct WebConfig {
+        /// Show this pytty as a web page, for a phone or another computer. It answers only on this computer, at `127.0.0.1`; `tailscale serve` brings it to your other devices. Only your devices in the file `~/.config/tyttyy/devices` get in, because the page is a shell on this computer: docs/web.md.
+        enabled: bool = false, "Web page";
+        /// The port of the web page.
+        port: u16 = 9090, "Port", int(1, 65_535);
+        /// Ports for links to servers on this computer and on the other machines, such as `9001-9008`: a link to `http://127.0.0.1:3000` in a terminal then opens in the browser through one of them. `tailscale serve` must bring out each one with the same number. Empty: such links do not open.
+        link_ports: String = String::new(), "Ports for links";
+        /// The command of the New Agent button of the page, such as `claude`. It runs in your shell on the machine that the page shows. Empty: no button.
+        agent: String = String::new(), "New Agent command";
+    }
+}
+
 choice! {
     /// Which panes the agents list of a window shows.
     pub enum AgentsScope {
@@ -1180,6 +1195,7 @@ impl Config {
             keys,
             sidebar,
             cluster,
+            web,
             profiles: _,
             keybindings: _,
             triggers: _,
@@ -1266,6 +1282,7 @@ impl Config {
             section("cluster", "Shared Tabs"),
             &mut out,
         );
+        web.collect_options(&defaults.web, section("web", "Web Page"), &mut out);
         out
     }
 

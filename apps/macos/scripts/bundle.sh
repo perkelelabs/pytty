@@ -65,6 +65,9 @@ if [[ -f $cli ]]; then
   mkdir -p "$app/Contents/Resources/bin"
   cp "$cli" "$app/Contents/Resources/bin/pytty"
 fi
+# The web page (docs/web.md): pytty-web finds it here.
+web=${CARGO_TARGET_DIR:-$repo/target/macos}/web
+if [[ -d $web ]]; then cp -R "$web" "$app/Contents/Resources/web"; fi
 # The exec helper that gives each terminal's program its controlling terminal (pytty-pty,
 # helper/ctty_exec.c); the app tells pytty-pty where it is. Universal like the app in release.
 mkdir -p "$app/Contents/Helpers"

@@ -616,6 +616,7 @@ installer, and `dist/pytty-<version>-<x64|arm64>.zip`, the same app portable:
 | `pytty.exe` | The app (release builds are GUI-subsystem) |
 | `bin\pytty.exe` | The console CLI, built from `src/console.rs` (`pytty-console`): CLI subcommands run there, anything else starts `..\pytty.exe` with the same arguments and returns, like `code .`. Only `bin\` goes on PATH, so shells wait for `pytty list` and see its output, which a GUI binary gets neither of |
 | `conpty.dll`, `OpenConsole.exe` | Sideloaded ConPTY |
+| `web\` | The files of the web page ([web.md](web.md)), from `apps/web/build.sh target/windows/web` |
 | `LICENSE.txt`, `licenses.md` | pytty's license and third-party notices |
 | `pytty-setup.exe` | Installed copies only: the uninstaller Apps & features runs |
 

@@ -252,7 +252,12 @@ pub unsafe extern "C" fn pytty_app_poll_events(
             }
         }
     }
-    let events = app.ws.poll_events();
+    let events = app.web.poll(&mut app.ws);
+    if let Some(problem) = app.web.take_problem() {
+        let mut e = Builder::new(PyTTYEventKind::AppNotification).text(&problem);
+        e.title = Some(c_string("The web page is off"));
+        emit(&e);
+    }
     for event in events {
         let window_of = |pane: PaneId| app.ws.window_of(pane).map_or(0, WindowId::get);
         let builder = match event {

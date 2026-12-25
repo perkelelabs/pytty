@@ -38,6 +38,8 @@ crates/
                  `wire` has frames as bytes, for the browser
   pytty-ipc      Scripting socket (Unix socket / named pipe), versioned JSON lines: server and client
   pytty-cli      The `pytty` command line over pytty-ipc; the Windows and Linux binaries embed it
+  pytty-web      The web page (web.md): HTTP and WebSocket on std threads, a view for each browser.
+                 A frontend calls `Web::poll` in the place of `Workspace::poll_events`
   pytty-version  The version that pytty shows to people (docs/building.md#version)
   pytty-ffi      C ABI over pytty-core + pytty-render for Swift (cbindgen -> include/pytty.h)
   pytty-ptyd     The pty daemon (macOS, Linux): owns the terminals and their programs so they
@@ -50,8 +52,9 @@ apps/
   ios            Swift 6 + SwiftUI and UIKit, the same xcframework, and a Linux in QEMU (ios.md)
   windows        Rust + windows-rs: Win32, DWM Mica, custom tab strip, DirectComposition surface
   linux          Rust + gtk4-rs + libadwaita: AdwTabView, dmabuf texture + GtkGraphicsOffload
-  web            pytty in a browser (web.md): `server` (std threads, HTTP and WebSocket) runs the core,
-                 `client` is the renderer as WebAssembly, `page` is everything around the panes
+  headless       `pytty-headless`: the core and its web page without a window, for a server
+  web            The page of pytty-web: `client` is the renderer as WebAssembly, `page` is
+                 everything around the panes, `bindgen` a build tool
   windows-installer  `pytty-setup`: the Windows installer and uninstaller, one exe, per user
 docs/            this documentation
 ```

@@ -1012,6 +1012,59 @@ fn remembers_when_rows_were_written() {
     h.session.write(b"\n");
 }
 
+/// The window and the web page draw one terminal: each one gets every change, whoever comes
+/// first, and the window goes on alone.
+#[test]
+fn two_readers_get_every_change() {
+    let Some(mut h) = Harness::shell() else {
+        return;
+    };
+    let lines = |frame: &Frame| -> Vec<String> {
+        let text = |row: &pytty_core::frame_types::Row| {
+            row.cells
+                .iter()
+                .map(|c| c.text.as_str())
+                .collect::<String>()
+        };
+        frame
+            .rows
+            .iter()
+            .map(|r| text(r).trim_end().to_owned())
+            .collect()
+    };
+    let (mut other, mut reader) = (Frame::default(), pytty_core::FrameReader::default());
+    assert!(h.session.fill_watched(&mut other, &mut reader).unwrap());
+    assert!(other.full_redraw && lines(&other)[0].starts_with('$'));
+    for (round, text) in ["one", "two", "three"].into_iter().enumerate() {
+        h.session.write(format!("echo {text}\n").as_bytes());
+        // The first reader takes the change out of the terminal.
+        h.wait_for("the output", |h| h.lines().iter().any(|l| l == text));
+        if round == 1 {
+            // This one missed a round.
+            continue;
+        }
+        assert!(h.session.watched_needs_render());
+        assert!(h.session.fill_watched(&mut other, &mut reader).unwrap());
+        h.session.fill_frame(&mut h.frame).unwrap();
+        h.session.fill_watched(&mut other, &mut reader).unwrap();
+        assert_eq!(lines(&other), lines(&h.frame));
+        assert!(!other.full_redraw, "only the rows that changed");
+    }
+    // The other way round.
+    h.session.write(b"echo four\n");
+    let deadline = Instant::now() + TIMEOUT;
+    while !lines(&other).iter().any(|l| l == "four") {
+        assert!(Instant::now() < deadline);
+        h.session.fill_watched(&mut other, &mut reader).unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(h.session.needs_render(), "the window was not drawn");
+    h.wait_for("the output", |h| h.lines().iter().any(|l| l == "four"));
+    h.session.unwatch();
+    h.session.write(b"echo five\n");
+    h.wait_for("the output", |h| h.lines().iter().any(|l| l == "five"));
+}
+
 /// Each way to the alternate screen (DECSET 47, 1047 and 1049) takes the timestamp column
 /// away in the first frame drawn there, and the way back brings it back.
 #[cfg(unix)]

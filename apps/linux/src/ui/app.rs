@@ -54,6 +54,8 @@ mod imp {
         pub workspace: OnceCell<RefCell<Workspace>>,
         /// Scripting socket (`pytty` CLI, docs/scripting.md); `None` if another instance has it.
         pub ipc: OnceCell<pytty_ipc::Server>,
+        /// The web page of `[web]` (docs/web.md).
+        pub web: RefCell<pytty_web::Web>,
         pub windows: RefCell<HashMap<WindowId, glib::WeakRef<PyTTYWindow>>>,
         pub panes: RefCell<HashMap<PaneId, glib::WeakRef<TerminalWidget>>>,
         pub pump_scheduled: Cell<bool>,
@@ -88,6 +90,7 @@ mod imp {
                 progress: RefCell::default(),
                 workspace: OnceCell::new(),
                 ipc: OnceCell::new(),
+                web: RefCell::new(pytty_web::Web::new(pytty_web::Options::default())),
                 windows: RefCell::default(),
                 panes: RefCell::default(),
                 pump_scheduled: Cell::default(),
@@ -196,6 +199,9 @@ mod imp {
             }
             if let Some(display) = gdk::Display::default() {
                 display.flush();
+            }
+            if self.workspace.get().is_some() {
+                with_ws(|ws| self.web.borrow_mut().stop(ws));
             }
             // A quit while the first windows wait for the extension keeps the saved session.
             if !gnome_extension::waiting() {
@@ -605,7 +611,13 @@ impl PyTTYApplication {
         }
         let mut handled_events = 0usize;
         loop {
-            let events = with_ws(|ws| ws.poll_events());
+            let mut web = self.imp().web.borrow_mut();
+            let events = with_ws(|ws| web.poll(ws));
+            let problem = web.take_problem();
+            drop(web);
+            if let Some(problem) = problem {
+                self.tell(&format!("The web page is off: {problem}"));
+            }
             if events.is_empty() {
                 break;
             }
@@ -625,6 +637,15 @@ impl PyTTYApplication {
         pytty_core::diagnostics::record_op(pytty_core::Op::UiPump, start.elapsed(), None, || {
             format!("events={handled_events}")
         });
+    }
+
+    /// Shows a short message on the settings window when it is open, else on the main window.
+    fn tell(&self, message: &str) {
+        if !preferences::toast(message)
+            && let Some(win) = self.main_window()
+        {
+            win.toast(message);
+        }
     }
 
     /// Performs a core action on `pane` (or the focused pane of the active window).

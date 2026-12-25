@@ -396,6 +396,15 @@ on_exit = "shell"
 | `owner` | string | `""` | The Tailscale login of the only user who can connect. Empty: the login of this computer. |
 | `peers` | list of strings | `[]` | Tailscale names of your other computers. One is enough: pytty learns about all others from it. |
 
+## `[web]` Web Page
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `enabled` | bool | `false` | Show this pytty as a web page, for a phone or another computer. It answers only on this computer, at `127.0.0.1`; `tailscale serve` brings it to your other devices. Only your devices in the file `~/.config/tyttyy/devices` get in, because the page is a shell on this computer: docs/web.md. |
+| `port` | integer, 1 to 65535 | `9090` | The port of the web page. |
+| `link_ports` | string | `""` | Ports for links to servers on this computer and on the other machines, such as `9001-9008`: a link to `http://127.0.0.1:3000` in a terminal then opens in the browser through one of them. `tailscale serve` must bring out each one with the same number. Empty: such links do not open. |
+| `agent` | string | `""` | The command of the New Agent button of the page, such as `claude`. It runs in your shell on the machine that the page shows. Empty: no button. |
+
 ## Commands
 
 `terminal.command` and the `command` of a profile are lists: the program, then its

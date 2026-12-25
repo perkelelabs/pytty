@@ -1417,7 +1417,8 @@ scripts send) the core knows where prompts, commands and their output are:
   The marks and the jumps use only the prompts of the active screen (normal or alternate).
   In an agent pane that draws on the whole screen, the jumps go to the messages of the user:
   the core turns the mouse wheel for the program and reads its screen (`message_jump.rs`),
-  until a message is at the top, or the user scrolls, clicks or types.
+  until a message is at the top, or the user scrolls, clicks or types. When the agent prints
+  its conversation on the normal screen, the core finds the messages in the scrollback.
   The workspace hides prompt mark overlays while a pane is an agent pane (some agent
   programs draw their interface on the normal screen), and restores them when it ends.
 - `Event::Semantic(mark)` passes every mark on.

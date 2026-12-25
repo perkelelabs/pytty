@@ -101,6 +101,7 @@ const KEYWORDS: &[(&str, &str)] = &[
     // The sidebar holds both the spaces list and the agents list.
     ("sidebar", "spaces agents"),
     ("cluster", "sync tailscale computers phone members"),
+    ("web", "browser phone iphone remote server"),
 ];
 
 /// Whether a settings window has a row or a page for `option`.
@@ -186,6 +187,7 @@ mod tests {
                 "link",
                 &[
                     "links.open",
+                    "web.link_ports",
                     "terminal.cursor_blink",
                     "links.editor",
                     "links.editor_in_terminal",

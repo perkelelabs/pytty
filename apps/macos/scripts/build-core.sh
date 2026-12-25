@@ -35,6 +35,9 @@ for target in "${targets[@]}"; do
   ptyds+=("$CARGO_TARGET_DIR/$target/$profile/pytty-ptyd")
 done
 
+# The files of the web page (docs/web.md), for bundle.sh.
+"$repo/apps/web/build.sh" "$CARGO_TARGET_DIR/web"
+
 generate_ffi_header cbindgen "$ffi/include/pytty.h"
 
 stage=$CARGO_TARGET_DIR/xcframework/$config

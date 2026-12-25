@@ -30,7 +30,7 @@ function again() {
 }
 
 function open() {
-  const now = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`);
+  const now = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws${handlers.place()}`);
   socket = now;
   now.binaryType = "arraybuffer";
   now.onopen = () => { wait = 250; handlers.open(); };

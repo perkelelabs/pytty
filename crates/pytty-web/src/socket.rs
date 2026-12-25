@@ -10,6 +10,7 @@ pub enum Message {
     Text(String),
     /// The other end asks for a `pong` with these bytes.
     Ping(Vec<u8>),
+    Pong,
     Close,
 }
 
@@ -18,6 +19,7 @@ pub enum Message {
 pub enum Kind {
     Text = 1,
     Binary = 2,
+    Ping = 9,
     Pong = 10,
 }
 
@@ -61,6 +63,8 @@ pub fn read(stream: &mut impl Read) -> io::Result<Message> {
         match opcode {
             8 => return Ok(Message::Close),
             9 => return Ok(Message::Ping(data)),
+            // Between the parts of a message it changes nothing.
+            10 if message.is_empty() => return Ok(Message::Pong),
             10 => continue,
             _ => message.extend(data),
         }

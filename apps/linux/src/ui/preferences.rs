@@ -51,6 +51,7 @@ fn page_icon(id: &str) -> &'static str {
         "triggers" => "system-run-symbolic",
         "machines" => "computer-symbolic",
         "cluster" => "network-workgroup-symbolic",
+        "web" => "web-browser-symbolic",
         _ => "view-more-symbolic",
     }
 }

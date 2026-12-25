@@ -17,6 +17,7 @@ pytty-pty = { path = "../pytty-pty" }
 pytty-render = { path = "../pytty-render" }
 pytty-text = { path = "../pytty-text" }
 pytty-version = { path = "../pytty-version" }
+pytty-web = { path = "../pytty-web" }
 log = "0.4"
 
 [lints]

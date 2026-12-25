@@ -68,7 +68,7 @@ pub use pytty_vt::{
     Scrollbar, SearchCase, SearchCover, SearchQuery, SearchStatus, SemanticMark, TermColors,
 };
 pub use session::{
-    Cwd, Error, Event, MouseOutcome, PasteOutcome, RemoteHost, Result,
+    Cwd, Error, Event, FrameReader, MouseOutcome, PasteOutcome, RemoteHost, Result,
     SELECTION_AUTOSCROLL_INTERVAL, SelectionRange, Session, SessionConfig, Wakeup,
 };
 pub use shortcuts::{

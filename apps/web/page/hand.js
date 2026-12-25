@@ -2,7 +2,6 @@
 
 import { $, el, icon } from "./dom.js";
 import { chooseFiles } from "./files.js";
-import { chatJump, chatSent } from "./chat.js";
 import { send } from "./link.js";
 import * as panes from "./panes.js";
 import { closeDrawer, focusedPane, isHand, paste, run, S } from "./main.js";
@@ -10,8 +9,8 @@ import { press } from "./input.js";
 
 // [text, name, what it does]
 const AGENT_KEYS = [
-  ["▲ me", "Previous message of mine", () => chatJump(-1) || run("scroll_to_prompt:-1"), "message"],
-  ["▼", "Next message of mine, or the end", () => chatJump(1) || run("scroll_to_prompt:1"), "message"],
+  ["▲ me", "Previous message of mine", () => run("scroll_to_prompt:-1"), "message"],
+  ["▼", "Next message of mine, or the end", () => run("scroll_to_prompt:1"), "message"],
   ["Esc", "Escape", () => press("Escape")],
   ["↑", "Up", () => press("ArrowUp")],
   ["↓", "Down", () => press("ArrowDown")],
@@ -47,18 +46,18 @@ let draftOf = null;
 /** A button of the key row: the field for text keeps the focus, so the keyboard stays. */
 function key([text, name, act, extra]) {
   const button = el(`button${extra ? `.${extra}` : ""}`, { ariaLabel: name, tabIndex: -1 }, text);
+  const repeats = /^[↑↓←→]$/.test(text);
   let repeat = 0;
-  button.addEventListener("pointerdown", (event) => {
-    event.preventDefault();
-    if (/^[↑↓←→]$/.test(text)) {
-      act();
-      repeat = setTimeout(() => { repeat = setInterval(act, 70); }, 400);
-    }
+  let repeated = false;
+  // No preventDefault here: WebKit then sends no click.
+  button.addEventListener("pointerdown", () => {
+    repeated = false;
+    if (repeats) repeat = setTimeout(() => { repeated = true; act(); repeat = setInterval(act, 70); }, 400);
   });
   const stop = () => { clearTimeout(repeat); clearInterval(repeat); };
   ["pointerup", "pointercancel", "pointerleave"].forEach((name) => button.addEventListener(name, stop));
   button.addEventListener("mousedown", (event) => event.preventDefault());
-  button.addEventListener("click", () => { if (!/^[↑↓←→]$/.test(text)) act(); });
+  button.addEventListener("click", () => { if (!repeated) act(); });
   return button;
 }
 
@@ -93,7 +92,6 @@ function submit() {
   const field = $("text");
   if (field.value) {
     send("compose", { pane: S.focus, text: field.value, submit: true });
-    chatSent(field.value);
   } else press("Enter");
   field.value = "";
   grow();

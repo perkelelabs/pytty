@@ -1,7 +1,7 @@
 //! The part of HTTP that the page needs. `tailscale serve` is in front of it.
 
 use std::io::{self, BufRead, Read, Write};
-use std::net::TcpStream;
+use std::net::{IpAddr, TcpStream};
 
 const MAX_HEAD: u64 = 32 << 10;
 
@@ -62,11 +62,25 @@ impl Request {
         found.map_or("", |(_, value)| value)
     }
 
+    /// The machine that the request is for; `None` for this computer.
+    pub fn machine(&self) -> Option<&str> {
+        Some(self.query("machine")).filter(|name| !name.is_empty())
+    }
+
     /// Whether the request comes from `owner`. `tailscale serve` sets the login header itself
     /// and removes one that a client sends; without it (a tagged device, Funnel) nobody gets in.
     pub fn is_from(&self, owner: &str) -> bool {
-        let login = self.header("tailscale-user-login").unwrap_or("");
-        !owner.is_empty() && login.eq_ignore_ascii_case(owner)
+        let is = |login: &str| login.eq_ignore_ascii_case(owner);
+        !owner.is_empty() && self.login().is_some_and(is)
+    }
+
+    /// The device that asks: `tailscale serve` sets this header itself too.
+    pub fn forwarded_for(&self) -> Option<IpAddr> {
+        self.header("x-forwarded-for")?.trim().parse().ok()
+    }
+
+    pub fn login(&self) -> Option<&str> {
+        self.header("tailscale-user-login")
     }
 
     /// Whether the page of this server sent the request, not another site in the same browser.
@@ -149,6 +163,27 @@ mod tests {
             "two logins are no login"
         );
         assert!(!from("Tailscale-User-Login: \r\n", ""));
+    }
+
+    #[test]
+    fn a_device_has_one_address() {
+        let of =
+            |headers: &str| request(&format!("GET / HTTP/1.1\r\n{headers}\r\n")).forwarded_for();
+        let one = "X-Forwarded-For: 100.64.0.1\r\n";
+        assert_eq!(of(one), "100.64.0.1".parse().ok());
+        assert_eq!(
+            of("X-Forwarded-For: fd7a:115c:a1e0::1\r\n"),
+            "fd7a:115c:a1e0::1".parse().ok()
+        );
+        let two = "X-Forwarded-For: 100.64.0.1, 100.64.0.2\r\n";
+        for bad in [
+            "",
+            &format!("{one}{one}"),
+            two,
+            "X-Forwarded-For: phone\r\n",
+        ] {
+            assert_eq!(of(bad), None, "{bad}");
+        }
     }
 
     #[test]

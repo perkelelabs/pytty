@@ -1298,6 +1298,13 @@ pytty get-text --scrollback > log.txt
 
 See [scripting.md](scripting.md) for every command and the JSON protocol underneath.
 
+## Web page
+
+With **Settings > Web Page** on, pytty is also a page in the browser, for a phone or another computer
+of yours: the same machines, spaces, tabs and agents, at the same time as the windows. It answers
+only on this computer, and Tailscale brings it to your devices. [web.md](web.md) has the set-up, who gets
+in, the touches of the phone, and `pytty-headless` for a computer without a screen.
+
 ## Migrating from iTerm2
 
 ```sh
@@ -1412,7 +1419,7 @@ manager keeps running: run `loginctl enable-linger` once if you want that.
 ### Terminals opened elsewhere
 
 With **Show terminals opened elsewhere** (`restore.show_new_sessions`, off by default) a terminal
-that starts in the [web version](web.md) or in pytty on another computer gets a tab here too. This
+that starts in pytty on another computer, or on its [web page](web.md), gets a tab here too. This
 is for the `tyttyy` sessions of this computer and of the `[[hosts]]`, also for those that run when
 pytty starts. The tab opens in the background, with the other terminals of its machine.
 

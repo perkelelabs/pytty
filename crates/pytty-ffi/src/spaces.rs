@@ -988,6 +988,34 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    unsafe extern "C" fn collect_notification(userdata: *mut c_void, event: *const PyTTYEvent) {
+        let out = unsafe { &mut *userdata.cast::<Vec<(String, String)>>() };
+        let e = unsafe { &*event };
+        if e.kind == PyTTYEventKind::AppNotification {
+            out.push((text(e.title).unwrap(), text(e.text).unwrap()));
+        }
+    }
+
+    /// `pytty_app_poll_events` runs the web page. Beside a test there are no files for it.
+    #[test]
+    fn a_web_page_that_cannot_start_tells_the_user_one_time() {
+        let dir = std::env::temp_dir().join(format!("pytty-ffi-web-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(&path, "[web]\nenabled = true\n[restore]\nenabled = false\n").unwrap();
+        let c_path = CString::new(path.to_str().unwrap()).unwrap();
+        let app = unsafe { crate::pytty_app_new(c_path.as_ptr(), None, std::ptr::null_mut()) };
+        let mut told: Vec<(String, String)> = Vec::new();
+        for _ in 0..3 {
+            let told = (&raw mut told).cast();
+            unsafe { crate::pytty_app_poll_events(app, Some(collect_notification), told) };
+        }
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert_eq!(told[0].0, "The web page is off");
+        unsafe { crate::pytty_app_free(app) };
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     /// The reads and calls of the sidebar rows, from a frontend that shows spaces.
     #[test]
     fn the_rows_of_the_sidebar_read_and_change_the_spaces() {
