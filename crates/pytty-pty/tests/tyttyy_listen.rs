@@ -1,4 +1,4 @@
-//! The connection to `tyttyy listen` over TCP and the streams in it, with a real `tyttyy` 1.4
+//! The connection to `tyttyy listen` over TCP and the streams in it, with a real `tyttyy` 1.3
 //! from `PYTTY_TYTTYY`. `PYTTY_TYTTYY_OLD` is one of version 1.2.
 
 #![cfg(unix)]
@@ -75,12 +75,6 @@ impl Machine {
     fn connect_to(&self, port: u16) -> Arc<TyttyyConnection> {
         let transport = vec!["tcp".to_owned(), format!("127.0.0.1:{port}")];
         TyttyyConnection::connect("box", transport).unwrap()
-    }
-
-    fn file(&self, name: &str, data: &[u8]) -> String {
-        let path = self.dir.join(name);
-        std::fs::write(&path, data).unwrap();
-        path.to_str().unwrap().to_owned()
     }
 }
 
@@ -167,7 +161,7 @@ fn a_terminal_over_tcp_survives_the_network() {
     };
     let network = Network::to(machine.port, 100_000_000);
     let conn = machine.connect_to(network.port);
-    assert_eq!(conn.protocol(), (1, 4));
+    assert_eq!(conn.protocol(), (1, 3));
     let command = ["/bin/sh", "-c", "stty -echo; echo ready; cat"].map(str::to_owned);
     let (_, mut pty) = conn
         .spawn_and_attach(None, &command, None, &[], PtySize::default(), &[])
@@ -175,15 +169,16 @@ fn a_terminal_over_tcp_survives_the_network() {
     read_until(&mut pty.reader, "ready");
     pty.writer.write_all(b"one\n").unwrap();
     read_until(&mut pty.reader, "one");
-    let path = machine.file("log", b"");
-    let mut follows = conn.follow_file(&path, 0).unwrap();
+    let server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = server.local_addr().unwrap().port();
+    let mut stream = conn.open_port(port).unwrap();
     network.cut();
-    let error = follows.read(&mut [0]).unwrap_err();
+    let error = stream.read(&mut [0]).unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::ConnectionAborted);
     pty.writer.write_all(b"two\n").unwrap();
     read_until(&mut pty.reader, "two");
     assert!(conn.wait_connected(WAIT));
-    assert!(conn.follow_file(&path, 0).is_ok());
+    assert!(conn.open_port(port).is_ok());
 }
 
 #[test]
@@ -239,34 +234,12 @@ fn a_port_of_the_machine() {
 }
 
 #[test]
-fn files_of_the_machine() {
+fn a_file_to_the_machine() {
     let Some(machine) = Machine::start() else {
         return;
     };
     let conn = machine.connect();
     let data = bytes(2_000_000);
-    let path = machine.file("a.bin", &data);
-    let mut stream = conn.read_file(&path, 0, u64::MAX).unwrap();
-    assert_eq!(stream.size(), 2_000_000);
-    let mut got = Vec::new();
-    stream.read_to_end(&mut got).unwrap();
-    assert!(got == data);
-    got.clear();
-    let mut part = conn.read_file(&path, 1_999_000, 5).unwrap();
-    part.read_to_end(&mut got).unwrap();
-    assert_eq!(got, data[1_999_000..1_999_005]);
-    assert!(conn.read_file("/no/such/file", 0, 1).is_err());
-
-    let pattern = format!("{}/*.bin", machine.dir.display());
-    let found = conn.find_files(&["$NO_SUCH/*", &pattern]).unwrap();
-    assert_eq!(found.len(), 1);
-    assert_eq!((found[0].path.as_str(), found[0].size), (&*path, 2_000_000));
-    let home = conn.find_files(&["~"]).unwrap();
-    assert!(home[0].is_dir && home[0].path.starts_with('/'));
-    let _open = std::fs::File::open(&path).unwrap();
-    let open = conn.open_files(std::process::id()).unwrap();
-    assert!(open.iter().any(|file| file.path == path));
-
     let saved = conn
         .put_file_from("b c.bin", &mut &data[..], data.len() as u64)
         .unwrap();
@@ -277,25 +250,7 @@ fn files_of_the_machine() {
     );
 }
 
-#[test]
-fn a_file_is_followed_until_the_stream_goes() {
-    let Some(machine) = Machine::start() else {
-        return;
-    };
-    let conn = machine.connect();
-    let path = machine.file("log", b"one\n");
-    let mut stream = conn.follow_file(&path, 1).unwrap();
-    read_until(&mut stream, "ne\n");
-    let mut log = std::fs::File::options().append(true).open(&path).unwrap();
-    log.write_all(b"two\n").unwrap();
-    read_until(&mut stream, "two\n");
-    machine.file("new", b"other");
-    std::fs::rename(machine.dir.join("new"), &path).unwrap();
-    let error = stream.read(&mut [0]).unwrap_err();
-    assert!(error.to_string().contains("replaced"), "{error}");
-}
-
-/// The longest wait for the echo of a line while a file of 1 GiB comes over 2 MB/s.
+/// The longest wait for the echo of a line while downloads fill a network of 2 MB/s.
 #[test]
 fn typing_goes_on_during_downloads() {
     let Some(machine) = Machine::start() else {
@@ -308,14 +263,15 @@ fn typing_goes_on_during_downloads() {
         .spawn_and_attach(None, &command, None, &[], PtySize::default(), &[])
         .unwrap();
     read_until(&mut pty.reader, "ready");
-    let path = machine.dir.join("big");
-    std::fs::File::create(&path)
-        .unwrap()
-        .set_len(1 << 30)
-        .unwrap();
-    let streams: Vec<_> = (0..3)
-        .map(|_| conn.read_file(path.to_str().unwrap(), 0, u64::MAX).unwrap())
-        .collect();
+    let server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = server.local_addr().unwrap().port();
+    thread::spawn(move || {
+        for stream in server.incoming() {
+            let mut stream = stream.unwrap();
+            thread::spawn(move || while stream.write_all(&[7; 1 << 16]).is_ok() {});
+        }
+    });
+    let streams: Vec<_> = (0..3).map(|_| conn.open_port(port).unwrap()).collect();
     for stream in &streams {
         let mut stream = stream.try_clone();
         thread::spawn(move || io::copy(&mut stream, &mut io::sink()));
@@ -337,7 +293,7 @@ fn typing_goes_on_during_downloads() {
     for stream in &streams {
         stream.close();
     }
-    let _stopped = conn.read_file(path.to_str().unwrap(), 0, u64::MAX).unwrap();
+    let _stopped = conn.open_port(port).unwrap();
     thread::sleep(Duration::from_millis(500));
     let started = Instant::now();
     assert!(conn.sessions().is_ok());
@@ -358,15 +314,8 @@ fn a_client_with_an_old_server() {
     let conn = TyttyyConnection::connect("old", transport.to_vec()).unwrap();
     assert_eq!(conn.protocol(), (1, 2));
     assert!(!conn.supports_streams());
-    let kind = |result: io::Error| result.kind();
-    assert_eq!(
-        kind(conn.open_port(1).unwrap_err()),
-        io::ErrorKind::Unsupported
-    );
-    assert_eq!(
-        kind(conn.find_files(&["~"]).unwrap_err()),
-        io::ErrorKind::Unsupported
-    );
+    let error = conn.open_port(1).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Unsupported);
     let command = ["/bin/sh", "-c", "stty -echo; echo ready; cat"].map(str::to_owned);
     let (id, mut pty) = conn
         .spawn_and_attach(None, &command, None, &[], PtySize::default(), &[])

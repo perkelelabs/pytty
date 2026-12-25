@@ -41,10 +41,6 @@ thread:
 |---|---|
 | `supports_streams()` | Whether the machine has version 1.3. On an older one the calls give `Unsupported` |
 | `open_port(port)` | A `RemoteStream` to a port on the loopback of the machine, for the link of a program there |
-| `read_file(path, from, len)` | A `RemoteStream` with a part of a file, `size()` is that of the file |
-| `follow_file(path, from)` | The same, but a read at the end waits until the file grows |
-| `find_files(patterns)` | The files and folders that match, such as `~/a/*/b-*.jsonl` |
-| `open_files(pid)` | The files that a process has open |
 | `put_file_from(name, data, size)` | Writes a new file there. Works with each version |
 
 A `RemoteStream` is like a `TcpStream`: `Read` and `Write` (also of a `&RemoteStream`), `try_clone`,
