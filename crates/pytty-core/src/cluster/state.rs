@@ -590,6 +590,7 @@ impl State {
     }
 
     /// Put `now` in the place of `was` in the tab that has it: a program that started again.
+    /// `was` is gone.
     pub fn replace_session(&mut self, was: &str, now: &str, clock: &mut Clock) -> Self {
         let has = |tab: &&(&String, &TabRecord)| sessions(tab.1.nodes()).any(|s| s == was);
         let tabs = self.tabs.iter().collect::<Vec<_>>();
@@ -616,6 +617,16 @@ impl State {
             ..TabRecord::default()
         };
         new.tabs.insert(tab, record);
+        if !self.is_gone(was) {
+            // That another member closed it before is stronger, and the news of it can come later.
+            let at = match self.fate(was) {
+                Some(_) => at,
+                None => Stamp(at.0.saturating_sub(KEPT.as_millis() as u64 / 2), at.1),
+            };
+            let is = Fate::Ended;
+            let fate = Some(Field { at, is });
+            new.sessions.insert(was.to_owned(), SessionRecord { fate });
+        }
         self.merge(new)
     }
 

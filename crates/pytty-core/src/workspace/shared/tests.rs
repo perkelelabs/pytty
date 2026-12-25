@@ -57,7 +57,11 @@ struct Machine {
 struct World {
     dir: PathBuf,
     machines: Vec<Machine>,
+    _turn: parking_lot::MutexGuard<'static, ()>,
 }
+
+/// Each world has tens of processes and threads: not too many at the same time.
+static TURNS: [Mutex<()>; 4] = [const { Mutex::new(()) }; 4];
 
 static COUNT: AtomicUsize = AtomicUsize::new(0);
 
@@ -75,7 +79,7 @@ impl World {
             std::fs::create_dir_all(dir.join("t")).unwrap();
             // The transport to this machine. It does not work while the file `asleep` is there.
             let script = format!(
-                "#!/bin/sh\ncd '{}' || exit 1\n[ -e asleep ] && exit 1\necho $$ >> pids\n\
+                "#!/bin/sh\ncd '{}' || exit 1\n[ -e asleep ] && [ -z \"$AWAKE\" ] && exit 1\necho $$ >> pids\n\
                  TYTTYY_STATE_DIR=$PWD/t exec '{}' serve\n",
                 dir.display(),
                 program.display()
@@ -92,7 +96,11 @@ impl World {
             }
         });
         let machines = machines.collect();
-        Some(Self { dir, machines })
+        Some(Self {
+            dir,
+            machines,
+            _turn: TURNS[count % TURNS.len()].lock(),
+        })
     }
 
     fn machine(&self, name: &str) -> &Machine {
@@ -205,7 +213,9 @@ impl Machine {
 
     /// The computer starts again: no program is left.
     fn end_programs(&self) {
-        let conn = self.connect();
+        let script = self.dir.join("serve").display().to_string();
+        let transport = ["/usr/bin/env", "AWAKE=1", &script].map(str::to_owned);
+        let conn = TyttyyConnection::connect("end", transport.into()).unwrap();
         let start = Instant::now();
         while start.elapsed() < LONG {
             let sessions = conn.sessions().unwrap_or_default().into_iter();
@@ -299,6 +309,9 @@ fn wait(apps: &mut [&mut App], what: &str, limit: Duration, done: impl Fn(&[&mut
             for app in apps.iter() {
                 let (members, problem) = (app.ws.cluster_members(), app.ws.cluster_problem());
                 eprintln!("{}: {members:?} {problem:?} {:?}", app.name, app.all());
+                let node = app.ws.shared.node.as_ref().unwrap();
+                let fates = node.with(|state, _| (state.sessions.clone(), State::default()));
+                eprintln!("{} {fates:?}", node.id());
             }
             panic!("no {what} in {limit:?}");
         }
@@ -443,9 +456,9 @@ fn both_change_without_each_other() {
     main.ws.close_pane(pane);
     main.act(Action::NewTab);
     wait(&mut [&mut x, &mut main], "own changes", LONG, |apps| {
-        apps[0].connected() == 0 && apps[1].connected() == 0
+        let tabs = apps.iter().all(|app| app.tabs().len() == 3);
+        tabs && apps.iter().all(|app| app.connected() == 0)
     });
-    assert_eq!((x.tabs().len(), main.tabs().len()), (3, 3));
     for machine in &world.machines {
         machine.up.store(true, Ordering::Relaxed);
     }
@@ -569,12 +582,15 @@ fn a_computer_starts_again() {
     let own = all.0.iter().find(|space| space.machine == "x").unwrap();
     let closed = own.tabs[2].sessions().next().unwrap().to_owned();
     x.quit();
+    world.machine("x").sleep();
     world.machine("x").end_programs();
+    std::fs::remove_dir_all(world.machine("x").dir.join("t")).unwrap();
     settle(&mut [&mut main], "the tabs of x stay", 4);
     let pane = main.pane_of(&closed);
     main.ws.close_pane(pane);
     settle(&mut [&mut main], "three tabs", 3);
 
+    world.machine("x").wake();
     let mut x = world.start("x", &["main"]);
     settle(&mut [&mut x, &mut main], "three tabs with new programs", 3);
     let now = x.all();
