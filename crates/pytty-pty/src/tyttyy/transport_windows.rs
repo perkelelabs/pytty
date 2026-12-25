@@ -55,6 +55,9 @@ impl Process {
     }
 }
 
+/// Every connection is a command here, and it can run next to the old one.
+pub(super) fn end_old(_transport: &[String], _old: impl FnOnce() -> bool) {}
+
 /// Start `args`; its standard input and output are the returned pipes.
 pub(super) fn spawn(args: &[String]) -> io::Result<(Process, ChildStdin, ChildStdout)> {
     let mut child = Command::new(&args[0])

@@ -18,6 +18,9 @@ mod macos
 # Windows app, cross-built (`just windows` builds it)
 mod windows
 
+# iPhone app with its own Linux
+mod ios
+
 # pytty in a browser: the server and its page
 mod web
 

@@ -58,6 +58,22 @@ The page of `pytty-web` ([web.md](web.md)) has these files, unmodified:
   (https://gitlab.gnome.org/GNOME/adwaita-icon-theme), used under CC BY-SA 3.0
   (https://creativecommons.org/licenses/by-sa/3.0/).
 
+## QEMU and Linux in the iPhone app
+
+The iPhone app ([ios.md](ios.md)) has these programs as separate files:
+
+- QEMU (GPL 2.0) and the libraries it needs, among them GLib, libslirp, pixman and GnuTLS (LGPL,
+  BSD and MIT licenses), as built by UTM (https://github.com/utmapp/UTM, Apache License 2.0; version
+  pinned in `apps/ios/scripts/fetch-qemu.sh`). Sources: the release of UTM and its
+  `scripts/build_dependencies.sh`.
+- A Debian system (https://www.debian.org) with the Linux kernel (GPL 2.0). The license of each
+  package is in `/usr/share/doc/<package>/copyright` of the system. Sources: https://sources.debian.org
+- Tailscale, Copyright (c) Tailscale Inc & contributors, BSD 3-Clause License. Source:
+  https://github.com/tailscale/tailscale
+- Claude Code, Copyright (c) Anthropic PBC, under its own terms (https://code.claude.com/docs/en/legal-and-compliance).
+
+The app is for the user who builds it. Do not give it to others without the sources of the GPL parts.
+
 ## Not shipped
 
 JetBrains Mono (`crates/pytty-text/testdata/fonts`, SIL OFL 1.1, Copyright 2020 The JetBrains

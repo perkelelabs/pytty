@@ -1,4 +1,4 @@
-//! macOS: frames go straight to the `CAMetalLayer`. wgpu renders into the layer's drawables
+//! macOS and iOS: frames go straight to the `CAMetalLayer`. wgpu renders into the layer's drawables
 //! (wrapped with `create_texture_from_hal`) and the renderer presents them on wgpu's Metal
 //! queue, as wgpu's own surface does. What differs is acquisition: `nextDrawable` blocks
 //! until Core Animation frees a drawable, which with heavy output kept render threads
@@ -16,13 +16,17 @@ use std::time::{Duration, Instant};
 use block2::RcBlock;
 use objc2::Message;
 use objc2::rc::{Retained, autoreleasepool};
-use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
+#[cfg(target_os = "macos")]
+use objc2::runtime::NSObject;
+use objc2::runtime::{NSObjectProtocol, ProtocolObject};
 use objc2_core_foundation::CGSize;
 use objc2_core_graphics::{CGColor, CGColorSpace, kCGColorSpaceSRGB};
 use objc2_metal::{
     MTLCommandBuffer, MTLCommandQueue, MTLDrawable, MTLPixelFormat, MTLTexture, MTLTextureType,
 };
-use objc2_quartz_core::{CALayer, CAMetalDrawable, CAMetalLayer, CATransaction};
+#[cfg(target_os = "macos")]
+use objc2_quartz_core::CALayer;
+use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer, CATransaction};
 use wgpu::hal::api::Metal;
 
 use super::gpu::Gpu;
@@ -164,6 +168,8 @@ impl MetalOutput {
         layer.setMaximumDrawableCount(DRAWABLES);
         // Frames go to the window server as soon as the GPU is done, without waiting for a
         // vblank first: about 10 ms sooner on screen for a keystroke (`window_bench`).
+        // iOS has no such property.
+        #[cfg(target_os = "macos")]
         layer.setDisplaySyncEnabled(false);
         layer.setAllowsNextDrawableTimeout(true);
         // An unmanaged layer shows sRGB colours oversaturated on wide-gamut displays.
@@ -337,7 +343,10 @@ impl MetalOutput {
             return;
         };
         let drawable: &ProtocolObject<dyn MTLDrawable> = ProtocolObject::from_ref(&*drawable.0.0);
-        if let Some(trace) = trace {
+        // The drawables of the iOS simulator do not have the handler.
+        if let Some(trace) = trace
+            && drawable.respondsToSelector(objc2::sel!(addPresentedHandler:))
+        {
             // The block may be called only once, but Metal wants a reusable one.
             let trace = Mutex::new(Some(trace));
             let handler =
@@ -390,6 +399,7 @@ impl Drop for MetalOutput {
 
 /// Whether the window hosting `layer` is fully hidden. Drawables presented meanwhile are
 /// only released once it shows again (wgpu checks the same, gfx-rs/wgpu#8309).
+#[cfg(target_os = "macos")]
 fn occluded(layer: &CAMetalLayer) -> bool {
     const VISIBLE: usize = 1 << 1;
     let mut current: Option<Retained<CALayer>> = Some(Retained::into_super(layer.retain()));
@@ -410,5 +420,11 @@ fn occluded(layer: &CAMetalLayer) -> bool {
         }
         current = layer.superlayer();
     }
+    false
+}
+
+/// A `UIWindow` has no occlusion state: the app stops drawing in the background itself.
+#[cfg(not(target_os = "macos"))]
+fn occluded(_layer: &CAMetalLayer) -> bool {
     false
 }

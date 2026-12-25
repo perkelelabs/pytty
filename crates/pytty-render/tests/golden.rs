@@ -13,7 +13,7 @@ use pytty_frame::{
 };
 use pytty_render::{Image, Padding, Renderer, SurfaceTarget};
 
-const PLATFORM: &str = if cfg!(target_os = "macos") {
+const PLATFORM: &str = if cfg!(target_vendor = "apple") {
     "macos"
 } else if cfg!(windows) {
     "windows"

@@ -1,0 +1,20 @@
+# Recipes for the iPhone app (`just ios <recipe>`). They need a Mac with Xcode (docs/ios.md).
+
+# The same settings as in the justfile: a module does not inherit them.
+set shell := ["bash", "-euo", "pipefail", "-c"]
+set positional-arguments
+
+# Build the Linux inside the app from a folder with the sources of tyttyy -> apps/ios/build/guest
+[macos]
+guest tyttyy:
+    apps/ios/guest/build.sh "$@"
+
+# Build the app for the simulator, or signed for a phone (`just ios build device`)
+[macos]
+build target="sim":
+    apps/ios/scripts/build.sh "$@"
+
+# Install the signed build on a phone (name or identifier from `xcrun devicectl list devices`)
+[macos]
+install phone: (build "device")
+    xcrun devicectl device install app --device "$1" apps/ios/build/Products/Release-iphoneos/PyTTY.app

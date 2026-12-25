@@ -1,0 +1,20 @@
+#!/bin/busybox sh
+# First process of the kernel: loads the drivers and starts the system on the root disk.
+/bin/busybox mkdir -p /bin /sbin
+/bin/busybox --install -s /bin
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs dev /dev
+while read -r module; do
+    insmod "/$module" || echo "pytty: no $module"
+done < /modules
+tries=0
+until mount -t ext4 -o noatime /dev/vda /root 2>/dev/null; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 100 ] || { echo "pytty: the root disk does not mount"; exec sh; }
+    sleep 0.1
+done
+mount --move /dev /root/dev
+mount --move /proc /root/proc
+mount --move /sys /root/sys
+exec switch_root /root /usr/local/sbin/pytty-init

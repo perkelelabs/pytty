@@ -1,16 +1,16 @@
 //! Where frames go: the platform window targets and offscreen rendering.
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_vendor = "apple", windows))]
 use std::ffi::c_void;
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_vendor = "apple", windows))]
 use std::ptr::NonNull;
 
 /// A `CAMetalLayer` owned by the frontend's view.
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 #[derive(Clone)]
 pub struct MetalLayer(pub(crate) NonNull<c_void>);
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 impl MetalLayer {
     /// # Safety
     /// `layer` must point to a `CAMetalLayer` that outlives the
@@ -43,7 +43,7 @@ impl WindowsTarget {
 /// Where frames go.
 #[derive(Clone)]
 pub enum SurfaceTarget {
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     MetalLayer(MetalLayer),
     #[cfg(windows)]
     Windows(WindowsTarget),

@@ -1070,6 +1070,7 @@ impl TyttyyConnection {
         let generation = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
         self.link.store(DOWN, Ordering::Release);
         self.pending.lock().clear();
+        transport::end_old(&self.transport, || self.proc.lock().take().is_some());
         let (process, input, output) = transport::spawn(&self.transport)?;
         let proc = Arc::new(TransportProc {
             process: Mutex::new(process),
