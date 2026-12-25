@@ -22,6 +22,9 @@ final class AppModel {
     var showsMachines = debugFlag("PYTTY_MACHINES") {
         didSet { setKeyboard(!showsMachines) }
     }
+    var showsSearch = false {
+        didSet { setKeyboard(!showsSearch) }
+    }
     var unsafePaste: String?
     var problem: String?
 
@@ -159,6 +162,16 @@ final class AppModel {
         refresh()
     }
 
+    func find(_ query: String) -> [Core.PaletteItem] { core?.palette(query) ?? [] }
+
+    func run(_ item: Core.PaletteItem) {
+        guard let core else { return }
+        stopWaiting()
+        core.run(item)
+        core.poll()
+        refresh()
+    }
+
     /// The tab next to the active one in its space.
     func neighbour(_ step: Int) -> Core.Tab? {
         guard let space = activeSpace, space.tabs.indices.contains(space.activeTab + step) else { return nil }
@@ -273,6 +286,9 @@ final class AppModel {
             if event.text != Core.machine { problem = "\(event.text) does not answer" }
         case PY_TTY_EVENT_KIND_FONT_SIZE_CHANGED, PY_TTY_EVENT_KIND_CONFIG_RELOADED, PY_TTY_EVENT_KIND_PANE_APPEARANCE_CHANGED:
             views.values.forEach { $0.reloadFont() }
+        case PY_TTY_EVENT_KIND_SHOW_UI:
+            // From a keyboard: the shortcut of the core, Control+Shift+P.
+            if PyTTYUi(rawValue: UInt32(event.code)) == PY_TTY_UI_COMMAND_PALETTE { showsSearch = true }
         case PY_TTY_EVENT_KIND_COPY_TO_CLIPBOARD:
             if !event.text.isEmpty { UIPasteboard.general.string = event.text }
         case PY_TTY_EVENT_KIND_PASTE_REQUESTED:
@@ -323,6 +339,8 @@ final class AppModel {
                     }
                     view?.onSwipe?(distance, 0, true)
                 case "machines": showsMachines = true
+                case "search":
+                    if parts.count > 1 { find(parts[1]).first.map(run) } else { showsSearch = true }
                 case "settings": showsSettings = true
                 case "devices":
                     settingsPath = [.devices]

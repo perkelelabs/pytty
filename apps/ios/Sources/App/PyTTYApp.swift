@@ -45,6 +45,7 @@ struct MainView: View {
             .background(Color(uiColor: .systemBackground))
             .onChange(of: scheme) { _, scheme in model.appearanceChanged(dark: scheme == .dark) }
             .sheet(isPresented: $model.showsMachines) { MachinesView(model: model, isSheet: true) }
+            .sheet(isPresented: $model.showsSearch) { SearchView(model: model) }
             .sheet(isPresented: $model.showsSettings) { SettingsView() }
             .alert("Paste this text?", isPresented: .constant(model.unsafePaste != nil), presenting: model.unsafePaste) { text in
                 Button("Paste") { model.pasteUnchecked(text); model.unsafePaste = nil }
@@ -200,6 +201,9 @@ private struct TabBar: View {
             .accessibilityValue("\(model.activeMachine?.name ?? space.machine), \(space.name)")
             Divider().frame(height: 22)
             tabs
+            Button { model.showsSearch = true } label: { Image(systemName: "magnifyingglass").frame(width: 36, height: 36) }
+                .keyboardShortcut("p", modifiers: [.command, .shift])
+                .accessibilityLabel("Search")
             NewMenu(model: model, machine: space.machine, space: space) {
                 Image(systemName: "plus").frame(width: 40, height: 36)
             }
