@@ -38,7 +38,7 @@ pub struct MachineRow {
 }
 
 /// `host` as the machine of a space: `None` for this computer.
-fn machine_of_host(host: &str) -> Option<String> {
+pub(super) fn machine_of_host(host: &str) -> Option<String> {
     let host = host.trim();
     (!host.is_empty() && host != "local").then(|| host.to_owned())
 }

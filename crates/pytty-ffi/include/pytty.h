@@ -28,6 +28,11 @@
 #define PYTTY_ENTRY_LINK_OPEN 2
 
 /**
+ * `kind` of the entry functions: `[[hosts]]`.
+ */
+#define PYTTY_ENTRY_MACHINE 3
+
+/**
  * A window shown normally (`pytty_app_set_window_state`, `pytty_app_window_state`).
  */
 #define PYTTY_WINDOW_NORMAL 0
@@ -375,6 +380,10 @@ typedef enum {
    * the reason.
    */
   PYTTY_EVENT_KIND_FILES_FAILED,
+   * A new terminal in `window` could not start, because the machine `text` does not
+   * answer: tell the user.
+   */
+  PYTTY_EVENT_KIND_MACHINE_UNREACHABLE,
 } PyTTYEventKind;
 
 /**
@@ -586,6 +595,25 @@ typedef enum {
 } PyTTYAxis;
 
 /**
+ * The connection to a machine (`PyTTYMachineRow`).
+ */
+typedef enum {
+  /**
+   * This computer: no connection.
+   */
+  PYTTY_MACHINE_LINK_HERE,
+  PYTTY_MACHINE_LINK_CONNECTED,
+  /**
+   * The first attempt did not end yet.
+   */
+  PYTTY_MACHINE_LINK_CONNECTING,
+  /**
+   * The machine does not answer. The core tries again until it does.
+   */
+  PYTTY_MACHINE_LINK_OFFLINE,
+} PyTTYMachineLink;
+
+/**
  * The state a tab indicator shows (`StatusChanged`).
  */
 typedef enum {
@@ -650,6 +678,10 @@ typedef enum {
    * A row of the agents list: `id` is a pane.
    */
   PYTTY_SIDEBAR_ITEM_KIND_AGENT_PANE,
+  /**
+   * A row of the machines list: `id` is its index in the rows of `pytty_app_machines`.
+   */
+  PYTTY_SIDEBAR_ITEM_KIND_MACHINE,
 } PyTTYSidebarItemKind;
 
 typedef enum {
@@ -785,7 +817,7 @@ typedef struct {
   size_t section_count;
   /**
    * `PYTTY_ENTRY_*` codes (`PYTTY_ENTRY_TRIGGER`, `PYTTY_ENTRY_LINK_RULE`,
-   * `PYTTY_ENTRY_LINK_OPEN`).
+   * `PYTTY_ENTRY_LINK_OPEN`, `PYTTY_ENTRY_MACHINE`).
    */
   const uint32_t *entries;
   size_t entry_count;
@@ -1622,6 +1654,11 @@ typedef struct {
    */
   const char *custom_name;
   /**
+   * Its machine (`pytty_app_machines`); NULL for this computer. The spaces list shows the
+   * spaces with the machine of the space on screen.
+   */
+  const char *machine;
+  /**
    * The index of its active tab in `tabs`.
    */
   size_t active_tab;
@@ -1641,6 +1678,31 @@ typedef struct {
   const PyTTYSpaceSnapshot *spaces;
   size_t space_count;
 } PyTTYWindowSpaces;
+
+/**
+ * A row of the machines list (`pytty_app_machines`). Strings valid during the callback.
+ */
+typedef struct {
+  /**
+   * The name for `pytty_app_select_machine`; NULL for this computer.
+   */
+  const char *machine;
+  /**
+   * The name for people: for this computer its host name.
+   */
+  const char *name;
+  /**
+   * The space on screen is a space of this machine.
+   */
+  bool active;
+  PyTTYMachineLink link;
+  /**
+   * The most urgent state of its spaces in the window.
+   */
+  PyTTYProgramState state;
+} PyTTYMachineRow;
+
+typedef void (*PyTTYMachineCallback)(void *userdata, const PyTTYMachineRow *row);
 
 typedef void (*PyTTYPaneIdCallback)(void *userdata, uint64_t pane);
 
@@ -1728,7 +1790,7 @@ typedef struct {
   bool on;
   PyTTYSidebarItemKind kind;
   /**
-   * The space or the pane of the selected row.
+   * The space or the pane of the selected row, or the index of the machine.
    */
   uint64_t id;
   /**
@@ -2199,7 +2261,7 @@ bool pytty_app_send_composer(PyTTYApp *app,
 
 /**
  * Calls `callback` for every settings page in the canonical cross-platform order
- * (`pytty_core::config::SETTINGS_PAGES`).
+ * (`pytty_core::config::SETTINGS_PAGES`), then the Machines page.
  *
  * # Safety
  * `callback` is valid; `userdata` is what it expects.
@@ -2670,6 +2732,16 @@ int64_t pytty_app_window_workspace(PyTTYApp *app, uint64_t window);
  * `app` is a live `PyTTYApp` (main thread).
  */
 void pytty_app_set_shows_spaces(PyTTYApp *app, bool shows);
+
+/**
+ * The frontend shows the machines above the spaces (`pytty_app_machines`, ADR 0037). Call it
+ * one time at start, after `pytty_app_set_shows_spaces` and before a restore. It starts the
+ * connections to the `[[hosts]]`. Without it all spaces are spaces of this computer.
+ *
+ * # Safety
+ * `app` is a live `PyTTYApp` (main thread).
+ */
+void pytty_app_set_shows_machines(PyTTYApp *app, bool shows);
 
 /**
  * The width of the sidebar of a window in points: the width that the user set
@@ -3914,6 +3986,31 @@ uint64_t pytty_app_spaces_revision(PyTTYApp *app);
  * `app` is a live `PyTTYApp` (main thread).
  */
 bool pytty_app_sidebar_shown(PyTTYApp *app, uint64_t window);
+
+/**
+ * Calls `callback` for each row of the machines list of `window` (`Workspace::machines`,
+ * ADR 0037): this computer first. No row when there is only this computer, in the hotkey
+ * window and before `pytty_app_set_shows_machines`: hide the list then. Read it again when
+ * `pytty_app_agent_panes_revision` changes.
+ *
+ * # Safety
+ * `app` is a live `PyTTYApp` (main thread); `callback` is valid.
+ */
+void pytty_app_machines(PyTTYApp *app,
+                        uint64_t window,
+                        PyTTYMachineCallback callback,
+                        void *userdata);
+
+/**
+ * A click on a row of the machines list (`Workspace::select_machine`): `window` shows the
+ * space of `machine` (NULL: this computer) that it showed last, or a new one. Call
+ * `pytty_app_end_sidebar_navigation` first. False when it showed already, and when the
+ * machine needs a new tab and does not answer (`PYTTY_EVENT_KIND_MACHINE_UNREACHABLE`).
+ *
+ * # Safety
+ * `app` is a live `PyTTYApp` (main thread); `machine` is NULL or a valid string.
+ */
+bool pytty_app_select_machine(PyTTYApp *app, uint64_t window, const char *machine);
 
 /**
  * The status icon of the row of `space` in `window`: the most urgent state of the panes of

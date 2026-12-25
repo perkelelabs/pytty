@@ -206,10 +206,20 @@ config. The Swift side mirrors it and does platform work only:
   start from the frontmost terminal window. Settings > Sidebar has Agents of, Order of
   agents, Agent programs (Add Program) and Show the selection while navigating, made from the
   schema.
+- **Machines** (ADR 0037). `AppDelegate` calls `pytty_app_set_shows_machines` after
+  `pytty_app_set_shows_spaces`. With a `[[hosts]]` entry, the sidebar has the list `machines`
+  (`pytty_app_machines`) above the spaces, at the height of its rows
+  (`SidebarSplitLayout.machines`: a short window takes height from it first); the divider shares
+  the height below it. A row has the state symbol, the name and, with a dim name, `...` while
+  the machine connects or `offline`. A click shows the machine (`pytty_app_select_machine`). The
+  spaces list has only the spaces of the machine on screen (`WindowSpaces.ofShownMachine`).
+  `MACHINE_UNREACHABLE` shows a sheet, "main does not answer". The Window menu has Previous
+  Machine and Next Machine, and the Settings window the page Machines. A tab does not move to
+  another machine yet (ADR 0038): the C ABI has no call for it.
 - **Navigation mode** (`navigate_sidebar`, ADR 0032) is in the core; the keys of the mode go
   past the input method (see Key sequences). At `SIDEBAR_NAVIGATION` the window reads
   `pytty_app_sidebar_navigation` and `pytty_app_sidebar_shown`, shows or hides the sidebar,
-  draws a 2 pt square frame in the accent colour on the selected row, a space row or an agent
+  draws a 2 pt square frame in the accent colour on the selected row, a machine, a space or an agent
   row (heading rows are skipped), and scrolls a newly selected row into view in its scroll
   view. While the mode is on, the terminal of the focused pane gets the keyboard back (from
   the find field), because the core needs each key and its release. VoiceOver does not read

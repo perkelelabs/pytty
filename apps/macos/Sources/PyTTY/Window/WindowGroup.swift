@@ -28,6 +28,8 @@ final class WindowGroup {
 
     /// All spaces of the window (`refreshSpaces`); `layout` has the tabs of the one on screen.
     private(set) var spaces: WindowSpaces?
+    /// The rows of the machines list; empty when there is only this computer.
+    private var machines: [MachineInfo] = []
     /// The panes of the spaces that do not show: their views stay (ADR 0035).
     private(set) var hiddenPanes: Set<PaneID> = []
     /// The space on screen at the last `apply`.
@@ -37,6 +39,7 @@ final class WindowGroup {
     private(set) lazy var sidebar: SidebarView = {
         let view = SidebarView()
         view.look = windows.sidebarLook
+        view.onPressMachine = { [weak self] index in self?.pressMachine(index) }
         view.onPress = { [weak self] index in self?.pressSpace(index) }
         view.onPressAgent = { [weak self] index in self?.pressAgent(index) }
         view.onMove = { [weak self] from, to in self?.moveSpace(from, to: to) }
@@ -454,7 +457,27 @@ final class WindowGroup {
             agentRowsRevision = revision
             agentRows = core.agentsList(id)
         }
-        let spaceRows = spaces.spaces.enumerated().map { index, space in
+        machines = core.machines(id)
+        let machineRows = machines.enumerated().map { index, machine in
+            let (link, words) = switch machine.link {
+            case PYTTY_MACHINE_LINK_CONNECTED: ("", "Connected")
+            case PYTTY_MACHINE_LINK_CONNECTING: ("...", "Connecting")
+            case PYTTY_MACHINE_LINK_OFFLINE: ("offline", "Does not answer")
+            default: ("", "This computer")
+            }
+            let texts = [machine.name, words] + [Core.title(of: machine.state)].compactMap(\.self)
+            return SidebarListRow.Data(
+                item: .machine(machine.machine),
+                number: "",
+                title: machine.name,
+                state: machine.state,
+                label: "Machine " + texts.joined(separator: ", "),
+                toolTip: texts.joined(separator: "\n"),
+                isCurrent: machine.active,
+                isSelected: navigation.map { $0.kind == PYTTY_SIDEBAR_ITEM_KIND_MACHINE && $0.id == UInt64(index) } ?? false,
+                subtitle: link)
+        }
+        let spaceRows = spaces.ofShownMachine.enumerated().map { index, space in
             let state = core.spaceState(window: id, space: space.id)
             let words = Core.title(of: state)
             return SidebarListRow.Data(
@@ -498,8 +521,8 @@ final class WindowGroup {
                 subtitle: row.subtitle,
                 isPriority: isPriority)
         }
-        sidebar.show(spaceRows, agents: agentData, isPriority: isPriority)
-        announce(navigation, label: (spaceRows + agentData).first(where: \.isSelected)?.label)
+        sidebar.show(spaceRows, agents: agentData, machines: machineRows, isPriority: isPriority)
+        announce(navigation, label: (machineRows + spaceRows + agentData).first(where: \.isSelected)?.label)
     }
 
     private func dividerDragged(to share: UInt32) {
@@ -534,9 +557,17 @@ final class WindowGroup {
         refreshSidebar()
     }
 
+    /// A click on a machine ends navigation mode, then shows the space of it that the window
+    /// showed last, or a new one.
+    private func pressMachine(_ index: Int) {
+        guard let machine = machines[safe: index] else { return }
+        core.endSidebarNavigation()
+        core.selectMachine(id, machine.machine)
+    }
+
     /// A click on a row (or VoiceOver's press) ends navigation mode, then shows the space.
     private func pressSpace(_ index: Int) {
-        guard let space = spaces?.spaces[safe: index] else { return }
+        guard let space = spaces?.ofShownMachine[safe: index] else { return }
         core.endSidebarNavigation()
         core.selectSpace(space.id)
     }
@@ -557,13 +588,13 @@ final class WindowGroup {
 
     /// A row dropped on another: the space takes the place of that row.
     private func moveSpace(_ from: Int, to: Int) {
-        guard let space = spaces?.spaces[safe: from] else { return }
+        guard let space = spaces?.ofShownMachine[safe: from] else { return }
         core.moveSpace(space.id, to: to)
     }
 
     /// The menu of a row, built at the click: the actions on that space.
     func spaceMenu(_ index: Int) -> NSMenu? {
-        guard let space = spaces?.spaces[safe: index] else { return nil }
+        guard let space = spaces?.ofShownMachine[safe: index] else { return nil }
         let menu = NSMenu()
         menu.autoenablesItems = false
         let perform = { [weak self] (action: String) in

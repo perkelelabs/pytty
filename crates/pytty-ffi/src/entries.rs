@@ -1,5 +1,5 @@
-//! The lists of tables that a settings window edits as entries: the triggers, the link rules
-//! and the rules of Open Links (`pytty_core::config::EntryKind`). An entry is an array of
+//! The lists of tables that a settings window edits as entries: the triggers, the link rules,
+//! the rules of Open Links and the machines (`pytty_core::config::EntryKind`). An entry is an array of
 //! strings, one for each field of `pytty_entry_fields` (NULL: not set), so one set of functions
 //! serves all lists.
 //! A form shows the fields, `pytty_app_check_entry` says what is wrong, and the edit
@@ -20,6 +20,8 @@ pub const PYTTY_ENTRY_TRIGGER: u32 = 0;
 pub const PYTTY_ENTRY_LINK_RULE: u32 = 1;
 /// `kind` of the entry functions: `[[links.open]]`.
 pub const PYTTY_ENTRY_LINK_OPEN: u32 = 2;
+/// `kind` of the entry functions: `[[hosts]]`.
+pub const PYTTY_ENTRY_MACHINE: u32 = 3;
 
 /// What the user types into a field.
 #[repr(C)]
@@ -93,8 +95,7 @@ pub(crate) fn code_of(kind: EntryKind) -> u32 {
         EntryKind::Trigger => PYTTY_ENTRY_TRIGGER,
         EntryKind::LinkRule => PYTTY_ENTRY_LINK_RULE,
         EntryKind::LinkOpen => PYTTY_ENTRY_LINK_OPEN,
-        // On no page of `pytty_settings_pages`: a frontend of this ABI shows no machines.
-        EntryKind::Machine => u32::MAX,
+        EntryKind::Machine => PYTTY_ENTRY_MACHINE,
     }
 }
 
@@ -103,6 +104,7 @@ fn kind_of(kind: u32) -> Option<EntryKind> {
         PYTTY_ENTRY_TRIGGER => Some(EntryKind::Trigger),
         PYTTY_ENTRY_LINK_RULE => Some(EntryKind::LinkRule),
         PYTTY_ENTRY_LINK_OPEN => Some(EntryKind::LinkOpen),
+        PYTTY_ENTRY_MACHINE => Some(EntryKind::Machine),
         _ => None,
     }
 }

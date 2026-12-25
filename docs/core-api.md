@@ -60,7 +60,7 @@ Rules:
 | `snapshot(window) -> WindowSnapshot` | The window as plain data (below): the tabs that it shows, which are the tabs of its active space. |
 | `spaces(window) -> WindowSpaces` | All spaces of the window with their tabs as plain data (below), also the tabs that the window does not show. The palette, the activity list and scripting read it. Each window has one space until `new_space` makes a second one (ADR 0030). |
 | `set_shows_spaces(shows)`, `shows_spaces() -> bool` | The frontend shows the spaces of a window: it has a control that selects a space. Call it one time at start, before a restore. Without it, each window has one space, because the tabs of a space that is not on screen would have no tab button: the space actions are not available (`Unavailable::NoSpaces`), `lookup_key` finds no shortcut of a space action (the key goes to the program), `palette_items`, `shortcuts` and `search_shortcuts` do not list the space actions, and a restore puts all tabs of a window into one space. The C ABI has `pytty_app_set_shows_spaces`. The Linux and macOS frontends call it; Windows does not yet. |
-| `set_shows_machines(shows)`, `shows_machines() -> bool` | The frontend shows the machines above the spaces (ADR 0037). Call it one time at start, after `set_shows_spaces` and before a restore. It connects to the `[[hosts]]` and keeps the connections. Without it all spaces are spaces of this computer, `machines` is empty, and the machine actions are not in the lists of actions. |
+| `set_shows_machines(shows)`, `shows_machines() -> bool` | The frontend shows the machines above the spaces (ADR 0037). Call it one time at start, after `set_shows_spaces` and before a restore. It connects to the `[[hosts]]` and keeps the connections. A restore then gives each tab a space of its machine, also from a file of a frontend that showed no machines: a space with tabs of several machines becomes one space for each. Without it all spaces are spaces of this computer, `machines` is empty, and the machine actions are not in the lists of actions. |
 | `machines(window) -> Vec<MachineRow { machine, name, active, link, state }>` | The machines list: this computer (`machine` is `None`, `name` its host name), the `[[hosts]]` in their order, then other machines that have a space. `link` is `Here`, `Connected`, `Connecting` or `Offline`; `state` is the most urgent `space_state`. Empty with no other machine and in the hotkey window. Read it again when `agent_panes_revision` changes. |
 | `select_machine(window, Option<&str>) -> Result<bool>` | A click on a machine: shows the space of it that the window showed last, or makes one. An error, with the event `MachineUnreachable { window, machine }`, when it needs a new tab and the machine does not answer. |
 | `new_space(pane, &SpawnOptions, name) -> Result<Option<OpenedTab { space, tab, pane }>>` | The `new_space` action with a result: a new space after the other spaces of the window of `pane`, on screen. Its one tab is the tab that `new_tab` makes (profile, `window.new_tab_split`), in the directory of `pane` when the options have none. From a pane of tmux it is a tab of pytty. `name` is the name of the user; `None` or an empty name follows the directory. `None` when the frontend does not show spaces, in the hotkey window, and when `pane` is gone. |
@@ -139,6 +139,11 @@ root keeps its own layout, and every subtree outside it collapses to thin strips
 be a pinned pane); it is the zoom root when `zoomed_split` is `None`. `zoomed_split` is the
 split that is the zoom root. The C form (`PyTTYTabSnapshot`) has the same fields, with 0
 for none.
+
+The C ABI gives the machines as `pytty_app_set_shows_machines`, `pytty_app_machines(app, window,
+callback, userdata)`, `pytty_app_select_machine(app, window, machine)` (NULL: this computer) and
+the event `PYTTY_EVENT_KIND_MACHINE_UNREACHABLE` (`text` is the machine). It has no call yet that
+moves a tab to another machine.
 
 The C ABI (`crates/pytty-ffi/src/spaces.rs`) gives the spaces as `pytty_app_spaces(app,
 window)` (a `PyTTYWindowSpaces`, free with `pytty_spaces_free`; each `PyTTYSpaceSnapshot`
@@ -1040,7 +1045,7 @@ ws.end_sidebar_navigation()
   announcement ([macos.md](macos.md)). Windows
   shows no sidebar yet, so the mode cannot start there. The C ABI has the event `PYTTY_EVENT_KIND_SIDEBAR_NAVIGATION`,
   `pytty_app_sidebar_navigation(app, window)` (a `PyTTYSidebarNavigation`: `on`, the
-  `kind` of the row, the `id` of its space or pane, and `row`) and
+  `kind` of the row, the `id` of its space or pane or the index of its machine, and `row`) and
   `pytty_app_end_sidebar_navigation`.
 
 ## Quoting of dropped paths
@@ -2447,8 +2452,8 @@ ws.move_entry(kind, from, to)?      // the entries between move by one
   that the file writes as `triggers = [{ ... }]` is edited as such.
 
 The C ABI gives the same to Swift (`crates/pytty-ffi/src/entries.rs`; `kind` is
-`PYTTY_ENTRY_TRIGGER`, `PYTTY_ENTRY_LINK_RULE` or `PYTTY_ENTRY_LINK_OPEN`; an entry is an array
-of `count` strings with NULL for a value that is not set): `pytty_entry_text(kind, which)`
+`PYTTY_ENTRY_TRIGGER`, `PYTTY_ENTRY_LINK_RULE`, `PYTTY_ENTRY_LINK_OPEN` or
+`PYTTY_ENTRY_MACHINE`; an entry is an array of `count` strings with NULL for a value that is not set): `pytty_entry_text(kind, which)`
 (0 title, 1 description, 2 add label, 3 noun, 4 empty text; owned), `pytty_entry_fields` (one
 `PyTTYEntryField` for each field), `pytty_app_entries` (a `PyTTYEntry` for each entry: the
 values, the title and subtitle, and its first problem or NULL), `pytty_app_entry_summary`

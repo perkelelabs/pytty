@@ -1132,7 +1132,7 @@ pytty shows spaces there.
 
 ### Machines
 
-On Linux, pytty can show the terminals of other computers that run
+On Linux and macOS, pytty can show the terminals of other computers that run
 `tyttyy`. Add them on the Machines page of the settings
 (`[[hosts]]`, see [config.md](config.md#other-machines)). The sidebar then has a list of the
 machines above the spaces: this computer first, then the others.
@@ -1143,7 +1143,7 @@ Each machine has its own spaces, and the spaces list shows those of the selected
   one, with a terminal in your home folder on that machine.
 - New tabs, splits, spaces and windows start on the selected machine. `Ctrl+1` to `Ctrl+9`,
   Next Space and Move Space count its spaces only.
-- To move a tab to another machine, drag it onto the machine. A row of the agents list moves its
+- On Linux, to move a tab to another machine, drag it onto the machine. A row of the agents list moves its
   tab in the same way. The tab goes to the space with the same name, and pytty makes the space when
   the machine has none. A tab of a space that you gave no name goes to the space that you used last
   there. "Move to Space" in the menu of the tab lists the spaces of all machines, to choose one.
@@ -1156,6 +1156,8 @@ Each machine has its own spaces, and the spaces list shows those of the selected
 - The symbol of a machine is the most urgent state of its spaces. The agents list shows the
   agents of the selected space. With **Agents of** set to all windows it shows those of all
   machines, with the name of the machine: `main: website`.
+- When you update from a version with no machines list, a space with tabs of several machines
+  becomes one space for each machine.
 - A machine that does not answer shows `offline`. No terminal opens there, and pytty tries
   again until it answers. Its open terminals wait, and then continue where they were.
 - **Next Machine** (Ctrl+F, then M) and **Previous Machine** (Ctrl+F, then Shift+M) go
