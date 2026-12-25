@@ -182,6 +182,22 @@ fn a_terminal_over_tcp_survives_the_network() {
 }
 
 #[test]
+fn another_transport_replaces_an_attempt_that_waits() {
+    let Some(machine) = Machine::start() else {
+        return;
+    };
+    // As `ssh` that waits for the user.
+    let stuck = ["/bin/sh", "-c", "exec sleep 1000"].map(str::to_owned);
+    let conn = TyttyyConnection::connect_later("box", stuck.into()).unwrap();
+    conn.keep_always();
+    assert!(!conn.wait_connected(Duration::from_millis(300)));
+    let transport = vec!["tcp".to_owned(), format!("127.0.0.1:{}", machine.port)];
+    conn.set_transport(transport.clone());
+    assert!(conn.wait_connected(Duration::from_secs(5)));
+    assert_eq!(conn.transport(), transport);
+}
+
+#[test]
 fn a_host_that_refused_is_not_offline_and_comes_back() {
     let Some(mut machine) = Machine::start() else {
         return;

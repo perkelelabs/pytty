@@ -372,6 +372,8 @@ impl Inner {
         if learnt.is_empty() {
             return;
         }
+        // A new address too: the connections to the sessions of the member need it.
+        self.news = true;
         for (member, link) in &self.links {
             if Some(&**member) != from {
                 link.out.waiting.lock().members.extend(learnt.clone());

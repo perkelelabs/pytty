@@ -226,6 +226,7 @@ impl Workspace {
         let wake = move || super::space_name::wake(&notifier, &pending);
         self.shared.node = Some(Arc::new(Node::start(setup, settings, wake)));
         self.share_windows();
+        self.reach_members();
         self.connect_machines();
         self.shared.dirty = true;
     }
@@ -247,6 +248,19 @@ impl Workspace {
         let address = members.find_map(|(member, _)| member.address)?;
         let address = format!("{}:{SESSIONS_PORT}", host_of(&address));
         Some(vec!["tcp".to_owned(), address])
+    }
+
+    /// Use the addresses of the members that are known now. The panes of the last run can ask for
+    /// a connection before the cluster starts, and a member can get another address.
+    fn reach_members(&self) {
+        for (name, conn) in &self.processes.tyttyy_hosts {
+            if name != "local"
+                && !self.config.hosts.iter().any(|host| host.name == *name)
+                && let Some(transport) = self.member_transport(name)
+            {
+                conn.set_transport(transport);
+            }
+        }
     }
 
     /// The name that the other members have for `machine`.
@@ -358,6 +372,7 @@ impl Workspace {
         };
         let news = node.take_news();
         if news {
+            self.reach_members();
             self.connect_machines();
             self.spaces_revision += 1;
         }
