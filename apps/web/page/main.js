@@ -1,12 +1,13 @@
 // pytty in a browser: the state of the server's window, and everything around the panes.
 
 import { $, ask, closeMenu, dialog, el, icon, iconButton, menu, onDialogClosed, toast } from "./dom.js";
-import { connect, get, send } from "./link.js";
+import { connect, connected, get, send } from "./link.js";
 import * as panes from "./panes.js";
 import { focusInput, startInput } from "./input.js";
-import { showHand, startHand } from "./hand.js";
+import { keepDraft, paintTitle, showHand, startHand } from "./hand.js";
 import { showScroll } from "./scroll.js";
 import { copy, paste, readClipboard } from "./clipboard.js";
+import { agentOf, readAgain, readNews, reads, showReading, toggleReading } from "./reading.js";
 
 /** The state of the server's window. */
 export const S = {};
@@ -18,14 +19,33 @@ export const isHand = () => phone.matches;
 export const run = (id, pane = S.focus) => (id === "paste" ? paste(pane) : send("do", { id, pane }));
 export const go = (pane) => { send("go", { pane }); closeDrawer(); focusInput(); };
 
+/** What the next visit can start with, before the server says anything. */
+function keep(key, value) {
+  try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* A private window has no room. */ }
+}
+function lastVisit(key) {
+  try { return JSON.parse(localStorage.getItem(key)); } catch { return null; }
+}
+
+let sentView = "";
 function sendView() {
   const area = $("area");
-  if (!S.look || !area.clientWidth) return;
+  if (!panes.ready || !S.look || !area.clientWidth) return;
+  const screen = `${innerWidth}x${visualViewport.height}`;
+  let size = { width: area.clientWidth, height: area.clientHeight };
+  if (S.layout) {
+    keep("view", { screen, size });
+  } else {
+    // The bars are not there yet: the terminals would get one size now and another one soon.
+    const last = lastVisit("view");
+    if (last?.screen !== screen) return;
+    ({ size } = last);
+  }
   const { cell, scale } = panes.view();
-  send("view", {
-    width: area.clientWidth, height: area.clientHeight, cell, scale, one: isHand(),
-    dark: matchMedia("(prefers-color-scheme: dark)").matches,
-  });
+  const view = { ...size, cell, scale, one: isHand(), dark: matchMedia("(prefers-color-scheme: dark)").matches };
+  if (!connected() || JSON.stringify(view) === sentView) return;
+  sentView = JSON.stringify(view);
+  send("view", view);
 }
 
 // Menus
@@ -42,6 +62,14 @@ async function actionItems(ids, pane = S.focus) {
       checked: toggles ? action.checked : undefined, run: () => { run(id, pane); focusInput(); },
     };
   });
+}
+
+/** Changes between the terminal of an agent and its conversation. */
+function readButton() {
+  const pane = focusedPane();
+  if (!agentOf(pane)) return [];
+  const now = reads(pane);
+  return [iconButton("chat", now ? "Show the Terminal" : "Show the Conversation", () => { toggleReading(); drawTop(); focusInput(); }, now ? ".on" : "")];
 }
 
 const newAgent = () => { send("new_agent", { pane: S.focus }); closeDrawer(); focusInput(); };
@@ -165,6 +193,7 @@ function drawTop() {
     iconButton("sidebar-show", S.sidebar.shown ? "Hide Spaces" : "Show Spaces", () => run("toggle_sidebar"), S.sidebar.shown ? ".on" : ""),
     iconButton("folder-new", "New Space", () => { run("new_space"); focusInput(); }),
     iconButton("tab-new", "New Tab", () => { run("new_tab"); focusInput(); }),
+    ...readButton(),
     ...(S.new_agent ? [iconButton("list-add", "New Agent", newAgent)] : []),
     tabs,
     el("button.flat", { title: "Activity", ariaLabel: "Activity", tabIndex: -1, onclick: () => palette("activity") },
@@ -176,18 +205,25 @@ function drawTop() {
   if (active && S.scrolledTo !== S.focus) { active.scrollIntoView({ block: "nearest", inline: "nearest" }); S.scrolledTo = S.focus; }
 }
 
-function drawHandTop(top) {
-  const here = S.row.findIndex((place) => place.pane === S.focus);
-  const place = S.row[here];
+/** The two lines of the title of a phone, for a place in the row of the panes. */
+export function placeText(at) {
+  const place = S.row[at];
   const machine = S.machines.find((machine) => machine.active)?.name;
+  return [place?.title ?? "pytty",
+    [machine, place?.space, S.row.length > 1 ? `${at + 1}/${S.row.length}` : null].filter(Boolean).join(" · ")];
+}
+
+function drawHandTop(top) {
+  const [title, about] = placeText(S.row.findIndex((place) => place.pane === S.focus));
   const waits = S.agents.some((agent) => agent.urgent && agent.pane !== S.focus);
   const lists = iconButton("sidebar-show", "Machines, spaces and agents", openDrawer, waits ? ".on" : "");
   top.replaceChildren(lists,
-    el("div", { id: "place", onclick: openDrawer }, el("b", {}, place?.title ?? "pytty"),
-      el("small", {}, [machine, place?.space, S.row.length > 1 ? `${here + 1}/${S.row.length}` : null].filter(Boolean).join(" · "))),
+    el("div", { id: "place", onclick: openDrawer }, el("b", {}, title), el("small", {}, about)),
+    ...readButton(),
     ...(S.new_agent ? [iconButton("list-add", "New Agent", newAgent)] : []),
     iconButton("tab-new", "New Terminal", () => run("new_tab")),
     iconButton("open-menu", "Main Menu", mainMenu));
+  paintTitle();
 }
 
 // The sidebar
@@ -236,7 +272,7 @@ function drawSidebar() {
       (d.tab ? send("tab_to_space", { tab: d.tab, space: space.id }) : send("move_space", { space: d.space, index })));
     return row;
   });
-  parts.push(heading("spaces", isHand() ? el("button", { onclick: () => run("new_space") }, "+ new") : null),
+  parts.push(heading("spaces", isHand() ? el("button", { onclick: () => { run("new_space"); closeDrawer(); } }, "+ new") : null),
     el("div.list.spaces", { "data-list": "spaces" }, spaces), el("div.rule"));
   const priority = S.sort === "priority";
   const agents = [];
@@ -410,6 +446,11 @@ function found({ status }) {
 let moving = null;
 const messages = {
   state({ state }) {
+    if (S.server && state.server && state.server !== S.server) {
+      // pytty started again, perhaps as another version with another page.
+      renew();
+      return;
+    }
     Object.assign(S, state);
     draw(state);
   },
@@ -441,6 +482,10 @@ const messages = {
     else if (ui === "rename_space") renameSpace(space);
     else settings();
   },
+  read: readNews,
+  read_older: readNews,
+  read_status: readNews,
+  read_text: readNews,
   show_find: ({ pane }) => find(pane),
   found,
   composer() { document.querySelector("#write textarea")?.focus(); },
@@ -476,13 +521,13 @@ function colours() {
 function draw(changes) {
   if (!S.look || !S.layout) return;
   if (changes.look) {
+    keep("look", S.look);
     colours();
-    if (panes.useLook(S.look)) sendView();
+    panes.useLook(S.look);
   }
   const has = (...keys) => keys.some((key) => key in changes);
   if (has("tabs", "row", "sidebar", "focus", "machines", "agents", "new_agent", "layout")) drawTop();
   if (has("machines", "spaces", "agents", "sort", "sidebar", "focus", "look")) drawSidebar();
-  if (has("sidebar")) sendView();
   if (has("layout", "focus", "row", "look")) {
     const alive = new Set(S.row.map((place) => place.pane));
     panes.arrange({ ...S.layout, order: S.row.map((place) => place.pane) }, S.focus, {
@@ -493,7 +538,10 @@ function draw(changes) {
       gone: (id) => !alive.has(id) && !S.layout.panes.some((pane) => pane.id === id),
     });
     showHand();
+    showReading();
   }
+  // At the end: the bars above take room from the terminals.
+  sendView();
   if (has("focus", "server")) {
     sessionStorage.setItem("server", S.server);
     sessionStorage.setItem("pane", S.focus);
@@ -527,6 +575,7 @@ function fitKeyboard() {
   const writes = isHand() && !!document.activeElement?.matches("textarea, input:not([type=checkbox])");
   const covered = writes || innerHeight - view.height > 80;
   scrollTo(0, 0);
+  document.body.classList.toggle("tight", covered && view.height < 260);
   const root = document.documentElement.style;
   root.setProperty("--height", covered ? `${view.height}px` : "100dvh");
   root.setProperty("--bottom", innerHeight - view.height > 80 || (writes && view.height < screen.height * 0.75) ? "0px" : "env(safe-area-inset-bottom)");
@@ -540,13 +589,41 @@ function fitSoon() {
   for (const time of [100, 350, 700]) setTimeout(fitKeyboard, time);
 }
 
+function reload() {
+  keepDraft();
+  location.reload();
+}
+
+/** Loads the page again, after `sw.js` has the files of a new version. */
+async function renew() {
+  const registration = await navigator.serviceWorker?.getRegistration();
+  await registration?.update().catch(() => {});
+  const next = registration?.installing;
+  if (!next) { reload(); return; }
+  next.addEventListener("statechange", () => { if (/activated|redundant/.test(next.state)) reload(); });
+}
+
+/** `sw.js` keeps the page in the browser: a later visit shows it at once and then connects. */
+function keepPage() {
+  const worker = navigator.serviceWorker;
+  if (!worker) return;
+  let old = worker.controller;
+  worker.addEventListener("controllerchange", () => {
+    if (old) reload();
+    old = worker.controller;
+  });
+  worker.register("sw.js", { updateViaCache: "none" }).catch((error) => console.warn("no copy of the page:", error));
+}
+
 async function start() {
   onDialogClosed(focusInput);
   panes.onMeasured(sendView);
   startInput();
   startHand();
+  S.look = lastVisit("look");
+  if (S.look) colours();
   shape();
-  await panes.start();
+  const drawn = panes.start();
   connect({
     // After a sleep of the phone the page comes back to its pane, also when it was loaded again.
     place() {
@@ -556,7 +633,9 @@ async function start() {
     open() {
       $("lost").hidden = true;
       panes.forget();
-      if (S.look) sendView();
+      sentView = "";
+      sendView();
+      readAgain();
       if (document.hasFocus()) send("focus");
     },
     lost() { $("lost").hidden = false; },
@@ -577,6 +656,9 @@ async function start() {
   addEventListener("pointerdown", () => {
     if (globalThis.Notification?.permission === "default") Notification.requestPermission();
   }, { once: true });
+  await drawn;
+  if (S.look) { panes.useLook(S.look); draw(S); sendView(); panes.warm(); }
+  keepPage();
 }
 
 start().catch((error) => {

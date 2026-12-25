@@ -110,6 +110,7 @@ pub fn run(args: impl Iterator<Item = String>) -> ExitCode {
         }
     };
     ws.set_shows_spaces(true);
+    ws.set_windows_unseen();
     ws.set_shows_machines(true);
     if let Some(daemon) = Workspace::find_process_daemon() {
         ws.enable_process_daemon(daemon);

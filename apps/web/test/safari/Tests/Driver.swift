@@ -18,7 +18,8 @@ class Driver: XCTestCase {
     func open() {
         let url = ProcessInfo.processInfo.environment["PYTTY_URL"] ?? "http://127.0.0.1:18474/"
         app.launch()
-        XCUIDevice.shared.system.open(URL(string: url)!)
+        // Another address each time: Safari would show an old tab again, with an old page.
+        XCUIDevice.shared.system.open(URL(string: "\(url)?\(Int(Date().timeIntervalSince1970))")!)
         XCTAssert(field.waitForExistence(timeout: 30), "the page is there")
         sleep(2)
     }

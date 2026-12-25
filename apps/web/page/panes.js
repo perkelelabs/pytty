@@ -1,6 +1,6 @@
 // The panes: canvases that pytty's own renderer draws, their title bars, dividers and links.
 
-import init, { add_font, Font, Pane, Screen, take_missing_text } from "./client/pytty_web_client.js";
+import init, { add_font, Font, Pane, Screen, take_missing_text } from "../client/pytty_web_client.js";
 import { $, el, icon, iconButton } from "./dom.js";
 import { send } from "./link.js";
 
@@ -21,17 +21,48 @@ let blinkOn = true;
 let blinkTimer = 0;
 export let layout = { panes: [], dividers: [] };
 
-async function load(name, url) {
-  const answer = await fetch(url);
+/** The sidebar and the title bars use the font of the terminal too. */
+const FACES = { "AdwaitaMono-Regular": "400", "AdwaitaMono-Bold": "700" };
+
+function add(name, data) {
+  add_font(name, new Uint8Array(data));
+  if (FACES[name]) document.fonts.add(new FontFace("Adwaita Mono", data, { weight: FACES[name] }));
+}
+
+async function load(name, request) {
+  const answer = await request;
   if (!answer.ok) return false;
-  add_font(name, new Uint8Array(await answer.arrayBuffer()));
+  add(name, await answer.arrayBuffer());
   return true;
 }
 
+/** A font file of the page. */
+const own = (name) => fetch(new URL(`../fonts/${name}.ttf`, import.meta.url));
+
+/** The renderer and the regular font are there. */
+export let ready = false;
+/** What came from the server before that. */
+let waiting = [];
+
 export async function start() {
-  await init({ module_or_path: "client/pytty_web_client_bg.wasm" });
-  await Promise.all(["Regular", "Bold", "Italic", "BoldItalic"].map((style) =>
-    load(`AdwaitaMono-${style}`, `fonts/AdwaitaMono-${style}.ttf`)));
+  // index.html asked for them first, before this script was there.
+  const [wasm, regular] = globalThis.early;
+  await init({ module_or_path: wasm });
+  add("AdwaitaMono-Regular", await (await regular).arrayBuffer());
+  ready = true;
+  waiting.splice(0).forEach(frame);
+}
+
+/** The other styles come after the first picture, which has them made from the regular one. */
+let styles = async () => {
+  styles = null;
+  const found = await Promise.all(["Bold", "Italic", "BoldItalic"].map((style) => load(`AdwaitaMono-${style}`, own(`AdwaitaMono-${style}`))));
+  if (found.some(Boolean)) refont();
+};
+
+function refont() {
+  for (const slot of [...slots.values(), ...spare]) slot.screen?.set_font(font);
+  redraw();
 }
 
 const asked = new Set();
@@ -41,7 +72,7 @@ async function loadFamilies(families) {
   wanted.forEach((name) => asked.add(name));
   const styles = ["Regular", "Bold", "Italic", "Bold Italic"];
   const found = await Promise.all(wanted.flatMap((name) => styles.map((style) =>
-    load(`${name} ${style}`, `font?family=${encodeURIComponent(name)}&style=${encodeURIComponent(style)}`))));
+    load(`${name} ${style}`, fetch(`font?family=${encodeURIComponent(name)}&style=${encodeURIComponent(style)}`)))));
   if (found.some(Boolean)) { fontKey = ""; useLook(look); measured(); }
 }
 
@@ -50,6 +81,7 @@ export function onMeasured(run) { measured = run; }
 
 export function useLook(now) {
   look = now;
+  if (!ready) return false;
   const f = look.font;
   const key = JSON.stringify([f, look.padding, devicePixelRatio]);
   if (key === fontKey) return false;
@@ -75,19 +107,26 @@ function redraw() {
   schedule();
 }
 
+/** Nerd Font icons: the page has a font for them. */
+const ICONS = /[\ue000-\uf8ff\u{f0000}-\u{10ffff}]/u;
+
 /** Text that no font of the page has: the server finds a font on its computer. */
 async function loadMissing() {
   const texts = take_missing_text().filter((text) => !asked.has(text));
   if (!texts.length) return;
   texts.forEach((text) => asked.add(text));
-  const found = await Promise.all(texts.slice(0, 40).map((text) =>
-    load(`missing ${text.codePointAt(0).toString(16)}`, `font?char=${encodeURIComponent([...text][0])}`)));
-  if (!found.some(Boolean)) return;
-  for (const slot of [...slots.values(), ...spare]) slot.screen?.set_font(font);
-  redraw();
+  const others = texts.filter((text) => !ICONS.test(text));
+  const found = await Promise.all(others.slice(0, 40).map((text) =>
+    load(`missing ${text.codePointAt(0).toString(16)}`, fetch(`font?char=${encodeURIComponent([...text][0])}`))));
+  if (others.length < texts.length && !asked.has("icons")) {
+    asked.add("icons");
+    found.push(await load("SymbolsNerdFont-Regular", own("SymbolsNerdFont-Regular")));
+  }
+  if (found.some(Boolean)) refont();
 }
 
 export function frame(data) {
+  if (!ready) { waiting.push(data); return; }
   const id = Number(new DataView(data).getBigUint64(0, true));
   let pane = contents.get(id);
   if (!pane) contents.set(id, pane = new Pane());
@@ -141,6 +180,7 @@ function draw() {
   // The server sends no more frames than the browser draws.
   for (; owed > 0; owed -= 1) send("ack");
   loadMissing();
+  if (slots.size) styles?.();
 }
 
 function blink() {
@@ -156,6 +196,7 @@ blinkTimer = setInterval(blink, 600);
 export function forget() {
   for (const pane of contents.values()) pane.free();
   contents.clear();
+  waiting = [];
   owed = 0;
 }
 
@@ -165,6 +206,23 @@ function newSlot() {
   const links = el("div");
   const box = el("div.pane", {}, canvas, links, veil);
   return { box, canvas, veil, links, bar: null, screen: null, size: "" };
+}
+
+/** The first picture takes long, because the browser makes the shaders for it. So it is an empty
+ * one, drawn while the page waits for the server. */
+export function warm() {
+  if (!font || slots.size || spare.length) return;
+  const slot = newSlot();
+  const nothing = new Pane();
+  try {
+    [slot.canvas.width, slot.canvas.height] = [64, 64];
+    slot.screen = new Screen(slot.canvas, font, scale, Array(4).fill(look.padding));
+    slot.screen.draw(nothing);
+    spare.push(slot);
+  } catch (error) {
+    console.error("draw", error);
+  }
+  nothing.free();
 }
 
 /** The machine that a pane is on; `null` for the computer of the server. */
@@ -199,7 +257,7 @@ let again = 0;
  * `null` when it fits. For a moment after a change of this window it is the old size: no jump. */
 function misfit(slot, pane, room) {
   const size = pane.grid?.map((cells, i) => Math.ceil(cells * cell[i] + 2 * Math.round(look.padding * scale)));
-  if (!size || pane.strip || size.every((length, i) => length <= room[i])) {
+  if (!ready || !size || pane.strip || size.every((length, i) => length <= room[i])) {
     slot.since = 0;
     return null;
   }

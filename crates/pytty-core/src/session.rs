@@ -1647,6 +1647,15 @@ impl Session {
         master.tyttyy_identity()
     }
 
+    /// The connection to the `tyttyy` that has the session, and its id there: for requests about
+    /// the session, which wait and so are not for the UI thread.
+    pub fn tyttyy_connection(&self) -> Option<(Arc<pytty_pty::tyttyy::TyttyyConnection>, String)> {
+        let Program::Pty { master, .. } = &self.program else {
+            return None;
+        };
+        master.tyttyy_connection()
+    }
+
     /// If backed by a live (not yet exited) `tyttyy` session, return `(host, session_id)`.
     pub fn tyttyy_running_identity(&self) -> Option<(String, String)> {
         let Program::Pty { master, child, .. } = &self.program else {
@@ -2023,6 +2032,11 @@ impl Session {
     /// motion for the scrollback only, as the program chooses its own speed.
     pub fn wheel_reported(&self) -> bool {
         self.shared.vt.lock().mouse_tracking()
+    }
+
+    /// The program has the whole screen (the alternate screen), as an editor or a pager.
+    pub fn is_full_screen(&self) -> bool {
+        self.shared.vt.lock().alt_screen()
     }
 
     /// Start a glide after the fingers lifted from a touchpad, from their velocity in lines

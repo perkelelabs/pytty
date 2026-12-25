@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Conversation</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self'; font-src 'self'">
+<link rel="stylesheet" href="read.css">
+<style>
+:root { color-scheme: light dark; --accent: #3584e4; }
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+[hidden] { display: none !important; }
+html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: none; -webkit-text-size-adjust: 100%; }
+button { font: inherit; color: inherit; border: 0; background: none; padding: 0; }
+.icon { display: inline-block; width: 16px; height: 16px; flex: none; background: currentColor;
+  mask: var(--icon) center / contain no-repeat; -webkit-mask: var(--icon) center / contain no-repeat; }
+</style>
+</head>
+<body>
+<script type="module">
+// The view for the web view of an app (docs/web.md). The app gives the messages of
+// crates/pytty-read to `pyttyRead.message`, and gets `{ t, ... }` in its handler "read".
+import { View } from "./read.js";
+
+const send = (t, message = {}) => window.webkit?.messageHandlers?.read?.postMessage(JSON.stringify({ t, ...message }));
+let view = null;
+window.pyttyRead = {
+  /** Begins the conversation of an agent with this name. */
+  open(name) {
+    view?.close();
+    view = new View({
+      name, send, link: (url) => url,
+      path: (path) => send("open_path", { path }),
+      copy: (text) => send("copy", { text }),
+      terminal: () => send("terminal"),
+      write: () => send("write"),
+    });
+    document.body.append(view.element);
+  },
+  message: (message) => view?.message(message),
+  sent: (text) => view?.sent(text),
+  jump: (way) => view?.jump(way),
+};
+document.addEventListener("click", (event) => {
+  const link = event.target.closest("a");
+  if (!link) return;
+  event.preventDefault();
+  send("open_link", { url: link.href });
+});
+send("ready");
+</script>
+</body>
+</html>

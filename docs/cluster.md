@@ -107,6 +107,16 @@ changed the size of the terminal. With several versions:
 | A session that started before the update of `tyttyy` | The program gets all answers until the session ends. vim can take the second one as keys |
 | A pytty or a `tyttyy` server before 1.4, and `tyttyy attach` | Its answers always reach the program |
 
+Version 1.5 finds and reads the log of the agent in a session, for [read.md](read.md). `tyttyy` decides on
+its own machine which file that is and reads no other one; pytty never gives it a path.
+
+| Call | Gives |
+|---|---|
+| `agent_log(session, hint, known, wait)` | An `AgentLog`: how certain it is, the agent, its conversation, the file and its size, and what the agent says of itself. Waits until it is not `known` any more |
+| `read_log(session, file, from, len)` | A `RemoteStream` with a part of the `file` of an `AgentLog` |
+
+On an older machine both give `Unsupported`.
+
 ## Configuration
 
 ```toml

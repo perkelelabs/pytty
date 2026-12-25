@@ -28,7 +28,7 @@ mod streams;
 pub use migrate::{TyttyyAdoptRequest, TyttyyHandedOff, adopt_into_tyttyy, handoff_from_tyttyy};
 pub use port_forward::PortForward;
 use streams::StreamEvent;
-pub use streams::{RemoteStream, STREAMS_MINOR};
+pub use streams::{AgentLog, LOGS_MINOR, LogCertainty, RemoteStream, STREAMS_MINOR};
 
 #[cfg_attr(unix, path = "tyttyy/transport_unix.rs")]
 #[cfg_attr(windows, path = "tyttyy/transport_windows.rs")]
@@ -36,7 +36,7 @@ mod transport;
 use transport::{Input, Process};
 
 pub const PROTOCOL_MAJOR: u16 = 1;
-pub const PROTOCOL_MINOR: u16 = 4;
+pub const PROTOCOL_MINOR: u16 = 5;
 /// First minor version supporting live session migration (`adopt` / `handoff`).
 pub const MIGRATE_MINOR: u16 = 1;
 /// First minor version supporting `ProcessInfo` and `child_pid` on `Attached`.
@@ -449,6 +449,7 @@ enum Reply {
         status: ExitStatus,
     },
     AttachedChanged,
+    AgentLog(AgentLog),
     Opened {
         window: u32,
     },
@@ -507,6 +508,14 @@ fn decode_reply(tag: u8, body: &[u8]) -> io::Result<Option<Reply>> {
             }
         }
         20 => Reply::Opened { window: d.u32()? },
+        22 => Reply::AgentLog(AgentLog {
+            certainty: LogCertainty::from_u8(d.u8()?),
+            agent: d.str()?,
+            conversation: d.str()?,
+            file: d.str()?,
+            size: d.u64()?,
+            status: d.str()?,
+        }),
         110 => Reply::Stream(d.u32()?, StreamEvent::Data(d.bytes()?)),
         111 => Reply::Stream(d.u32()?, StreamEvent::Credit(d.u32()?)),
         112 => Reply::Stream(d.u32()?, StreamEvent::End(d.opt_str()?)),
@@ -1844,6 +1853,10 @@ pub(crate) struct TyttyyMaster {
 }
 
 impl TyttyyMaster {
+    pub(crate) fn connection(&self) -> (Arc<TyttyyConnection>, String) {
+        (self.bridge.conn.clone(), self.bridge.id.clone())
+    }
+
     pub(crate) fn resize(&self, size: PtySize) -> io::Result<()> {
         let seq = self.bridge.next_seq.fetch_add(1, Ordering::Relaxed);
         self.bridge.state.lock().size = size;

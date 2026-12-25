@@ -16,12 +16,14 @@ for (let tries = 0; ; tries += 1) {
 
 async function open(options) {
   const context = await browser.newContext(options);
+  // A module of the page: its folder has a hash in the name.
+  await context.addInitScript(() => { window.use = (name) => import(new URL(name, document.querySelector("script[type=module]").src)); });
   const page = await context.newPage();
   page.on("pageerror", (error) => { console.log(`FAIL page error: ${error.message}`); failed += 1; });
   page.on("console", (line) => { if (line.type() === "error") console.log("console:", line.text()); });
   await page.goto(url);
   await page.waitForFunction(async () => {
-    const { S } = await import("./main.js");
+    const { S } = await use("main.js");
     return S.layout?.panes.length > 0;
   });
   await page.waitForTimeout(1200);
@@ -30,7 +32,7 @@ async function open(options) {
 
 /** The state of the server on the page. */
 const state = async (page, read) => {
-  const S = await page.evaluate(async () => JSON.parse(JSON.stringify((await import("./main.js")).S)));
+  const S = await page.evaluate(async () => JSON.parse(JSON.stringify((await use("main.js")).S)));
   return new Function("S", `return ${read}`)(S);
 };
 
@@ -59,8 +61,8 @@ async function shot(page, title) {
 /** The text of the screen, by the way of the user: Select All and Copy. */
 async function text(page) {
   return page.evaluate(async () => {
-    const { get } = await import("./link.js");
-    const { S } = await import("./main.js");
+    const { get } = await use("link.js");
+    const { S } = await use("main.js");
     return get("text", { pane: S.focus });
   });
 }
@@ -100,8 +102,8 @@ await type(phone, "for i in $(seq 1 3000); do echo \"line $i of a long output wi
 await check("long output arrives", async () => (await text(phone)).includes("line 3000 of"));
 await shot(phone, "phone-long-output");
 await phone.evaluate(async () => {
-  const { send } = await import("./link.js");
-  const { S } = await import("./main.js");
+  const { send } = await use("link.js");
+  const { S } = await use("main.js");
   send("scroll", { pane: S.focus, lines: -200 });
 });
 await check("it scrolls back", async () => (await text(phone)).includes("line 2800 of"));
@@ -202,6 +204,7 @@ await phone.getByRole("button", { name: "Control C" }).tap();
 // Backspace: in the empty field it is for the terminal, else for the draft.
 await clipboard(phone, [{ "text/plain": "echo abcdef" }]);
 await pasteKey(phone);
+await check("the line to delete is there", async () => /echo abcdef\s*$/.test(await text(phone)));
 await phone.locator("#text").focus();
 for (let i = 0; i < 3; i += 1) await phone.keyboard.press("Backspace");
 await check("Backspace in the empty field deletes in the terminal", async () => /echo abc\s*$/.test(await text(phone)));
@@ -219,6 +222,13 @@ await phone.evaluate(async ({ x, y }) => {
   button.dispatchEvent(new PointerEvent("pointerup", { pointerId: 8, bubbles: true }));
 }, { x: erase.x + 5, y: erase.y + 5 });
 await check("the Backspace of the key row repeats", async () => /\$\s*$/.test(await text(phone)));
+// A program with the whole screen gets the keys at once.
+await type(phone, "printf '\\033[?1049h'; read -rsn1 key; printf '\\033[?1049l'; echo key-is-$key");
+await check("a full screen", async () => await state(phone, "S.layout.panes.find((p) => p.id === S.focus).full"));
+await phone.locator("#text").focus();
+await phone.keyboard.type("q");
+await check("the key goes to the program at once", async () => (await text(phone)).includes("key-is-q"));
+await check("and the field is empty", async () => await phone.locator("#hint").isVisible());
 await type(phone, "echo ääkköset-€");
 await check("no other characters come with a line", async () => (await text(phone)).includes("\nääkköset-€"));
 
@@ -234,11 +244,59 @@ await check("a swipe goes to the first terminal", async () => await state(phone,
 await shot(phone, "phone-after-swipe");
 await swipe(phone, -260);
 await check("a swipe goes back", async () => await state(phone, "S.focus") === second);
+// The finger moves the row; what it does is seen before it leaves.
+const drag = (page, points, done = true) => page.evaluate(async ({ points, done }) => {
+  const strip = document.querySelector("#panes");
+  strip.setPointerCapture = () => {};
+  const event = (type, x) => strip.querySelector("canvas").dispatchEvent(new PointerEvent(type, {
+    pointerId: 9, pointerType: "touch", isPrimary: true, bubbles: true, clientX: x, clientY: 300,
+  }));
+  const [first, ...rest] = points;
+  if (first !== null) event("pointerdown", first);
+  for (const x of rest) { event("pointermove", x); await new Promise((next) => { setTimeout(next, 30); }); }
+  if (done) event("pointerup", points.at(-1));
+}, { points, done });
+const offset = (page) => page.evaluate(() => new DOMMatrix(getComputedStyle(document.querySelector("#panes")).transform).e);
+await phone.waitForTimeout(600);
+await drag(phone, [60, 80, 100, 140, 180, 220, 260, 280], false);
+await check("the row follows the finger", async () => Math.abs(await offset(phone) - 200) < 3);
+await check("the pane beside it has its text", async () => phone.evaluate((pane) => {
+  const box = document.querySelector(`.pane[data-pane="${pane}"]`).getBoundingClientRect();
+  return box.right > 150 && box.left < 0 && document.querySelector(`.pane[data-pane="${pane}"] canvas`).style.visibility === "";
+}, first));
+await shot(phone, "phone-half-swipe");
+await drag(phone, [null, 200, 150, 130], false);
+await phone.waitForTimeout(120);
+await phone.evaluate(() => document.querySelector("#panes canvas").dispatchEvent(new PointerEvent("pointerup", {
+  pointerId: 9, pointerType: "touch", isPrimary: true, bubbles: true, clientX: 130, clientY: 300 })));
+await check("a short slow one goes back", async () => await offset(phone) === 0);
+await check("and changes nothing", async () => await state(phone, "S.focus") === second);
+await drag(phone, [340, 300, 240, 160, 80], false);
+await check("at the end of the row it resists", async () => { const x = await offset(phone); return x < -20 && x > -110; });
+await phone.evaluate(() => document.querySelector("#panes canvas").dispatchEvent(new PointerEvent("pointerup", {
+  pointerId: 9, pointerType: "touch", isPrimary: true, bubbles: true, clientX: 80, clientY: 300 })));
+await check("and comes back", async () => await offset(phone) === 0);
+await phone.getByRole("button", { name: "New Terminal" }).tap();
+await check("a third terminal", async () => await state(phone, "S.row.length") === 3);
+const third = await state(phone, "S.focus");
+await phone.waitForTimeout(600);
+await swipe(phone, 260);
+await swipe(phone, 260);
+await check("two quick swipes go two panes", async () => await state(phone, "S.focus") === first && await offset(phone) === 0);
+await swipe(phone, -260);
+await swipe(phone, -260);
+await check("and two back", async () => await state(phone, "S.focus") === third && await offset(phone) === 0);
+await phone.evaluate(async () => { (await use("main.js")).run("close_tab"); });
+await phone.waitForTimeout(500);
+if (await phone.locator("dialog").count()) await phone.locator("dialog button").last().tap();
+await check("the third is closed", async () => await state(phone, "S.row.length") === 2);
+await phone.evaluate(async (pane) => { (await use("main.js")).go(pane); }, second);
+await check("back at the second", async () => await state(phone, "S.focus") === second);
 
 // A computer at the same time: its own tab and its own size.
 const desk = await open({ viewport: { width: 1280, height: 800 }, colorScheme: "dark" });
 await check("the desktop shows a terminal", async () => await state(desk, "S.tabs.length") >= 2);
-await desk.evaluate(async (pane) => { (await import("./main.js")).go(pane); }, first);
+await desk.evaluate(async (pane) => { (await use("main.js")).go(pane); }, first);
 await check("the desktop goes to the first terminal", async () => await state(desk, "S.focus") === first);
 await desk.waitForTimeout(500);
 await check("the phone stays at the second", async () => await state(phone, "S.focus") === second);
@@ -251,7 +309,7 @@ await shot(desk, "desktop-menu");
 await desk.keyboard.press("Escape");
 
 // The same terminal on both: it has the size of the one that was used last.
-await phone.evaluate(async (pane) => { (await import("./main.js")).go(pane); }, first);
+await phone.evaluate(async (pane) => { (await use("main.js")).go(pane); }, first);
 await type(phone, "echo small");
 await check("the phone gives the terminal its size", async () => (await state(phone, "S.layout.panes.find((p) => p.id === S.focus).grid[0]")) < 60);
 await desk.locator("#panes").click();
@@ -260,7 +318,7 @@ await check("the desktop gives it another one", async () => (await state(desk, "
 await shot(phone, "phone-terminal-of-the-desktop");
 
 // Splits on the desktop.
-await desk.evaluate(async () => { (await import("./main.js")).run("split:right"); });
+await desk.evaluate(async () => { (await use("main.js")).run("split:right"); });
 await check("the split has two panes", async () => await state(desk, "S.layout.panes.length") === 2);
 await desk.keyboard.type("echo right side\n");
 await shot(desk, "desktop-split");
@@ -270,11 +328,12 @@ await phone.getByRole("button", { name: "Machines, spaces and agents" }).tap();
 await shot(phone, "phone-drawer");
 await phone.getByRole("button", { name: "+ new" }).tap();
 await check("a new space", async () => await state(phone, "S.spaces.length") === 2);
-await phone.evaluate(async () => { (await import("./main.js")).closeDrawer(); });
+await phone.evaluate(async () => { (await use("main.js")).closeDrawer(); });
 
 // An agent.
 await phone.getByRole("button", { name: "New Agent" }).tap();
 await check("the agent runs", async () => await state(phone, "S.layout.panes.find((p) => p.id === S.focus)?.agent") === "claude");
+await phone.getByRole("button", { name: "Show the Terminal" }).tap();
 await shot(phone, "phone-agent");
 await type(phone, "Thank you, and the beans?");
 await check("the agent answers", async () => (await text(phone)).includes("60. Water"));
@@ -290,6 +349,10 @@ await phone.getByRole("button", { name: "Next message of mine" }).tap();
 await check("and back", async () => (await text(phone)).startsWith("❯ And the peas?"));
 await phone.getByRole("button", { name: "Next message of mine" }).tap();
 await check("and to the end", async () => await state(phone, "S.scroll") === null);
+// Without tyttyy there is no log of the agent: its text shows then.
+await phone.getByRole("button", { name: "Show the Conversation" }).tap();
+await check("the text of a terminal without a log", async () => (await phone.locator(".read .screen").textContent()).includes("60. Water"));
+await phone.getByRole("button", { name: "Show the Terminal" }).tap();
 await phone.emulateMedia({ colorScheme: "light" });
 await type(phone, "In light colours?");
 await shot(phone, "phone-agent-light");
@@ -321,7 +384,7 @@ await phone.evaluate(async () => {
   Object.defineProperty(document, "hidden", { value: false, configurable: true });
   document.dispatchEvent(new Event("visibilitychange"));
 });
-await check("after a sleep it is connected", () => phone.evaluate(async () => (await import("./link.js")).connected()));
+await check("after a sleep it is connected", () => phone.evaluate(async () => (await use("link.js")).connected()));
 await phone.waitForTimeout(700);
 await check("after a sleep it shows the same pane", async () => await state(phone, "S.focus") === before);
 await phone.reload();
@@ -334,18 +397,18 @@ await check("a link gets a port", async () => {
   const answer = await phone.request.get(`${url}open?url=${encodeURIComponent("http://localhost:9090/x")}`, { maxRedirects: 0 });
   return answer.status() === 302 && /:900[12]\/x$/.test(answer.headers().location);
 });
-const upload = await phone.evaluate(async () => (await import("./files.js")).uploadFiles([new File(["hello"], "note.txt")]));
+const upload = await phone.evaluate(async () => (await use("files.js")).uploadFiles([new File(["hello"], "note.txt")]));
 await check("a file arrives", async () => upload[0]?.path.endsWith("/note.txt"));
 
 // Other machines.
 if (await state(phone, "S.machines.length") > 0) {
   await check("the other machine is there", async () => await state(phone, "S.machines.some((m) => m.name === 'main' && m.link === 'connected')"));
   await check("a machine is offline", async () => await state(phone, "S.machines.some((m) => m.name === 'away' && m.link !== 'connected')"));
-  await phone.evaluate(async () => { (await import("./main.js")).openDrawer(); });
+  await phone.evaluate(async () => { (await use("main.js")).openDrawer(); });
   await shot(phone, "phone-machines");
   await phone.locator(".machines .row", { hasText: "main" }).tap();
   await check("the phone goes to the other machine", async () => await state(phone, "S.machines.find((m) => m.active).name") === "main");
-  await phone.evaluate(async () => { (await import("./main.js")).closeDrawer(); });
+  await phone.evaluate(async () => { (await use("main.js")).closeDrawer(); });
   await type(phone, "echo state in $TYTTYY_STATE_DIR");
   await check("a command runs there", async () => (await text(phone)).includes("state in /tmp/main"));
   await pastes(phone, "there");
@@ -361,10 +424,10 @@ if (await state(phone, "S.machines.length") > 0) {
   await check("a link to a machine that is offline says so", async () => (await through("away")).status() === 502);
   const far = await phone.evaluate(async () => {
     const big = new File([new Uint8Array(3000000)], "big.bin");
-    return (await import("./files.js")).uploadFiles([new File(["hello"], "far.txt"), big]);
+    return (await use("files.js")).uploadFiles([new File(["hello"], "far.txt"), big]);
   });
   await check("files arrive on that machine", async () => far.length === 2 && far.every((file) => file.path.startsWith("/tmp/main/")));
-  await phone.evaluate(async () => { (await import("./main.js")).openDrawer(); });
+  await phone.evaluate(async () => { (await use("main.js")).openDrawer(); });
   await phone.locator(".machines .row", { hasText: "away" }).tap();
   await shot(phone, "phone-machine-offline");
 }
