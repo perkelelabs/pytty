@@ -10,8 +10,8 @@ use pytty_core::{
     AppUi, Appearance, Axis, CellPoint, ClipboardTarget, CloseRequestId, Event, Frame, GridSize,
     KeyAction, KeyCode, KeyEvent, LayoutRects, Mods, MouseAction, MouseButton, MouseEvent,
     MouseOutcome, Notify, PaneId, PaneRect, PasteOutcome, Rect, SELECTION_AUTOSCROLL_INTERVAL,
-    SearchCase, SearchQuery, SearchStatus, SessionLifecycle, SessionSummary, SpaceId, SpawnOptions,
-    SplitId, TabId, TabMoveState, WindowId, Workspace, WorkspaceEvent,
+    SearchCase, SearchQuery, SearchStatus, SpaceId, SpawnOptions, SplitId, TabId, TabMoveState,
+    WindowId, Workspace, WorkspaceEvent,
 };
 use serde_json::{Map, Value, json};
 
@@ -26,8 +26,6 @@ pub enum Input {
     Open(ClientId, Sender<Output>),
     Message(ClientId, Value),
     Closed(ClientId),
-    /// The sessions of this computer, also those of other programs.
-    Sessions(Vec<SessionSummary>),
 }
 
 pub enum Output {
@@ -44,8 +42,6 @@ const MAX_FRAMES: u32 = 3;
 const STATE_INTERVAL: Duration = Duration::from_millis(60);
 const HELD_FRAME: Duration = Duration::from_millis(8);
 const GLIDE: Duration = Duration::from_millis(16);
-/// How often to look for the sessions of other programs, while a browser is connected.
-const LIST_INTERVAL: Duration = Duration::from_secs(2);
 
 /// The room that a browser has for the panes.
 #[derive(Clone, Copy, PartialEq)]
@@ -95,13 +91,6 @@ struct App {
     layout: LayoutRects,
     title_bars: bool,
     sizes: HashMap<PaneId, GridSize>,
-    /// The sessions of other programs that have had their tab, by id.
-    known: HashSet<String>,
-    /// The panes of such sessions with their size before: they get it back when the last browser
-    /// goes, for the other program that shows them.
-    guests: HashMap<PaneId, GridSize>,
-    listed: Option<Instant>,
-    inputs: Sender<Input>,
     /// Panes whose program holds its frame back.
     held: bool,
     glides: HashMap<PaneId, Instant>,
@@ -148,10 +137,6 @@ pub fn run(agent: Option<String>, inputs: Sender<Input>, received: &Receiver<Inp
         layout: LayoutRects::default(),
         title_bars: false,
         sizes: HashMap::new(),
-        known: HashSet::new(),
-        guests: HashMap::new(),
-        listed: None,
-        inputs,
         held: false,
         glides: HashMap::new(),
         autoscroll: None,
@@ -267,10 +252,6 @@ impl App {
             self.held.then_some(HELD_FRAME),
             (!self.glides.is_empty()).then_some(GLIDE),
             self.autoscroll.map(|_| SELECTION_AUTOSCROLL_INTERVAL),
-            (!self.clients.is_empty()).then(|| {
-                let passed = self.listed.map_or(LIST_INTERVAL, |at| at.elapsed());
-                LIST_INTERVAL.saturating_sub(passed)
-            }),
         ]
         .into_iter()
         .flatten()
@@ -301,54 +282,13 @@ impl App {
                 }
                 if self.clients.is_empty() {
                     self.sizes.clear();
-                    for (pane, size) in &self.guests {
-                        if let Some(session) = self.ws.session(*pane) {
-                            let _ = session.resize(*size);
-                        }
-                    }
                 }
                 self.focus_changed();
             }
-            Input::Sessions(sessions) => self.show_sessions(&sessions),
             Input::Message(id, message) => {
                 if self.clients.contains_key(&id) {
                     self.message(id, &message);
                 }
-            }
-        }
-    }
-
-    /// Asks for the sessions of this computer, in a thread: the daemon can take its time.
-    fn list_sessions(&mut self) {
-        if self.clients.is_empty() || self.listed.is_some_and(|at| at.elapsed() < LIST_INTERVAL) {
-            return;
-        }
-        self.listed = Some(Instant::now());
-        let Some(connection) = self.ws.local_sessions() else {
-            return;
-        };
-        let inputs = self.inputs.clone();
-        std::thread::spawn(move || {
-            if let Ok(sessions) = connection.sessions() {
-                let _ = inputs.send(Input::Sessions(sessions));
-            }
-        });
-    }
-
-    /// Each session that another program started gets a tab, once.
-    fn show_sessions(&mut self, sessions: &[SessionSummary]) {
-        for session in sessions {
-            if session.state != SessionLifecycle::Running || !self.known.insert(session.id.clone())
-            {
-                continue;
-            }
-            match self.ws.show_session(self.window, session) {
-                Ok(Some(pane)) => {
-                    let size = GridSize::new(session.size.cols, session.size.rows);
-                    self.guests.insert(pane, size);
-                }
-                Ok(None) => {}
-                Err(err) => eprintln!("session {}: {err}", session.id),
             }
         }
     }
@@ -757,7 +697,6 @@ impl App {
         if self.quit {
             return;
         }
-        self.list_sessions();
         self.tick();
         self.read_screens();
         self.lay_out();
@@ -1035,7 +974,6 @@ impl App {
         let ws = &self.ws;
         self.pictures.retain(|pane, _| ws.session(*pane).is_some());
         self.sizes.retain(|pane, _| ws.session(*pane).is_some());
-        self.guests.retain(|pane, _| ws.session(*pane).is_some());
         for client in self.clients.values_mut() {
             client.panes.retain(|pane, _| ws.session(*pane).is_some());
             client.behind.retain(|pane| ws.session(*pane).is_some());

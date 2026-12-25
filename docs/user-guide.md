@@ -1421,6 +1421,29 @@ pytty starts. The tab opens in the background, with the other terminals of its m
 - A terminal has one size: that of the place where it was used last.
 - It works only when programs keep running after a quit (`restore.processes`).
 
+### The same tabs on each computer
+
+With **Share tabs between computers** (`[cluster]`, off by default) pytty shows the same machines, spaces, tabs
+and splits on all your computers. Open a tab on one and go on with it on another. A computer can be off:
+its tabs stay in the list, and what you change meanwhile gets there when it is back.
+
+1. Install [Tailscale](https://tailscale.com) and `tyttyy` on each computer, with the same Tailscale user.
+2. On each one, bring the two ports to your tailnet, and start `tyttyy listen`:
+
+   ```sh
+   tailscale serve --bg --tcp=9091 --proxy-protocol=2 tcp://127.0.0.1:9091
+   tailscale serve --bg --tcp=9092 --proxy-protocol=2 tcp://127.0.0.1:9092
+   ```
+3. Turn it on in Settings > Shared Tabs, and write the name of one other computer in **Connect with**. The
+   computers tell each other about the rest.
+
+- Each device of your Tailscale user can then use the terminals of the computer. To let in only some, write
+  their names into `~/.config/tyttyy/devices` ([the list](cluster.md#the-list-of-devices)).
+- Each computer has its own tab on the screen. A new tab from another one opens in the background.
+- To close a tab ends its programs for all. Quitting pytty ends nothing.
+- The hotkey window, pinned panes and tmux tabs stay on their own computer.
+- All windows of pytty show the same tabs then, and one of them comes back at the next launch.
+
 ### Relaunch to Update
 
 When a package update, the Flatpak or an installer replaces pytty while it runs (Linux;

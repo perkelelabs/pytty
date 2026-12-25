@@ -36,13 +36,9 @@ directory). Do not run the Linux app and `pytty-web` with one state directory at
 
 ## Sessions of other programs
 
-While a browser is connected, each running `tyttyy` session of the computer gets a tab: those that a
-pytty on another computer opened there (`[[hosts]]`), and those of `tyttyy spawn`. The tab is in the
-space with the name of its directory. A session has one size: that of the program that the user used
-last. When the last browser goes, the sessions of others get back the size that they had.
-
-For the other direction, a tab in pytty for each terminal that starts here, turn on
-[Show terminals opened elsewhere](user-guide.md#terminals-opened-elsewhere) there.
+The terminals of `tyttyy spawn`, and those that a pytty on another computer opened here, get a tab with
+[Show terminals opened elsewhere](user-guide.md#terminals-opened-elsewhere) or with
+[shared tabs](user-guide.md#the-same-tabs-on-each-computer).
 
 ## Phone
 

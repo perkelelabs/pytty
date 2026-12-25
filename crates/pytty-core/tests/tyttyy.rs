@@ -1887,9 +1887,5 @@ fn the_session_that_receives_a_file_gets_no_tab() {
     poll_for_a_while(&mut ws);
     assert_eq!(tab_count(&ws, win), 1);
 
-    // The web version opens the sessions of the list itself.
-    let receiver = &web.sessions().unwrap()[0];
-    assert!(receiver.receives_file());
-    assert_eq!(ws.show_session(win, receiver).unwrap(), None);
-    assert_eq!(tab_count(&ws, win), 1);
+    assert!(web.sessions().unwrap()[0].receives_file());
 }

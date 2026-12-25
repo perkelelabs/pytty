@@ -57,7 +57,11 @@ struct Machine {
 struct World {
     dir: PathBuf,
     machines: Vec<Machine>,
+    _turn: parking_lot::MutexGuard<'static, ()>,
 }
+
+/// Each world has tens of processes and threads: not too many at the same time.
+static TURNS: [Mutex<()>; 4] = [const { Mutex::new(()) }; 4];
 
 static COUNT: AtomicUsize = AtomicUsize::new(0);
 
@@ -75,7 +79,7 @@ impl World {
             std::fs::create_dir_all(dir.join("t")).unwrap();
             // The transport to this machine. It does not work while the file `asleep` is there.
             let script = format!(
-                "#!/bin/sh\ncd '{}' || exit 1\n[ -e asleep ] && exit 1\necho $$ >> pids\n\
+                "#!/bin/sh\ncd '{}' || exit 1\n[ -e asleep ] && [ -z \"$AWAKE\" ] && exit 1\necho $$ >> pids\n\
                  TYTTYY_STATE_DIR=$PWD/t exec '{}' serve\n",
                 dir.display(),
                 program.display()
@@ -92,7 +96,11 @@ impl World {
             }
         });
         let machines = machines.collect();
-        Some(Self { dir, machines })
+        Some(Self {
+            dir,
+            machines,
+            _turn: TURNS[count % TURNS.len()].lock(),
+        })
     }
 
     fn machine(&self, name: &str) -> &Machine {
@@ -205,7 +213,9 @@ impl Machine {
 
     /// The computer starts again: no program is left.
     fn end_programs(&self) {
-        let conn = self.connect();
+        let script = self.dir.join("serve").display().to_string();
+        let transport = ["/usr/bin/env", "AWAKE=1", &script].map(str::to_owned);
+        let conn = TyttyyConnection::connect("end", transport.into()).unwrap();
         let start = Instant::now();
         while start.elapsed() < LONG {
             let sessions = conn.sessions().unwrap_or_default().into_iter();
@@ -299,6 +309,9 @@ fn wait(apps: &mut [&mut App], what: &str, limit: Duration, done: impl Fn(&[&mut
             for app in apps.iter() {
                 let (members, problem) = (app.ws.cluster_members(), app.ws.cluster_problem());
                 eprintln!("{}: {members:?} {problem:?} {:?}", app.name, app.all());
+                let node = app.ws.shared.node.as_ref().unwrap();
+                let fates = node.with(|state, _| (state.sessions.clone(), State::default()));
+                eprintln!("{} {fates:?}", node.id());
             }
             panic!("no {what} in {limit:?}");
         }
@@ -362,7 +375,7 @@ fn a_tab_opens_and_closes_for_both() {
     settle(&mut [&mut x, &mut main], "the other tabs", 2);
     let left = x.sessions().into_iter().find(|s| s.starts_with("x/"));
     let left = left.unwrap();
-    assert_eq!(world.machine("x").running(), [left.clone()]);
+    assert_eq!(world.machine("x").running(), std::slice::from_ref(&left));
     let pane = main.pane_of(&left);
     main.ws.close_pane(pane);
     settle(&mut [&mut x, &mut main], "one tab", 1);
@@ -394,10 +407,13 @@ fn splits_names_and_the_order_are_the_same() {
     assert_eq!(work.tabs[0].sessions().count(), 2);
 
     // The divider, dragged on main.
-    let split = main.ws.windows[0].layout.all_tabs().find_map(|tab| match tab.root() {
-        Tree::Split { id, .. } => Some(*id),
-        Tree::Pane(_) => None,
-    });
+    let split = main.ws.windows[0]
+        .layout
+        .all_tabs()
+        .find_map(|tab| match tab.root() {
+            Tree::Split { id, .. } => Some(*id),
+            Tree::Pane(_) => None,
+        });
     assert!(main.ws.set_split_ratio(split.unwrap(), 0.7));
     settle(&mut [&mut x, &mut main], "the divider", 3);
     let share = |app: &App| {
@@ -410,7 +426,12 @@ fn splits_names_and_the_order_are_the_same() {
 
     // One pane of the split closes.
     let gone = main.ws.panes.keys().copied().find(|&pane| {
-        let tab = &main.all().0.iter().flat_map(|s| s.tabs.clone()).find(|t| t.nodes.len() > 1);
+        let tab = &main
+            .all()
+            .0
+            .iter()
+            .flat_map(|s| s.tabs.clone())
+            .find(|t| t.nodes.len() > 1);
         let session = main.ws.running_ref(pane);
         session.is_some_and(|s| tab.as_ref().unwrap().sessions().any(|t| t == s))
     });
@@ -438,14 +459,18 @@ fn both_change_without_each_other() {
         app.ws.shared.node.as_ref().unwrap().cut();
     }
     x.act(Action::NewTab);
-    let closed = main.sessions().into_iter().find(|s| s.starts_with("x/")).unwrap();
+    let closed = main
+        .sessions()
+        .into_iter()
+        .find(|s| s.starts_with("x/"))
+        .unwrap();
     let pane = main.pane_of(&closed);
     main.ws.close_pane(pane);
     main.act(Action::NewTab);
     wait(&mut [&mut x, &mut main], "own changes", LONG, |apps| {
-        apps[0].connected() == 0 && apps[1].connected() == 0
+        let tabs = apps.iter().all(|app| app.tabs().len() == 3);
+        tabs && apps.iter().all(|app| app.connected() == 0)
     });
-    assert_eq!((x.tabs().len(), main.tabs().len()), (3, 3));
     for machine in &world.machines {
         machine.up.store(true, Ordering::Relaxed);
     }
@@ -459,7 +484,9 @@ fn both_change_without_each_other() {
     x.ws.close_pane(pane);
     x.act(Action::NewTab);
     x.act(Action::NewTab);
-    wait(&mut [&mut x], "five tabs", LONG, |apps| apps[0].tabs().len() == 5);
+    wait(&mut [&mut x], "five tabs", LONG, |apps| {
+        apps[0].tabs().len() == 5
+    });
     let mut main = world.start("main", &[]);
     settle(&mut [&mut x, &mut main], "the changes of x", 5);
     assert_eq!(world.machine("main").running().len(), 1);
@@ -489,7 +516,9 @@ fn each_can_start_again() {
     x.quit();
     main.quit();
     let mut x = world.start("x", &["main"]);
-    wait(&mut [&mut x], "all tabs from the disk", LONG, |apps| apps[0].all() == all);
+    wait(&mut [&mut x], "all tabs from the disk", LONG, |apps| {
+        apps[0].all() == all
+    });
     let mut main = world.start("main", &[]);
     settle(&mut [&mut x, &mut main], "the same after both", 3);
     assert_eq!(x.all(), all);
@@ -532,24 +561,28 @@ fn a_machine_that_sleeps_loses_nothing() {
 
 #[test]
 fn a_third_member_comes_through_the_second() {
-    let Some(world) = World::new(&["x", "main", "pond"]) else {
+    let Some(world) = World::new(&["x", "main", "third"]) else {
         return;
     };
     let mut main = world.start("main", &[]);
     let mut x = world.start("x", &["main"]);
-    let mut pond = world.start("pond", &["main"]);
-    let apps = &mut [&mut x, &mut main, &mut pond];
+    let mut third = world.start("third", &["main"]);
+    let apps = &mut [&mut x, &mut main, &mut third];
     wait(apps, "three members", LONG, |apps| {
         apps.iter().all(|app| app.connected() == 2)
     });
     settle(apps, "three tabs", 3);
+    assert_eq!(
+        x.ws.member_transport("third"),
+        Some(vec!["tcp".to_owned(), "127.0.0.1:9092".to_owned()])
+    );
     main.quit();
     x.act(Action::NewTab);
-    wait(&mut [&mut x, &mut pond], "tab without main", SOON, |apps| {
+    wait(&mut [&mut x, &mut third], "tab without main", SOON, |apps| {
         apps[1].tabs().len() == 4
     });
     let mut main = world.start("main", &[]);
-    settle(&mut [&mut x, &mut main, &mut pond], "four tabs", 4);
+    settle(&mut [&mut x, &mut main, &mut third], "four tabs", 4);
 }
 
 /// x starts again: its programs are gone. Its tabs come back with new ones, at the same places,
@@ -569,12 +602,15 @@ fn a_computer_starts_again() {
     let own = all.0.iter().find(|space| space.machine == "x").unwrap();
     let closed = own.tabs[2].sessions().next().unwrap().to_owned();
     x.quit();
+    world.machine("x").sleep();
     world.machine("x").end_programs();
+    std::fs::remove_dir_all(world.machine("x").dir.join("t")).unwrap();
     settle(&mut [&mut main], "the tabs of x stay", 4);
     let pane = main.pane_of(&closed);
     main.ws.close_pane(pane);
     settle(&mut [&mut main], "three tabs", 3);
 
+    world.machine("x").wake();
     let mut x = world.start("x", &["main"]);
     settle(&mut [&mut x, &mut main], "three tabs with new programs", 3);
     let now = x.all();
@@ -585,7 +621,11 @@ fn a_computer_starts_again() {
     let sizes: Vec<usize> = x.tabs().iter().map(Vec::len).collect();
     assert_eq!(sizes, [1, 1, 2]);
     assert_eq!(world.machine("x").running().len(), 3);
-    assert!(x.sessions().iter().all(|s| s.starts_with("main/") || !all.sessions().any(|o| o == s)));
+    assert!(
+        x.sessions()
+            .iter()
+            .all(|s| s.starts_with("main/") || !all.sessions().any(|o| o == s))
+    );
 }
 
 /// `tyttyy spawn`, or anything else: what runs has a tab, and one only.

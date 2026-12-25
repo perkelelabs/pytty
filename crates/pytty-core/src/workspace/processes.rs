@@ -59,7 +59,7 @@ pub(super) struct Processes {
     connection: Option<Daemon>,
     daemon_retry_after: Option<Instant>,
     /// Local panes run through `tyttyy` when `[restore] processes` is enabled.
-    local_tyttyy: bool,
+    pub(super) local_tyttyy: bool,
     /// Path to the local `tyttyy` binary, when known (for update watching).
     pub(super) local_tyttyy_program: Option<PathBuf>,
     #[cfg(unix)]
@@ -672,83 +672,6 @@ impl Workspace {
             self.push(WorkspaceEvent::LayoutChanged(window));
             opened.push(window);
         }
-    }
-
-    /// The connection to the `tyttyy` of this computer, to list its sessions from another
-    /// thread: the list waits for the daemon.
-    #[cfg(unix)]
-    pub fn local_sessions(&mut self) -> Option<Arc<pytty_pty::tyttyy::TyttyyConnection>> {
-        self.local_tyttyy_connection()
-    }
-
-    /// A pane, in no tab yet, that shows a session which runs on `machine`.
-    pub(super) fn open_session(
-        &mut self,
-        machine: Option<&str>,
-        window: WindowId,
-        session: &pytty_pty::tyttyy::SessionSummary,
-    ) -> crate::Result<PaneId> {
-        let spawn = SpawnOptions {
-            host: Some(machine.unwrap_or("local").to_owned()),
-            session: Some(session.id.clone()),
-            cwd: session.cwd.as_ref().map(Into::into),
-            ..SpawnOptions::default()
-        };
-        // Its own size: another client can show it now.
-        let size = GridSize::new(session.size.cols, session.size.rows);
-        let start = match machine {
-            Some(_) => PaneStart::AttachLater,
-            None => PaneStart::AttachTyttyy(PaneId::new(), None),
-        };
-        let pane = self.spawn_pane_with(window, size, None, &spawn, start)?;
-        if let Some(state) = self.panes.get_mut(&pane) {
-            state.adopted = true;
-        }
-        Ok(pane)
-    }
-
-    /// Shows a running session of this computer that another program started (pytty on another
-    /// computer, `tyttyy spawn`) as a tab of `window`: in the space with the name of its
-    /// directory, or in a new space. What is on screen stays. `None` when a pane shows it
-    /// already, and for a session that only receives a file.
-    #[cfg(unix)]
-    pub fn show_session(
-        &mut self,
-        window: WindowId,
-        session: &pytty_pty::tyttyy::SessionSummary,
-    ) -> crate::Result<Option<PaneId>> {
-        let shown = self.panes.values().any(|state| {
-            let identity = state.session.tyttyy_running_identity();
-            identity.is_some_and(|(_, id)| id == session.id)
-        });
-        if shown || session.receives_file() {
-            return Ok(None);
-        }
-        // A session with no directory of its own starts in the home folder.
-        let cwd = session.cwd.as_ref().map(PathBuf::from);
-        let cwd = cwd.or_else(|| etcetera::home_dir().ok());
-        let name = cwd.as_deref().map(|cwd| self.name_of_directory(cwd));
-        let pane = self.open_session(None, window, session)?;
-        if let Some(state) = self.panes.get_mut(&pane)
-            && state.cwd.is_none()
-        {
-            state.cwd = cwd;
-        }
-        let space = self.window(window).and_then(|w| {
-            let layout = &w.layout;
-            let mut here = layout.spaces_of_machine(None).into_iter().enumerate();
-            here.find(|&(place, i)| Some(self.name_of_space(&layout.spaces()[i], place)) == name)
-        });
-        self.change_layout(window, |layout| {
-            let tab = crate::layout::Tab::new(pane);
-            if let Some((_, index)) = space {
-                layout.append_tab(index, tab);
-            } else {
-                layout.insert_space(usize::MAX, crate::layout::Space::new(tab));
-            }
-            true
-        });
-        Ok(Some(pane))
     }
 
     /// On quit, after the sessions to keep were detached: hang up remaining non-detached

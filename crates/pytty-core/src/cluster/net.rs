@@ -4,12 +4,12 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{BuildHasher, Hasher};
 use std::io::{self, Read, Write};
-use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use parking_lot::{Condvar, Mutex};
+use parking_lot::{Condvar, Mutex, MutexGuard};
 use serde::{Deserialize, Serialize};
 
 use super::state::{Clock, KEPT, State};
@@ -19,6 +19,8 @@ use super::{ClusterSetup, Gate};
 const PORT: u16 = 9091;
 const MAX_FRAME: u32 = 16 << 20;
 const PING: Duration = Duration::from_secs(20);
+/// How often a device that is connected is checked again.
+const CHECK: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 20 });
 const SILENCE: Duration = Duration::from_secs(60);
 const HELLO: Duration = Duration::from_secs(10);
 const DIAL: Duration = Duration::from_secs(10);
@@ -106,6 +108,8 @@ pub(crate) struct Inner {
     problem: Option<String>,
     active: bool,
     strangers: usize,
+    /// Why devices did not get in, as in the log.
+    refused: HashSet<String>,
     next_link: u64,
     stopped: bool,
 }
@@ -211,6 +215,7 @@ impl Node {
                 problem: None,
                 active: false,
                 strangers: 0,
+                refused: HashSet::new(),
                 next_link: 0,
                 stopped: false,
                 settings,
@@ -483,6 +488,11 @@ impl Shared {
             return Ok(None);
         };
         let listener = TcpListener::bind(address)?;
+        let who = pytty_pty::devices::describe();
+        match who.starts_with("only") {
+            true => log::info!("cluster: who can connect: {who}"),
+            false => log::warn!("cluster: who can connect: {who}"),
+        }
         let address = listener.local_addr()?;
         let shared = self.clone();
         spawn("cluster-listen", move || {
@@ -505,12 +515,12 @@ impl Shared {
                 spawn("cluster-in", move || {
                     let checked = shared.owner().and_then(|owner| {
                         let address = shared.setup.gate.admit(&stream, &owner)?;
-                        Ok(address.ip().to_string())
+                        Ok(address.ip())
                     });
                     shared.inner.lock().strangers -= 1;
                     match checked {
-                        Ok(address) => shared.talk(&stream, address, false),
-                        Err(err) => log::info!("cluster: a connection was refused: {err}"),
+                        Ok(ip) => shared.talk_with_guest(&stream, ip),
+                        Err(err) => shared.refused(&err),
                     }
                 });
             }
@@ -579,6 +589,17 @@ impl Shared {
         Ok(owner)
     }
 
+    /// The device tries again each minute: the log has each reason one time.
+    fn refused(&self, err: &io::Error) {
+        let why = err.to_string();
+        let mut inner = self.inner.lock();
+        if err.kind() != io::ErrorKind::PermissionDenied {
+            log::info!("cluster: a connection was refused: {why}");
+        } else if inner.refused.len() < MAX_STRANGERS && inner.refused.insert(why.clone()) {
+            log::warn!("cluster: a device was refused: {why}");
+        }
+    }
+
     fn dial(self: &Arc<Self>, address: &str) {
         let target = match split_port(address) {
             (_, Some(_)) => address.to_owned(),
@@ -597,6 +618,36 @@ impl Shared {
                 self.inner.lock().owner = None;
             }
         }
+    }
+
+    /// A connection that came in. The device can lose its right while it is connected.
+    fn talk_with_guest(self: &Arc<Self>, stream: &TcpStream, ip: IpAddr) {
+        let ended = Arc::new((Mutex::new(false), Condvar::new()));
+        let checks = stream.try_clone().ok().and_then(|stream| {
+            let (shared, ended) = (self.clone(), ended.clone());
+            spawn("cluster-check", move || {
+                let (ended, changed) = &*ended;
+                let mut is_over = ended.lock();
+                while !*is_over {
+                    let until = Instant::now() + CHECK;
+                    if !changed.wait_until(&mut is_over, until).timed_out() {
+                        continue;
+                    }
+                    let stays = MutexGuard::unlocked(&mut is_over, || shared.setup.gate.stays(ip));
+                    if let Err(err) = stays {
+                        shared.refused(&err);
+                        let _ = stream.shutdown(Shutdown::Both);
+                        return;
+                    }
+                }
+            })
+        });
+        // Without the checks it could stay for ever.
+        if checks.is_some() {
+            self.talk(stream, ip.to_string(), false);
+        }
+        *ended.0.lock() = true;
+        ended.1.notify_all();
     }
 
     /// One connection, until it ends.
