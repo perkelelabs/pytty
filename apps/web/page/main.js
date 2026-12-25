@@ -5,6 +5,7 @@ import { connect, get, send } from "./link.js";
 import * as panes from "./panes.js";
 import { focusInput, startInput } from "./input.js";
 import { showHand, startHand } from "./hand.js";
+import { chatButton, chatItems, chatStatus, showChat } from "./chat.js";
 
 /** The state of the server's window. */
 export const S = {};
@@ -164,6 +165,7 @@ function drawTop() {
     iconButton("tab-new", "New Tab", () => { run("new_tab"); focusInput(); }),
     ...(S.new_agent ? [iconButton("list-add", "New Agent", newAgent)] : []),
     tabs,
+    ...[chatButton()].filter(Boolean),
     el("button.flat", { title: "Activity", ariaLabel: "Activity", tabIndex: -1, onclick: () => palette("activity") },
       el("span", { id: "count" }, String(S.tabs.length))),
     iconButton("open-menu", "Main Menu", mainMenu),
@@ -182,7 +184,7 @@ function drawHandTop(top) {
   top.replaceChildren(lists,
     el("div", { id: "place", onclick: openDrawer }, el("b", {}, place?.title ?? "pytty"),
       el("small", {}, [machine, place?.space, S.row.length > 1 ? `${here + 1}/${S.row.length}` : null].filter(Boolean).join(" · "))),
-    S.new_agent ? iconButton("list-add", "New Agent", newAgent) : null,
+    ...[chatButton(), S.new_agent && iconButton("list-add", "New Agent", newAgent)].filter(Boolean),
     iconButton("tab-new", "New Terminal", () => run("new_tab")),
     iconButton("open-menu", "Main Menu", mainMenu));
 }
@@ -465,6 +467,8 @@ const messages = {
     else if (ui === "rename_space") renameSpace(space);
     else settings();
   },
+  chat: chatItems,
+  chat_status: chatStatus,
   show_find: ({ pane }) => find(pane),
   found,
   composer() { document.querySelector("#write textarea")?.focus(); },
@@ -503,7 +507,7 @@ function draw(changes) {
     if (panes.useLook(S.look)) sendView();
   }
   const has = (...keys) => keys.some((key) => key in changes);
-  if (has("tabs", "row", "sidebar", "focus", "machines", "agents", "new_agent")) drawTop();
+  if (has("tabs", "row", "sidebar", "focus", "machines", "agents", "new_agent", "layout")) drawTop();
   if (has("machines", "spaces", "agents", "sort", "sidebar", "focus", "look")) drawSidebar();
   if (has("sidebar")) sendView();
   if (has("layout", "focus", "row", "look")) {
@@ -516,6 +520,7 @@ function draw(changes) {
       gone: (id) => !alive.has(id) && !S.layout.panes.some((pane) => pane.id === id),
     });
     showHand();
+    showChat();
   }
   if (has("sequence")) {
     $("sequence").hidden = !S.sequence;
@@ -532,6 +537,7 @@ export const focusedPane = () => S.layout?.panes.find((pane) => pane.id === S.fo
 function shape() {
   document.body.classList.toggle("hand", isHand());
   $("hand").hidden = !isHand();
+  if (S.layout) showChat();
   closeDrawer();
   closeMenu();
   if (S.look) { panes.useLook(S.look); draw(S); }
@@ -540,11 +546,22 @@ function shape() {
 
 function fitKeyboard() {
   // The keyboard of an iPhone covers the page; the part above it is the visual viewport.
+  // `innerHeight` can shrink with the keyboard too, so a text field with the focus also counts.
   const view = visualViewport;
-  const covered = innerHeight - view.height > 80;
-  document.documentElement.style.setProperty("--height", covered ? `${view.height}px` : "100dvh");
-  document.documentElement.style.setProperty("--bottom", covered ? "0px" : "env(safe-area-inset-bottom)");
+  const writes = isHand() && !!document.activeElement?.matches("textarea, input:not([type=checkbox])");
+  const covered = writes || innerHeight - view.height > 80;
   scrollTo(0, 0);
+  const root = document.documentElement.style;
+  root.setProperty("--height", covered ? `${view.height}px` : "100dvh");
+  root.setProperty("--bottom", innerHeight - view.height > 80 || (writes && view.height < screen.height * 0.75) ? "0px" : "env(safe-area-inset-bottom)");
+  // The phone can also move the visual viewport down to show the field.
+  root.setProperty("--top", covered ? `${view.offsetTop}px` : "0px");
+}
+
+/** The phone does not always tell when its keyboard is in place. */
+function fitSoon() {
+  fitKeyboard();
+  for (const time of [100, 350, 700]) setTimeout(fitKeyboard, time);
 }
 
 async function start() {
@@ -558,7 +575,7 @@ async function start() {
     open() {
       $("lost").hidden = true;
       panes.forget();
-      if (S.look) sendView();
+      if (S.look) { sendView(); showChat(true); }
       if (document.hasFocus()) send("focus");
     },
     lost() { $("lost").hidden = false; },
@@ -573,6 +590,9 @@ async function start() {
   addEventListener("blur", () => send("blur"));
   visualViewport.addEventListener("resize", fitKeyboard);
   visualViewport.addEventListener("scroll", fitKeyboard);
+  document.addEventListener("focusin", fitSoon);
+  document.addEventListener("focusout", fitSoon);
+  $("text").addEventListener("input", fitKeyboard);
   addEventListener("pointerdown", () => {
     if (globalThis.Notification?.permission === "default") Notification.requestPermission();
   }, { once: true });

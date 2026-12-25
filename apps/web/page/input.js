@@ -1,6 +1,8 @@
 // The keyboard and the mouse of a computer, and text from an input method.
 
+import { focusChat } from "./chat.js";
 import { $, menuKey } from "./dom.js";
+import { sendFiles, startDrop } from "./files.js";
 import { send } from "./link.js";
 import * as panes from "./panes.js";
 import { focusedPane, isHand, paneMenu, S } from "./main.js";
@@ -8,7 +10,7 @@ import { focusedPane, isHand, paneMenu, S } from "./main.js";
 const input = $("input");
 
 export function focusInput() {
-  if (isHand() || document.querySelector("dialog[open]")) return;
+  if (isHand() || document.querySelector("dialog[open]") || focusChat()) return;
   input.focus({ preventScroll: true });
 }
 
@@ -99,7 +101,9 @@ function startKeyboard() {
   input.addEventListener("paste", (event) => {
     event.preventDefault();
     const text = event.clipboardData.getData("text/plain");
-    if (text) send("paste", { pane: S.focus, text });
+    const files = [...event.clipboardData.files];
+    if (!text && files.length) sendFiles(files);
+    else if (text) send("paste", { pane: S.focus, text });
     else press("KeyV", 2, "v");
   });
 }
@@ -174,8 +178,12 @@ function startMouse() {
 export function startInput() {
   startKeyboard();
   startMouse();
+  startDrop();
   // A key while nothing has the focus is for the terminal.
   addEventListener("keydown", (event) => {
-    if (document.activeElement === document.body && !isHand()) { focusInput(); onKeyDown(event); }
+    if (document.activeElement !== document.body || isHand()) return;
+    focusInput();
+    // The text field of a chat gets the key from the browser.
+    if (document.activeElement === input) onKeyDown(event);
   });
 }

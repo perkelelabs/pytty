@@ -1,6 +1,8 @@
 // A phone: swipes between the panes, keys for agents and shells, and a field for text.
 
 import { $, el, icon } from "./dom.js";
+import { chooseFiles } from "./files.js";
+import { chatJump, chatSent } from "./chat.js";
 import { send } from "./link.js";
 import * as panes from "./panes.js";
 import { closeDrawer, focusedPane, isHand, paste, run, S } from "./main.js";
@@ -8,8 +10,8 @@ import { press } from "./input.js";
 
 // [text, name, what it does]
 const AGENT_KEYS = [
-  ["▲ me", "Previous message of mine", () => run("scroll_to_prompt:-1"), "message"],
-  ["▼", "Next message of mine, or the end", () => run("scroll_to_prompt:1"), "message"],
+  ["▲ me", "Previous message of mine", () => chatJump(-1) || run("scroll_to_prompt:-1"), "message"],
+  ["▼", "Next message of mine, or the end", () => chatJump(1) || run("scroll_to_prompt:1"), "message"],
   ["Esc", "Escape", () => press("Escape")],
   ["↑", "Up", () => press("ArrowUp")],
   ["↓", "Down", () => press("ArrowDown")],
@@ -89,8 +91,10 @@ function grow() {
 
 function submit() {
   const field = $("text");
-  if (field.value) send("compose", { pane: S.focus, text: field.value, submit: true });
-  else press("Enter");
+  if (field.value) {
+    send("compose", { pane: S.focus, text: field.value, submit: true });
+    chatSent(field.value);
+  } else press("Enter");
   field.value = "";
   grow();
 }
@@ -215,6 +219,7 @@ export function startHand() {
   });
   const button = el("button.send", { ariaLabel: "Send", onclick: submit }, icon("go-up"));
   button.addEventListener("mousedown", (event) => event.preventDefault());
-  $("hand").append(el("div", { id: "keys" }), el("div", { id: "write" }, field, button));
+  const attach = el("button.attach", { ariaLabel: "Send Files", onclick: () => chooseFiles() }, icon("list-add"));
+  $("hand").append(el("div", { id: "keys" }), el("div", { id: "write" }, attach, field, button));
   startTouch();
 }

@@ -3,11 +3,13 @@
 //! pytty (`apps/web/client`) and everything around them with `apps/web/page`.
 
 mod app;
+mod chat;
 mod forward;
 mod http;
 mod page;
 mod socket;
 mod state;
+mod upload;
 
 use std::io::{self, BufReader, Write as _};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
@@ -133,6 +135,9 @@ fn serve(
         && !request.is_from(owner)
     {
         return respond(stream, "403 Forbidden", &[], b"This is not your pytty.\n");
+    }
+    if request.method == "POST" && request.path == "/upload" {
+        return upload::receive(stream, &request, &mut reader);
     }
     if request.method != "GET" {
         return respond(stream, "405 Method Not Allowed", &[], b"");
