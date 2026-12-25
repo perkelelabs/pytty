@@ -5,6 +5,7 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 /// Whether a device that connects is in the list of this computer. `name` and `id` are `Node.Name`
 /// and `Node.StableID` of the whois answer of Tailscale, never what the device says itself. The
@@ -14,6 +15,13 @@ pub fn check(name: &str, id: &str) -> io::Result<()> {
     list().check(name, id)
 }
 
+/// The same for a device that is connected: call it at each ping, and end the connection at an
+/// error, with all that goes through it. It waits a second and asks again before it says no,
+/// because an editor can be writing the file.
+pub fn check_again(name: &str, id: &str) -> io::Result<()> {
+    list().check_again(name, id)
+}
+
 /// For the log at the start of a server: who gets in.
 pub fn describe() -> String {
     list().describe()
@@ -21,7 +29,7 @@ pub fn describe() -> String {
 
 fn list() -> &'static Devices {
     static LIST: OnceLock<Devices> = OnceLock::new();
-    LIST.get_or_init(|| Devices::new(file()))
+    LIST.get_or_init(|| Devices::new(file(), crate::in_flatpak_sandbox()))
 }
 
 /// The list, whether it exists or not.
@@ -48,13 +56,16 @@ struct Devices {
     /// There was a list. When its file is missing now, nobody gets in: an editor can be writing
     /// it again.
     listed: AtomicBool,
+    /// A sandbox can hide the folder of the file, and then there can be a list.
+    in_sandbox: bool,
 }
 
 impl Devices {
-    fn new(file: Option<PathBuf>) -> Self {
+    fn new(file: Option<PathBuf>, in_sandbox: bool) -> Self {
         Self {
             file,
             listed: AtomicBool::new(false),
+            in_sandbox,
         }
     }
 
@@ -63,6 +74,14 @@ impl Devices {
         let Some(file) = &self.file else {
             return Ok(None);
         };
+        if self.in_sandbox && !file.parent().is_some_and(|folder| folder.is_dir()) {
+            let why = format!(
+                "the sandbox cannot see whether there is a list {}: create its folder, and let \
+                 the Flatpak read it",
+                file.display()
+            );
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, why));
+        }
         match std::fs::read_to_string(file) {
             Ok(text) => {
                 self.listed.store(true, Ordering::Relaxed);
@@ -97,6 +116,13 @@ impl Devices {
                 format!("{name} (id {id}): {err}"),
             )),
         }
+    }
+
+    fn check_again(&self, name: &str, id: &str) -> io::Result<()> {
+        self.check(name, id).or_else(|_| {
+            std::thread::sleep(Duration::from_secs(1));
+            self.check(name, id)
+        })
     }
 
     fn describe(&self) -> String {
@@ -164,7 +190,7 @@ mod tests {
     fn the_list_counts_at_once_and_does_not_open_when_it_goes() {
         let file = std::env::temp_dir().join(format!("pytty-devices-{}", std::process::id()));
         let _ = std::fs::remove_file(&file);
-        let list = Devices::new(Some(file.clone()));
+        let list = Devices::new(Some(file.clone()), false);
         let gets_in = || list.check(NAME, ID).is_ok();
         assert!(gets_in() && list.describe().starts_with("ALL"));
         std::fs::write(&file, "\u{feff}# mine\r\nphone  # new\r\n\r\n").unwrap();
@@ -177,12 +203,34 @@ mod tests {
         );
         std::fs::write(&file, "").unwrap();
         assert!(!gets_in());
+        // An editor that empties the file before it writes it.
+        let new = file.clone();
+        let editor = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            std::fs::write(new, "phone\n").unwrap();
+        });
+        assert!(list.check_again(NAME, ID).is_ok());
+        editor.join().unwrap();
+        std::fs::write(&file, "laptop\n").unwrap();
+        assert!(list.check_again(NAME, ID).is_err());
         std::fs::remove_file(&file).unwrap();
         assert!(!gets_in(), "it had a list");
+        assert!(
+            Devices::new(Some(file.clone()), true)
+                .check(NAME, ID)
+                .is_ok()
+        );
+        let hidden = std::env::temp_dir().join("no-such-folder").join("devices");
+        let list = Devices::new(Some(hidden), true);
+        assert!(list.check(NAME, ID).is_err() && list.describe().starts_with("nobody"));
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink("/no/such/list", &file).unwrap();
-            assert!(Devices::new(Some(file.clone())).check(NAME, ID).is_err());
+            assert!(
+                Devices::new(Some(file.clone()), false)
+                    .check(NAME, ID)
+                    .is_err()
+            );
             std::fs::remove_file(&file).unwrap();
         }
     }
