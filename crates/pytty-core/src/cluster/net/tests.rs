@@ -200,7 +200,8 @@ fn changes_without_a_connection_come_later() {
     add_tab(&b, "x/2");
     drop(b);
     let a = node("a", ports[0], &dirs[0], &[ports[1]]);
-    assert_eq!(a.id(), id, "the id stays");
+    // The port can be free a little later, and the saved state is read after that.
+    wait("the id stays", LONG, || a.id() == id);
     assert_eq!(sessions(&a), ["x/1"]);
     let b = node("b", ports[1], &dirs[1], &[]);
     wait("both have all", LONG, || {
