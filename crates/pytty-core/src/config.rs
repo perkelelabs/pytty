@@ -749,7 +749,7 @@ section! {
 section! {
     /// `[web]`: this pytty in a browser (ADR 0041).
     pub struct WebConfig {
-        /// Show this pytty as a web page, for a phone or another computer. It answers only on this computer, at `127.0.0.1`; `tailscale serve` brings it to your other devices. Only you get in: the page is a shell on this computer.
+        /// Show this pytty as a web page, for a phone or another computer. It answers only on this computer, at `127.0.0.1`; `tailscale serve` brings it to your other devices. Only your devices in the file `~/.config/tyttyy/devices` get in, because the page is a shell on this computer: docs/web.md.
         enabled: bool = false, "Web page";
         /// The port of the web page.
         port: u16 = 9090, "Port", int(1, 65_535);

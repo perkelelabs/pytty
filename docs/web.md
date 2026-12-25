@@ -31,11 +31,17 @@ cannot tell the other users from `tailscaled`: do not turn the page on there whe
 account on the computer. Never put the page behind Tailscale Funnel or
 another public address: the login header can be trusted only from `tailscale serve`.
 
-One login often has many devices, also servers. List those that get in, one in each line, in
-`~/.config/tyttyy/devices` ([The list of devices](cluster.md#the-list-of-devices)). Without the file all
-devices of the owner get in; only the Flatpak then lets in nobody: make the list and start pytty again. A
-device that leaves the list loses its open pages after some seconds. When a device is refused, the log
-of pytty has its name and id.
+List the devices that can open the page, one in each line, in `~/.config/tyttyy/devices`
+([The list of devices](cluster.md#the-list-of-devices)):
+
+```
+phone
+laptop
+```
+
+**Without the list nobody gets in.** When a device is refused, the log of pytty has the line to add. A
+change works at once, and a device that leaves the list loses its open pages after some seconds. The
+Flatpak sees the folder of a first list only after pytty starts again.
 
 When the page cannot start, for example because another program has the port, pytty says so and tries
 again each 5 seconds.

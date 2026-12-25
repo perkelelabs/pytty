@@ -17,14 +17,14 @@ shot settings
 prefs-focus Web page
 exec xdotool key space; sleep 0.5
 exec sleep 0.5; grep -A3 '^\[web\]' ~/.config/pytty/config.toml
+exec sh /tmp/answers no-list 403 9190 -H 'Tailscale-User-Login: me@example.com' -H 'X-Forwarded-For: 100.64.0.1'
+exec mkdir -p ~/.config/tyttyy; echo 'phone # mine' > ~/.config/tyttyy/devices
 exec sh /tmp/answers owner 200 9190 -H 'Tailscale-User-Login: me@example.com' -H 'X-Forwarded-For: 100.64.0.1'
 exec sh /tmp/answers no-login 403 9190 -H 'X-Forwarded-For: 100.64.0.1'
 exec sh /tmp/answers no-address 403 9190 -H 'Tailscale-User-Login: me@example.com'
 exec sh /tmp/answers device-of-another 403 9190 -H 'Tailscale-User-Login: me@example.com' -H 'X-Forwarded-For: 100.64.0.3'
 exec sh /tmp/answers tagged 403 9190 -H 'Tailscale-User-Login: me@example.com' -H 'X-Forwarded-For: 100.64.0.4'
 exec sh /tmp/answers other-login 403 9190 -H 'Tailscale-User-Login: you@example.com' -H 'X-Forwarded-For: 100.64.0.3'
-exec mkdir -p ~/.config/tyttyy; echo 'phone # mine' > ~/.config/tyttyy/devices; sleep 3.2
-exec sh /tmp/answers listed 200 9190 -H 'Tailscale-User-Login: me@example.com' -H 'X-Forwarded-For: 100.64.0.1'
 exec sh /tmp/answers not-listed 403 9190 -H 'Tailscale-User-Login: me@example.com' -H 'X-Forwarded-For: 100.64.0.2'
 exec setpriv --reuid 1234 sh /tmp/answers local-user 000 9190 -H 'Tailscale-User-Login: me@example.com' -H 'X-Forwarded-For: 100.64.0.1'
 exec sed -i 's/9190/9191/' ~/.config/pytty/config.toml
