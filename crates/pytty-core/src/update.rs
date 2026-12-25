@@ -715,6 +715,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "Windows has no watch")]
     fn the_sign_is_a_replaced_file_that_stays_the_same() {
         let dir = temp("sign");
         let (app, daemon) = (dir.join("pytty"), dir.join("pytty-ptyd"));
@@ -751,6 +752,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "Windows has no watch")]
     fn a_removed_file_is_no_sign_and_a_check_now_does_not_wait() {
         let dir = temp("removed");
         let app = dir.join("pytty");
@@ -778,6 +780,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "Windows has no watch")]
     fn the_flatpak_marker_is_a_sign() {
         let dir = temp("marker");
         let marker = dir.join(".updated");
@@ -855,6 +858,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "Windows has no watch")]
     fn the_thread_reports_a_new_build_once() {
         let dir = temp("thread");
         let app = dir.join("pytty");

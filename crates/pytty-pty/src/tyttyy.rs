@@ -114,6 +114,14 @@ pub struct SessionSummary {
     pub echo_enabled: bool,
 }
 
+impl SessionSummary {
+    /// Whether it is the short-lived session of [`TyttyyConnection::put_file`], which no
+    /// client shows.
+    pub fn receives_file(&self) -> bool {
+        self.command.get(3).is_some_and(|name| name == RECEIVER)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EchoState {
     pub echo_enabled: bool,
@@ -996,8 +1004,7 @@ impl TyttyyConnection {
     fn found_sessions(&self, mut list: Vec<SessionSummary>) {
         let callback = self.on_found.lock().clone();
         list.retain(|session| {
-            session.state == SessionLifecycle::Running
-                && session.command.get(3).is_none_or(|name| name != RECEIVER)
+            session.state == SessionLifecycle::Running && !session.receives_file()
         });
         if let Some(callback) = callback.filter(|_| !list.is_empty()) {
             self.found.lock().append(&mut list);

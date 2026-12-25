@@ -677,7 +677,7 @@ impl Workspace {
     /// Shows a running session of this computer that another program started (pytty on another
     /// computer, `tyttyy spawn`) as a tab of `window`: in the space with the name of its
     /// directory, or in a new space. What is on screen stays. `None` when a pane shows it
-    /// already.
+    /// already, and for a session that only receives a file.
     #[cfg(unix)]
     pub fn show_session(
         &mut self,
@@ -688,7 +688,7 @@ impl Workspace {
             let identity = state.session.tyttyy_running_identity();
             identity.is_some_and(|(_, id)| id == session.id)
         });
-        if shown {
+        if shown || session.receives_file() {
             return Ok(None);
         }
         // A session with no directory of its own starts in the home folder.

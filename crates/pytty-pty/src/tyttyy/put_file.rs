@@ -81,18 +81,20 @@ impl Answers<'_> {
 impl TyttyyConnection {
     /// Writes `data` to a new file `name` in the state directory of pytty on this machine,
     /// and returns its path there. `name` is one file name, without a `/`. This function
-    /// waits for the network: do not call it on the UI thread.
+    /// waits for the network: do not call it on the UI thread. Control characters in the
+    /// name become `_`: the answer is one line, and a paste of the path would run a newline.
     pub fn put_file(self: &Arc<Self>, name: &str, data: &[u8]) -> io::Result<String> {
         if name.is_empty() || name.contains(['/', '\0']) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
+        let name = name.replace(char::is_control, "_");
         let text_len = data.len().div_ceil(3) * 4;
         let command = [
             "/bin/sh",
             "-c",
             RECEIVE,
             "pytty-receive",
-            name,
+            &name,
             &text_len.to_string(),
             &(BLOCK / 3 * 4).to_string(),
             &data.len().to_string(),
