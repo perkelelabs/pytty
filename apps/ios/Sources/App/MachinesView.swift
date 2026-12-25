@@ -62,6 +62,12 @@ struct MachinesView: View {
                     }
                 }
                 if isSheet {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Search", systemImage: "magnifyingglass") {
+                            dismiss()
+                            model.showsSearch = true
+                        }
+                    }
                     ToolbarItem(placement: .confirmationAction) { Button("Done", systemImage: "checkmark") { dismiss() } }
                 }
             }

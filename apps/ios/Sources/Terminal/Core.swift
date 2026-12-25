@@ -220,6 +220,43 @@ final class Core {
         #endif
     }
 
+    /// A row of the command palette that the phone shows.
+    struct PaletteItem: Identifiable, Equatable {
+        enum Kind { case tab, action }
+        var id: String
+        var title: String
+        var subtitle: String
+        var kind: Kind
+        /// The Unicode scalars of `title` that match.
+        var matched: [Int]
+    }
+
+    /// The commands of the palette that do something on the phone.
+    private static let commands: Set = [
+        "action:new_tab", "action:new_space", "action:undo_close",
+        "action:increase_font_size", "action:decrease_font_size", "action:reset_font_size",
+    ]
+
+    /// The open tabs of all machines and the commands that match `query`, the tabs first.
+    func palette(_ query: String) -> [PaletteItem] {
+        var items: [PaletteItem] = []
+        withUnsafeMutablePointer(to: &items) { sink in
+            pytty_app_palette_items(handle, query, { userdata, row in
+                guard let userdata, let row = row?.pointee, row.enabled else { return }
+                let id = String(cString: row.id)
+                let isTab = row.kind == PY_TTY_PALETTE_KIND_TAB
+                guard isTab || Core.commands.contains(id) else { return }
+                userdata.assumingMemoryBound(to: [PaletteItem].self).pointee.append(
+                    PaletteItem(id: id, title: String(cString: row.title), subtitle: String(cString: row.subtitle),
+                                kind: isTab ? .tab : .action,
+                                matched: UnsafeBufferPointer(start: row.matched, count: row.matched_count).map(Int.init)))
+            }, sink)
+        }
+        return items.filter { $0.kind == .tab } + items.filter { $0.kind == .action }
+    }
+
+    func run(_ item: PaletteItem) { _ = pytty_app_run_palette_item(handle, item.id) }
+
     /// Types a command as from the keyboard. The shell reads it when it is ready.
     func run(_ command: String, pane: UInt64) {
         var event = PyTTYKeyEvent()

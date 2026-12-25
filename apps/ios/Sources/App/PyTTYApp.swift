@@ -54,6 +54,7 @@ struct MainView: View {
             .onChange(of: scheme) { _, scheme in model.appearanceChanged(dark: scheme == .dark) }
             .sheet(isPresented: $model.showsMachines) { MachinesView(model: model, isSheet: true) }
             .sheet(item: $model.page) { PageView(page: $0).interactiveDismissDisabled() }
+            .sheet(isPresented: $model.showsSearch) { SearchView(model: model) }
             .sheet(isPresented: $model.showsSettings) { SettingsView() }
             .modifier(Attachments(model: model))
             .alert("Paste this text?", isPresented: .init { model.unsafePaste != nil } set: { if !$0 { model.unsafePaste = nil } },
@@ -200,6 +201,9 @@ private struct TabBar: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(isReading ? "Show the Terminal" : "Show the Conversation")
             }
+            Button { model.showsSearch = true } label: { Image(systemName: "magnifyingglass").frame(width: 36, height: 36) }
+                .keyboardShortcut("p", modifiers: [.command, .shift])
+                .accessibilityLabel("Search")
             NewMenu(model: model, machine: space.machine, space: space) {
                 Image(systemName: "plus").frame(width: 40, height: 36)
             }
