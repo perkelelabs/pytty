@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use parking_lot::{Condvar, Mutex};
 use serde::{Deserialize, Serialize};
 
+use super::views::ViewKind;
 use super::{
     PaneStart, SIDEBAR_SPLIT_MAX, SIDEBAR_SPLIT_MIN, SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN,
     SpawnOptions, Window, WindowFrame, WindowState, Workspace, WorkspaceEvent,
@@ -1205,6 +1206,7 @@ impl Workspace {
             self.checkpoint_dirty = false;
             self.schedule_checkpoint();
         }
+        self.start_cluster(dir.map(Path::to_owned), &mut opened);
         Ok(opened)
     }
 
@@ -1349,6 +1351,7 @@ impl Workspace {
         self.checkpoint.cancel_and_wait();
         let saved = dir.map_or(Ok(()), |dir| self.save_or_forget(dir));
         self.end_attached_sessions();
+        self.leave_shared_sessions();
         saved
     }
 
@@ -1450,6 +1453,12 @@ impl Workspace {
             .iter()
             .filter(|window| self.is_saved(window))
             .collect();
+        // One window has the set that several show, a native one when there is one.
+        let shares = |window: &&&Window| self.shares(window.id);
+        let native = |window: &&&Window| (window.kind == ViewKind::Window, window.used);
+        let shown = windows.iter().filter(shares).max_by_key(native);
+        let shown = shown.map(|window| window.id);
+        windows.retain(|window| !self.shares(window.id) || Some(window.id) == shown);
         windows.sort_by_key(|window| window.focused_at);
         windows
     }
@@ -1847,7 +1856,11 @@ impl Workspace {
         dir: &Path,
         saved: SavedPane,
     ) -> Result<PaneId> {
+        let was = saved.tyttyy_host.clone().zip(saved.tyttyy_session.clone());
         let pane = self.reopen_pane(window, size, dir, saved)?;
+        if let Some(was) = was {
+            self.note_restored(pane, was);
+        }
         Ok(pane)
     }
 

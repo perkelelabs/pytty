@@ -122,9 +122,10 @@ impl Workspace {
     /// in the order of the tab bar, the panes of a tab in layout order, and the pinned
     /// panes of a window after its tabs.
     pub fn activity(&self) -> Vec<ActivityEntry> {
-        let windows = self.windows.len();
+        let listed = self.listed_windows(None);
+        let windows = listed.len();
         let mut entries = Vec::new();
-        for (number, window) in self.windows.iter().enumerate() {
+        for (number, window) in listed.into_iter().enumerate() {
             let layout = &window.layout;
             let spaces = layout.spaces();
             for (at, space) in spaces.iter().enumerate() {
@@ -155,8 +156,9 @@ impl Workspace {
     /// about a pane names it with this text, because the pane can be in a space or a tab
     /// that does not show.
     pub fn pane_place(&self, pane: PaneId) -> Option<String> {
-        let windows = self.windows.len();
-        for (number, window) in self.windows.iter().enumerate() {
+        let listed = self.listed_windows(None);
+        let windows = listed.len();
+        for (number, window) in listed.into_iter().enumerate() {
             let layout = &window.layout;
             let spaces = layout.spaces();
             for (at, space) in spaces.iter().enumerate() {

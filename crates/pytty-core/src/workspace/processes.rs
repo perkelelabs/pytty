@@ -59,9 +59,9 @@ pub(super) struct Processes {
     connection: Option<Daemon>,
     daemon_retry_after: Option<Instant>,
     /// Local panes run through `tyttyy` when `[restore] processes` is enabled.
-    local_tyttyy: bool,
+    pub(super) local_tyttyy: bool,
     /// Path to the local `tyttyy` binary, when known (for update watching).
-    local_tyttyy_program: Option<PathBuf>,
+    pub(super) local_tyttyy_program: Option<PathBuf>,
     #[cfg(unix)]
     tyttyy_retry_after: Option<Instant>,
     /// The quit to come ends the programs ([`Workspace::end_programs_on_quit`]).
@@ -160,9 +160,16 @@ impl Workspace {
         let cfg = self.config.hosts.iter().find(|h| h.name == host);
         let local_bin = Self::find_tyttyy();
         let sandbox = pytty_pty::in_flatpak_sandbox();
-        let transport = tyttyy_transport_command(host, cfg, local_bin.as_deref(), sandbox);
+        let member = match cfg {
+            Some(_) => None,
+            None => self.member_transport(host),
+        };
+        let transport = member
+            .unwrap_or_else(|| tyttyy_transport_command(host, cfg, local_bin.as_deref(), sandbox));
         let conn = pytty_pty::tyttyy::TyttyyConnection::connect_later(host, transport)
             .map_err(crate::Error::Spawn)?;
+        // The state of the cluster decides when a pane goes.
+        conn.keep_ended(self.shares_sessions());
         let (notifier, pending) = (self.notifier.clone(), self.notify_pending.clone());
         conn.on_link_change(move || super::space_name::wake(&notifier, &pending));
         self.processes
@@ -176,6 +183,7 @@ impl Workspace {
     pub(super) fn connect_machines(&mut self) {
         if self.shows_machines || self.shows_new_sessions() {
             let hosts = self.config.hosts.iter().map(|host| host.name.clone());
+            let hosts = hosts.chain(self.member_machines());
             for host in hosts.filter(|host| host != "local").collect::<Vec<_>>() {
                 match self.remote_connection(&host) {
                     Ok(conn) => conn.keep_always(),
@@ -267,7 +275,8 @@ impl Workspace {
             return Ok(conn.clone());
         }
         let cfg = self.config.hosts.iter().find(|h| h.name == host);
-        let local_bin = Self::find_tyttyy();
+        let local_bin = self.processes.local_tyttyy_program.clone();
+        let local_bin = local_bin.or_else(Self::find_tyttyy);
         let transport = tyttyy_transport_command(
             host,
             cfg,
@@ -336,10 +345,9 @@ impl Workspace {
     pub(super) fn local_tyttyy_connection(
         &mut self,
     ) -> Option<Arc<pytty_pty::tyttyy::TyttyyConnection>> {
-        if !self.config.restore.enabled
-            || !self.config.restore.processes
-            || !self.processes.local_tyttyy
-        {
+        let restore = &self.config.restore;
+        let wanted = restore.enabled && restore.processes || self.shares_sessions();
+        if !wanted || !self.processes.local_tyttyy {
             return None;
         }
         if self
@@ -410,9 +418,8 @@ impl Workspace {
     /// Whether `tyttyy`-backed panes stay alive across quit or restart.
     pub(super) fn keep_tyttyy_processes(&self) -> bool {
         let restore = &self.config.restore;
-        (restore.enabled || self.restart.requested)
-            && restore.processes
-            && !self.processes.end_on_quit
+        let kept = (restore.enabled || self.restart.requested) && restore.processes;
+        (kept || self.shares_sessions()) && !self.processes.end_on_quit
     }
 
     /// Whether quitting now leaves a `tyttyy` session of `windows` running: also without a
@@ -667,83 +674,6 @@ impl Workspace {
         }
     }
 
-    /// The connection to the `tyttyy` of this computer, to list its sessions from another
-    /// thread: the list waits for the daemon.
-    #[cfg(unix)]
-    pub fn local_sessions(&mut self) -> Option<Arc<pytty_pty::tyttyy::TyttyyConnection>> {
-        self.local_tyttyy_connection()
-    }
-
-    /// A pane, in no tab yet, that shows a session which runs on `machine`.
-    pub(super) fn open_session(
-        &mut self,
-        machine: Option<&str>,
-        window: WindowId,
-        session: &pytty_pty::tyttyy::SessionSummary,
-    ) -> crate::Result<PaneId> {
-        let spawn = SpawnOptions {
-            host: Some(machine.unwrap_or("local").to_owned()),
-            session: Some(session.id.clone()),
-            cwd: session.cwd.as_ref().map(Into::into),
-            ..SpawnOptions::default()
-        };
-        // Its own size: another client can show it now.
-        let size = GridSize::new(session.size.cols, session.size.rows);
-        let start = match machine {
-            Some(_) => PaneStart::AttachLater,
-            None => PaneStart::AttachTyttyy(PaneId::new(), None),
-        };
-        let pane = self.spawn_pane_with(window, size, None, &spawn, start)?;
-        if let Some(state) = self.panes.get_mut(&pane) {
-            state.adopted = true;
-        }
-        Ok(pane)
-    }
-
-    /// Shows a running session of this computer that another program started (pytty on another
-    /// computer, `tyttyy spawn`) as a tab of `window`: in the space with the name of its
-    /// directory, or in a new space. What is on screen stays. `None` when a pane shows it
-    /// already, and for a session that only receives a file.
-    #[cfg(unix)]
-    pub fn show_session(
-        &mut self,
-        window: WindowId,
-        session: &pytty_pty::tyttyy::SessionSummary,
-    ) -> crate::Result<Option<PaneId>> {
-        let shown = self.panes.values().any(|state| {
-            let identity = state.session.tyttyy_running_identity();
-            identity.is_some_and(|(_, id)| id == session.id)
-        });
-        if shown || session.receives_file() {
-            return Ok(None);
-        }
-        // A session with no directory of its own starts in the home folder.
-        let cwd = session.cwd.as_ref().map(PathBuf::from);
-        let cwd = cwd.or_else(|| etcetera::home_dir().ok());
-        let name = cwd.as_deref().map(|cwd| self.name_of_directory(cwd));
-        let pane = self.open_session(None, window, session)?;
-        if let Some(state) = self.panes.get_mut(&pane)
-            && state.cwd.is_none()
-        {
-            state.cwd = cwd;
-        }
-        let space = self.window(window).and_then(|w| {
-            let layout = &w.layout;
-            let mut here = layout.spaces_of_machine(None).into_iter().enumerate();
-            here.find(|&(place, i)| Some(self.name_of_space(&layout.spaces()[i], place)) == name)
-        });
-        self.change_layout(window, |layout| {
-            let tab = crate::layout::Tab::new(pane);
-            if let Some((_, index)) = space {
-                layout.append_tab(index, tab);
-            } else {
-                layout.insert_space(usize::MAX, crate::layout::Space::new(tab));
-            }
-            true
-        });
-        Ok(Some(pane))
-    }
-
     /// On quit, after the sessions to keep were detached: hang up remaining non-detached
     /// sessions in both `pytty-ptyd` and `tyttyy`.
     pub(super) fn end_attached_sessions(&self) {
@@ -753,8 +683,11 @@ impl Workspace {
             log::warn!("the pty daemon did not end the remaining programs: {err}");
         }
         if self.processes.end_on_quit {
+            // The programs of other machines are not those of this pytty alone.
+            let others_stay = self.shares_sessions();
             for state in self.panes.values() {
-                if state.session.tyttyy_running_identity().is_some() {
+                let identity = state.session.tyttyy_running_identity();
+                if identity.is_some_and(|(host, _)| !others_stay || host == "local") {
                     state.session.hangup();
                 }
             }
@@ -1254,7 +1187,9 @@ pub(crate) fn tyttyy_transport_command(
     if let Some(custom) = cfg.and_then(|c| c.transport.as_ref())
         && !custom.is_empty()
     {
-        return if in_sandbox {
+        // The connections that pytty makes itself run no program.
+        let is_program = !matches!(custom[0].as_str(), "tcp" | "unix");
+        return if in_sandbox && is_program {
             wrap_host_path(custom.clone())
         } else {
             custom.clone()
