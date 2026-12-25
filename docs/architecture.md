@@ -89,7 +89,8 @@ Per terminal session:
   and input get the lock in between. It ends after 10 s without a flood.
 - **Writer thread**: drains an mpsc channel to the PTY so the UI never blocks on a full PTY
   buffer. On Unix, input is first written at once with a non-blocking `try_write` when
-  nothing is queued; only what does not fit goes to the writer thread.
+  nothing is queued; only what does not fit goes to the writer thread. Each write says whether
+  the user or the terminal made it (`InputSource`), for `tyttyy` sessions with several clients.
 - After parsing, the reader sets a coalesced dirty flag and fires the frontend's `wakeup`
   callback (at most once until the frontend acknowledges).
 - **Rendering** happens on the frontend's vsync (CVDisplayLink / CADisplayLink, DComp,

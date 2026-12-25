@@ -568,6 +568,16 @@ fn is_closed_error(err: &io::Error) -> bool {
 /// Blocking writer for the child's input.
 pub struct PtyWriter(WriterImpl);
 
+/// Who made the bytes for the program. Several clients can show one `tyttyy` session: then the
+/// program gets what each user types, but only one of the answers of their terminals.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InputSource {
+    /// Keys, pastes, mouse reports.
+    User,
+    /// Replies to queries, focus reports.
+    Terminal,
+}
+
 enum WriterImpl {
     File(std::fs::File),
     Tyttyy(tyttyy::TyttyyWriter),
@@ -587,7 +597,7 @@ impl PtyWriter {
     /// Write what the terminal takes right now, without waiting: `WouldBlock` when it takes
     /// nothing (the program stopped reading its input). Always `WouldBlock` on Windows,
     /// where only [`Write::write`] writes.
-    pub fn try_write(&mut self, buf: &[u8]) -> io::Result<usize> {
+    pub fn try_write(&mut self, buf: &[u8], source: InputSource) -> io::Result<usize> {
         match &mut self.0 {
             WriterImpl::File(f) => {
                 #[cfg(unix)]
@@ -600,7 +610,15 @@ impl PtyWriter {
                     Err(io::ErrorKind::WouldBlock.into())
                 }
             }
-            WriterImpl::Tyttyy(w) => w.write(buf),
+            WriterImpl::Tyttyy(w) => w.send(buf, source),
+        }
+    }
+
+    /// [`Write::write_all`] for bytes of `source`.
+    pub fn write_all_from(&mut self, buf: &[u8], source: InputSource) -> io::Result<()> {
+        match &mut self.0 {
+            WriterImpl::File(_) => self.write_all(buf),
+            WriterImpl::Tyttyy(w) => w.send(buf, source).map(|_| ()),
         }
     }
 
@@ -627,14 +645,14 @@ impl Write for PtyWriter {
                     other => return other,
                 }
             },
-            WriterImpl::Tyttyy(w) => w.write(buf),
+            WriterImpl::Tyttyy(w) => w.send(buf, InputSource::User),
         }
     }
 
     fn flush(&mut self) -> io::Result<()> {
         match &mut self.0 {
             WriterImpl::File(f) => f.flush(),
-            WriterImpl::Tyttyy(w) => w.flush(),
+            WriterImpl::Tyttyy(_) => Ok(()),
         }
     }
 }
