@@ -253,6 +253,18 @@ final class TerminalView: UIView, UIGestureRecognizerDelegate, UIEditMenuInterac
         send(code, mods: mods, action: PY_TTY_KEY_ACTION_RELEASE)
     }
 
+    /// Control C.
+    func interrupt() {
+        forgetText()
+        tap(Key.code(of: "c"), mods: UInt16(PYTTY_MODS_CTRL), unshifted: "c")
+    }
+
+    /// Scrolls to the previous (-1) or next (1) message of the user, or command of a shell.
+    func jumpToPrompt(_ step: Int) {
+        core.perform("scroll_to_prompt:\(step)", pane: pane)
+        renderer.wake()
+    }
+
     @discardableResult
     private func send(_ code: UInt16, mods: UInt16 = 0, text: String? = nil, unshifted: Character? = nil,
                       action: PyTTYKeyAction = PY_TTY_KEY_ACTION_PRESS) -> Bool {
