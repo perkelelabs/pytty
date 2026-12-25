@@ -12,8 +12,15 @@
   --accent: #3584e4;
   --accent-text: light-dark(#0461be, #81d0ff);
   --danger: light-dark(#c30000, #ff938c);
-  --term-bg: #16191f; --term-text: #d0d0d0; --term-dim: #808080;
-  --row: #b0d5ff; --row-text: #000; --term-font: "Adwaita Mono"; --term-size: 14.67px;
+  --term-bg: light-dark(#fafafa, #16191f); --term-text: light-dark(#303030, #d0d0d0); --term-dim: #808080;
+  --screen: 100dvh; --row: #b0d5ff; --row-text: #000; --term-font: "Adwaita Mono"; --term-size: 14.67px;
+}
+/* On the home screen of an iPhone 100dvh is the height without the status bar, although the page is
+ * under that, and what is `fixed` ends there too. A document with the height of the screen does not. */
+@media (display-mode: standalone) {
+  :root { --screen: 100vh; --fixed: absolute; }
+  html:root, :root body { height: 100vh; }
+  .hand #body { position: static; }
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 [hidden] { display: none !important; }
@@ -24,7 +31,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 button { border: 0; background: none; padding: 0; }
 :focus-visible { outline: 2px solid color-mix(in srgb, var(--accent) 60%, transparent); outline-offset: -2px; }
 
-#app { position: fixed; inset: var(--top, 0px) 0 auto; height: var(--height, 100dvh); display: flex; flex-direction: column; }
+#app { position: var(--fixed, fixed); inset: var(--top, 0px) 0 auto; height: var(--height, var(--screen)); display: flex; flex-direction: column; }
 #body { flex: 1; min-height: 0; display: flex; position: relative; }
 #area { flex: 1; min-width: 0; position: relative; overflow: hidden; background: var(--term-bg); }
 #panes { position: absolute; inset: 0; }
@@ -202,15 +209,16 @@ dialog.wide[open] { display: flex; flex-direction: column; }
 .hand #place { flex: 1; min-width: 0; text-align: center; line-height: 1.2; }
 .hand #place b, .hand #place small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hand #place small { opacity: .6; font-size: 12px; }
-.hand #sidebar { position: fixed; z-index: 30; left: 0; top: 0; bottom: 0; width: min(84vw, 340px); font-size: 16px; line-height: 1.35;
-  padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); transform: translateX(-102%); transition: transform .22s ease-out; }
-.hand #sidebar.open { transform: none; }
+.hand #sidebar { position: var(--fixed, fixed); z-index: 30; left: 0; top: 0; height: var(--screen); width: min(84vw, 340px); font-size: 16px; line-height: 1.35;
+  padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); transform: translateX(-102%); transition: transform .22s ease-out, visibility .22s;
+  /* Safari takes the colour of its bars from what is fixed at an edge. */ visibility: hidden; }
+.hand #sidebar.open { transform: none; visibility: visible; }
 .hand #sidebar .row, .hand #sidebar .agents .row { padding: 11px 12px; }
 .hand #sidebar .heading { padding: 12px 12px 4px; }
 .hand #sidebar .heading button { min-height: 32px; margin-top: -6px; }
 .hand #sidebar .list.spaces { max-height: 40%; padding-bottom: 8px; }
 .hand #sidebar-grip { display: none; }
-#shade { position: fixed; inset: 0; z-index: 25; background: rgb(0 0 0 / .5); }
+#shade { position: var(--fixed, fixed); inset: 0 0 auto; height: var(--screen); z-index: 25; background: rgb(0 0 0 / .5); }
 .hand #area { touch-action: none; }
 .hand .menu button { min-height: 44px; }
 .hand .entry { font-size: 16px; min-height: 40px; }

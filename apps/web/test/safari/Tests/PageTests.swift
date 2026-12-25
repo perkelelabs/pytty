@@ -146,6 +146,37 @@ final class PageTests: Driver {
         page.staticTexts["away"].firstMatch.tap(); sleep(2); shot("machine-away")
     }
 
+    /// The page on the home screen: the keyboard opens and closes, and the field stays at the bottom.
+    func testInstalled() {
+        open()
+        app.buttons["More"].firstMatch.tap(); sleep(1)
+        // A new simulator shows a hint first, and the tap only ends that.
+        if !app.buttons["Share"].firstMatch.exists { app.buttons["More"].firstMatch.tap(); sleep(1) }
+        shot("safari-menu")
+        app.buttons["Share"].firstMatch.tap(); sleep(2); shot("share")
+        let add = app.cells["Add to Home Screen"].firstMatch
+        for _ in 0..<4 where !add.isHittable { app.swipeUp(); sleep(1) }
+        shot("share-more"); add.tap(); sleep(2); shot("add")
+        app.buttons["Add"].firstMatch.tap(); sleep(3)
+        board.icons["pytty"].firstMatch.tap(); sleep(6); shot("installed")
+        let own = XCUIApplication(bundleIdentifier: "com.apple.webapp")
+        let text = own.webViews.firstMatch.textViews["Text for the terminal"].firstMatch
+        XCTAssert(text.waitForExistence(timeout: 10), "the page is there")
+        let closed = text.frame.maxY
+        let screen = own.windows.firstMatch.frame.maxY
+        XCTAssertGreaterThan(closed, screen - 60, "no empty area below the field")
+        text.tap(); sleep(2); shot("installed-keyboard"); note("field: closed \(closed), keyboard \(text.frame.maxY)")
+        own.typeText("echo one\n"); sleep(1)
+        own.webViews.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)).tap(); sleep(2)
+        shot("installed-after-a-tap"); note("after a tap on the terminal \(text.frame.maxY)")
+        if own.keyboards.firstMatch.exists { own.buttons["Done"].firstMatch.tap(); sleep(2) }
+        shot("installed-closed"); note("closed again \(text.frame.maxY)")
+        XCTAssertEqual(text.frame.maxY, closed, accuracy: 2, "the field is at the bottom again")
+        XCUIDevice.shared.press(.home); sleep(3); own.activate(); sleep(3)
+        own.webViews.firstMatch.buttons["Machines, spaces and agents"].firstMatch.tap(); sleep(1); shot("installed-drawer")
+        shot("installed-back"); note("after the home screen \(text.frame.maxY)")
+    }
+
     /// Scrolls back `times` screens with the finger, or on when it is less than 0.
     private func up(_ times: Int) {
         for _ in 0..<abs(times) {
