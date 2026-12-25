@@ -19,7 +19,7 @@ use pytty_vt::GridSize;
 
 use super::views::ViewKind;
 use super::{PaneStart, SpawnOptions, Window, Workspace, WorkspaceEvent};
-use crate::cluster::net::{Node, Settings, host_of};
+use crate::cluster::net::{Node, Settings, host_of, is_numeric};
 use crate::cluster::state::{
     Edit, Fate, SharedNode, SharedSpace, SharedTab, Spaces, State, session_ref, sessions, split_ref,
 };
@@ -246,6 +246,10 @@ impl Workspace {
         let members = self.shared.node.as_ref()?.members().into_iter();
         let mut members = members.filter(|(member, _)| member.name == name);
         let address = members.find_map(|(member, _)| member.address)?;
+        // Nothing checks where a name leads: a device with a Funnel has a public address too.
+        if self.shared.setup.dial.is_none() && !is_numeric(&address) {
+            return None;
+        }
         let address = format!("{}:{SESSIONS_PORT}", host_of(&address));
         Some(vec!["tcp".to_owned(), address])
     }

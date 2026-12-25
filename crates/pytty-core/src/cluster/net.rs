@@ -306,7 +306,7 @@ impl Node {
     pub fn accept(&self, stream: TcpStream, address: String) {
         let shared = self.shared.clone();
         spawn("cluster-in", move || {
-            shared.talk(&stream, address, false);
+            shared.talk(&stream, address, false, None);
         });
     }
 }
@@ -361,7 +361,12 @@ impl Inner {
             }
             let old = self.members.entry(new.id.clone()).or_default();
             if new.seen > old.seen {
-                let address = new.address.clone().or_else(|| old.address.clone());
+                // A name can mean something else here: an address that worked is better.
+                let is_worse = |new: &String| {
+                    !is_numeric(new) && old.address.as_deref().is_some_and(is_numeric)
+                };
+                let address = new.address.clone().filter(|new| !is_worse(new));
+                let address = address.or_else(|| old.address.clone());
                 let new = Member { address, ..new };
                 if (&new.id, &new.name, &new.address) != (&old.id, &old.name, &old.address) {
                     learnt.push(new.clone());
@@ -625,7 +630,19 @@ impl Shared {
             None => (self.owner()).and_then(|owner| connect(&target, &*self.setup.gate, &owner)),
         };
         match connected {
-            Ok(stream) => self.talk(&stream, address.to_owned(), true),
+            Ok(stream) => {
+                // The name can have a public address too, the next time or for others: Tailscale
+                // knows the one of this connection. A dialer of the app has its own names.
+                let reached = match &self.setup.dial {
+                    Some(_) => None,
+                    None => stream.peer_addr().ok(),
+                };
+                let reached = reached.map(|at| match split_port(address) {
+                    (_, Some(_)) => at.to_string(),
+                    (_, None) => at.ip().to_string(),
+                });
+                self.talk(&stream, address.to_owned(), true, reached);
+            }
             Err(err) => {
                 log::debug!("cluster: no connection to a member: {err}");
                 // Tailscale can have another user the next time.
@@ -658,15 +675,22 @@ impl Shared {
         });
         // Without the checks it could stay for ever.
         if checks.is_some() {
-            self.talk(stream, ip.to_string(), false);
+            self.talk(stream, ip.to_string(), false, None);
         }
         *ended.0.lock() = true;
         ended.1.notify_all();
     }
 
     /// One connection, until it ends.
-    fn talk(self: &Arc<Self>, stream: &TcpStream, address: String, dialed: bool) {
-        if let Err(err) = self.try_talk(stream, address, dialed) {
+    /// `reached` is where a dialed `address` was.
+    fn talk(
+        self: &Arc<Self>,
+        stream: &TcpStream,
+        address: String,
+        dialed: bool,
+        reached: Option<String>,
+    ) {
+        if let Err(err) = self.try_talk(stream, address, dialed, reached) {
             log::debug!("cluster: a connection ended: {err}");
         }
         let _ = stream.shutdown(Shutdown::Both);
@@ -677,6 +701,7 @@ impl Shared {
         stream: &TcpStream,
         address: String,
         dialed: bool,
+        reached: Option<String>,
     ) -> io::Result<()> {
         // Not each kind of stream has it.
         let _ = stream.set_nodelay(true);
@@ -692,7 +717,8 @@ impl Shared {
         };
         stream.set_read_timeout(Some(SILENCE))?;
         let out = Arc::new(Outbox::default());
-        let Some(number) = self.join(&id, name, members, address, dialed, &out, stream)? else {
+        let Some(number) = self.join(&id, name, members, address, dialed, reached, &out, stream)?
+        else {
             return Ok(());
         };
         let writer = {
@@ -738,6 +764,7 @@ impl Shared {
         mut members: Vec<Member>,
         address: String,
         dialed: bool,
+        reached: Option<String>,
         out: &Arc<Outbox>,
         stream: &TcpStream,
     ) -> io::Result<Option<u64>> {
@@ -763,7 +790,7 @@ impl Shared {
         let member = Member {
             id: id.to_owned(),
             name,
-            address: own.or(Some(address)),
+            address: own.or(reached).or(Some(address)),
             seen: now().max(seen),
         };
         let twins = inner
@@ -880,6 +907,12 @@ fn split_port(address: &str) -> (&str, Option<u16>) {
 /// An address without its port: where the other servers of the member are.
 pub(crate) fn host_of(address: &str) -> &str {
     split_port(address).0
+}
+
+/// Whether `address` needs no resolver.
+pub(crate) fn is_numeric(address: &str) -> bool {
+    let host = host_of(address).trim_matches(['[', ']']);
+    host.parse::<IpAddr>().is_ok()
 }
 
 fn connect(target: &str, gate: &dyn Gate, owner: &str) -> io::Result<TcpStream> {
