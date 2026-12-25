@@ -16,7 +16,7 @@ just web run      # for this computer only: http://127.0.0.1:8790
 | `--owner <login>` | Only this Tailscale login gets in. The page needs `tailscale serve` in front of it |
 | `--anyone` | No login: for tests on this computer. Who opens the page has your shell |
 | `--port <port>` | Default 8790, always on 127.0.0.1 |
-| `--agent <command>` | The command of the New Agent button. A shell stays in the tab when it ends |
+| `--agent <command>` | The command of the New Agent button. It runs on the machine that shows, which must have it. A shell stays in the tab when it ends |
 | `--links <first>-<last>` | Ports for links to servers on the computer (below) |
 | `--page <folder>` | The page, default `../share/pytty-web` next to the program |
 
@@ -56,6 +56,55 @@ Add the page to the home screen: it then opens without the bars of the browser.
 - With an agent, the keys are: the previous and the next message of yours, Esc, arrows, Enter,
   Ctrl+Enter, Shift+Tab, Tab, Ctrl+C, Ctrl+O and paste. With a shell, those of a shell.
 - A tap opens a link. A long press selects a word, and then a drag selects more; Copy is above.
+
+## Files and photos
+
+The button left of the text field on the phone sends photos and files to the computer. In a desktop
+browser, drop them on a pane, or paste a picture. The page then types their paths in the pane, as the
+apps do for a dropped file, so an agent can read them. Nothing is sent to the program before you press
+Enter.
+
+A file can have 100 MB. The files are in `web-files` in the state directory, and pytty removes each
+after 30 days. This works only for panes of the computer that `pytty-web` runs on, not for those of
+another machine.
+
+## Chat
+
+The button with a speech balloon at the top shows the conversation of Claude Code,
+Codex or Antigravity CLI as a chat: your messages, the answers, and the tools in rows that open. The
+same button goes back to the terminal. The text field at the bottom of a phone
+works as before. On a computer the chat has its own: Enter sends, Shift+Enter makes a new line and
+Escape stops the agent. The plus button, a pasted picture and a file that you drop on the chat go with
+the next message, as paths.
+
+While the agent works, the chat shows its own words for that (`Transmuting…`) from its screen. A
+message that the agent has not read yet has the mark "Queued": Claude Code writes in its file what
+waits, and for the other agents these are the messages that you sent from the chat.
+
+Above the text field are the limits of the account (5 hours, 7 days) and the time until they reset.
+Those of Codex are in its file. Claude Code and Antigravity CLI have them only on the screen, when
+their status line shows them as `5h 12% ↻3h31m` or `5h 12% resets in 3h31m`. In a terminal that is
+too narrow for that, the chat has the last ones that it saw since the page was opened, or none.
+
+`pytty-web` reads the conversation from the file that the agent writes, so nothing in the agent
+changes. A long conversation starts at its last part. A question of the agent, such as one about a
+permission, is only on its screen: the chat then shows a button to the terminal. Other agents, and
+agents on another machine, have no chat.
+
+| Agent | Files | How the chat finds the conversation of a pane |
+|---|---|---|
+| Claude Code | `~/.claude`, or `CLAUDE_CONFIG_DIR` | The file of the session with the PID of the program |
+| Codex | `~/.codex`, or `CODEX_HOME` | The id in the status line of Codex |
+| Antigravity CLI | `~/.gemini/antigravity-cli` | The lock file that the program has open (Linux and macOS) |
+
+**Codex needs a setting**: add `thread-id` to its status line, with `/statusline` or in
+`~/.codex/config.toml`. One process writes the conversations of all its windows, so nothing else tells
+which of them a pane shows.
+
+```toml
+[tui]
+status_line = ["thread-id", "model-with-reasoning", "current-dir"]
+```
 
 ## Your own messages
 

@@ -4,7 +4,7 @@ use pytty_core::frame_types::Attrs;
 use pytty_core::{
     Action, AgentPaneState, AgentsListRow, CellPoint, Config, ConfigOption, ConfigValue, Frame,
     KeyChord, LinkTarget, MachineLink, MouseShape, OptionKind, PaletteItem, PaletteKind, PaneId,
-    ProgramState, Progress, Rect, Session, TabId, TabSnapshot, WindowId, Workspace,
+    ProgramState, Progress, Rect, Session, SpaceSnapshot, TabId, TabSnapshot, WindowId, Workspace,
 };
 use serde_json::{Map, Value, json};
 
@@ -71,6 +71,22 @@ pub fn row(ws: &Workspace, window: WindowId) -> Vec<Place> {
         }
     }
     row
+}
+
+/// The other machine that `pane` is on; `None` for this computer.
+pub fn machine_of(ws: &Workspace, window: WindowId, pane: PaneId) -> Option<String> {
+    let all = ws.spaces(window)?;
+    let has = |space: &&SpaceSnapshot| space.tabs.iter().any(|tab| panes(ws, tab).contains(&pane));
+    all.spaces.iter().find(has)?.machine.clone()
+}
+
+/// Whether the program of a pane runs on this computer.
+pub fn is_here(ws: &Workspace, window: WindowId, pane: PaneId) -> bool {
+    let all = ws.spaces(window);
+    all.is_some_and(|all| {
+        let mut here = all.spaces.iter().filter(|space| space.machine.is_none());
+        here.any(|space| space.tabs.iter().any(|tab| panes(ws, tab).contains(&pane)))
+    })
 }
 
 /// Everything around the panes.

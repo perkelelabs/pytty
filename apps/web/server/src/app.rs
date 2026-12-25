@@ -15,6 +15,7 @@ use pytty_core::{
 };
 use serde_json::{Map, Value, json};
 
+use crate::chat::{Agent, Chat};
 use crate::state;
 
 pub type ClientId = u64;
@@ -70,6 +71,8 @@ struct Client {
     behind: HashSet<PaneId>,
     frames: u32,
     state: Map<String, Value>,
+    /// The conversation that the client shows as a chat.
+    chat: Option<Chat>,
 }
 
 #[derive(Default)]
@@ -287,6 +290,7 @@ impl App {
                     behind: HashSet::new(),
                     frames: 0,
                     state: Map::new(),
+                    chat: None,
                 };
                 self.clients.insert(id, client);
             }
@@ -345,6 +349,29 @@ impl App {
                 }
                 Ok(None) => {}
                 Err(err) => eprintln!("session {}: {err}", session.id),
+            }
+        }
+    }
+
+    /// The conversation of the Claude Code in `pane`. The files of another machine are not here,
+    /// and the number of its process can be that of another program on this computer.
+    fn chat(&self, client: ClientId, pane: PaneId) -> Option<Chat> {
+        if !state::is_here(&self.ws, self.window, pane) {
+            return None;
+        }
+        let agent = Agent::named(&self.ws.agent_pane(pane)?.name)?;
+        let session = self.ws.session(pane)?;
+        let pid = session.foreground_process()?.pid;
+        let outputs = self.clients.get(&client)?.outputs.clone();
+        Some(Chat::open(pane.get(), agent, pid, outputs))
+    }
+
+    /// Gives the chats the screens of their agents.
+    fn read_screens(&self) {
+        for chat in self.clients.values().filter_map(|c| c.chat.as_ref()) {
+            let session = self.ws.session(PaneId::from_raw(chat.pane));
+            if let Some(text) = session.and_then(|session| session.text(false).ok()) {
+                chat.screen(&text);
             }
         }
     }
@@ -472,6 +499,26 @@ impl App {
                             );
                         }
                     }
+                }
+            }
+            // The text to type for files, as when they are dropped on the window of an app.
+            "files" => {
+                if let Some(pane) = pane {
+                    let paths = message["paths"].as_array().into_iter().flatten();
+                    let paths: Vec<&str> = paths.filter_map(Value::as_str).collect();
+                    let dropped = self.ws.dropped_paths(pane, paths);
+                    // The space at the end lets the user type on.
+                    let text = format!("{} ", dropped.text);
+                    let result = self.ws.paste(pane, &text);
+                    self.check(result);
+                }
+            }
+            "chat" => {
+                let open = (message["open"] == true)
+                    .then(|| self.chat(client, pane?))
+                    .flatten();
+                if let Some(client) = self.clients.get_mut(&client) {
+                    client.chat = open;
                 }
             }
             "compose" => {
@@ -640,7 +687,8 @@ impl App {
         }
     }
 
-    /// A tab with the agent of `--agent`, in the directory of `pane`. The shell stays after it.
+    /// A tab with the agent of `--agent`, on the machine and in the directory of `pane`. The
+    /// shell stays after it.
     fn new_agent(&mut self, pane: Option<PaneId>) {
         let (Some(pane), Some(command)) = (pane, &self.agent) else {
             return;
@@ -649,6 +697,8 @@ impl App {
         let script = format!("{shell} -ilc \"$0\"; exec {shell} -il");
         let spawn = SpawnOptions {
             command: Some(vec!["/bin/sh".into(), "-c".into(), script, command.clone()]),
+            // A command with no host starts on this computer.
+            host: state::machine_of(&self.ws, self.window, pane),
             ..SpawnOptions::default()
         };
         let result = self.ws.new_tab(pane, None, &spawn);
@@ -709,6 +759,7 @@ impl App {
         }
         self.list_sessions();
         self.tick();
+        self.read_screens();
         self.lay_out();
         self.fill();
         self.send_frames();
