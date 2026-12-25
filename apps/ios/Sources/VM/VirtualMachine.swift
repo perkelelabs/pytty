@@ -428,11 +428,9 @@ enum Preferences {
         get { store.string(forKey: "deviceName") ?? "iphone" }
         set { store.set(newValue, forKey: "deviceName") }
     }
-    /// Starts Claude Code with the login of the peti. Each peti has it.
-    static let defaultAgent = "c"
     /// The command of New Agent.
     static var agent: String {
-        get { store.string(forKey: "agent") ?? defaultAgent }
+        get { store.string(forKey: "agent") ?? "claude" }
         set { store.set(newValue, forKey: "agent") }
     }
     static var background: Bool {
