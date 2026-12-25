@@ -277,6 +277,7 @@ pub fn pane(ws: &Workspace, pane: PaneId, frame: Option<&Frame>) -> Value {
         }
         out["blinks"] = json!(session.cursor_blinking());
         out["selected"] = json!(session.has_selection());
+        out["full"] = json!(session.is_full_screen());
         out["mouse"] = json!(session.wheel_reported());
         out["pointer"] = json!(match session.mouse_shape() {
             MouseShape::Text => "text",

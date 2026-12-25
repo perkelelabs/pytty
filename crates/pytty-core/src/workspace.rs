@@ -714,6 +714,8 @@ pub struct Workspace {
     windows: Vec<Window>,
     /// All windows but the hotkey window show one set of spaces ([`Workspace::open_view`]).
     shares_windows: bool,
+    /// [`Workspace::set_windows_unseen`].
+    windows_unseen: bool,
     /// The part in a cluster (`[cluster]`).
     shared: shared::Shared,
     /// Counts [`Workspace::use_view`].
@@ -863,6 +865,7 @@ impl Workspace {
             profile_send_bindings,
             windows: Vec::new(),
             shares_windows: false,
+            windows_unseen: false,
             used_count: 0,
             shared: Default::default(),
             hotkey_window: None,

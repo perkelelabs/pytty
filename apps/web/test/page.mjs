@@ -202,6 +202,7 @@ await phone.getByRole("button", { name: "Control C" }).tap();
 // Backspace: in the empty field it is for the terminal, else for the draft.
 await clipboard(phone, [{ "text/plain": "echo abcdef" }]);
 await pasteKey(phone);
+await check("the line to delete is there", async () => /echo abcdef\s*$/.test(await text(phone)));
 await phone.locator("#text").focus();
 for (let i = 0; i < 3; i += 1) await phone.keyboard.press("Backspace");
 await check("Backspace in the empty field deletes in the terminal", async () => /echo abc\s*$/.test(await text(phone)));
@@ -219,6 +220,13 @@ await phone.evaluate(async ({ x, y }) => {
   button.dispatchEvent(new PointerEvent("pointerup", { pointerId: 8, bubbles: true }));
 }, { x: erase.x + 5, y: erase.y + 5 });
 await check("the Backspace of the key row repeats", async () => /\$\s*$/.test(await text(phone)));
+// A program with the whole screen gets the keys at once.
+await type(phone, "printf '\\033[?1049h'; read -rsn1 key; printf '\\033[?1049l'; echo key-is-$key");
+await check("a full screen", async () => await state(phone, "S.layout.panes.find((p) => p.id === S.focus).full"));
+await phone.locator("#text").focus();
+await phone.keyboard.type("q");
+await check("the key goes to the program at once", async () => (await text(phone)).includes("key-is-q"));
+await check("and the field is empty", async () => await phone.locator("#hint").isVisible());
 await type(phone, "echo ääkköset-€");
 await check("no other characters come with a line", async () => (await text(phone)).includes("\nääkköset-€"));
 
@@ -234,6 +242,54 @@ await check("a swipe goes to the first terminal", async () => await state(phone,
 await shot(phone, "phone-after-swipe");
 await swipe(phone, -260);
 await check("a swipe goes back", async () => await state(phone, "S.focus") === second);
+// The finger moves the row; what it does is seen before it leaves.
+const drag = (page, points, done = true) => page.evaluate(async ({ points, done }) => {
+  const strip = document.querySelector("#panes");
+  strip.setPointerCapture = () => {};
+  const event = (type, x) => strip.querySelector("canvas").dispatchEvent(new PointerEvent(type, {
+    pointerId: 9, pointerType: "touch", isPrimary: true, bubbles: true, clientX: x, clientY: 300,
+  }));
+  const [first, ...rest] = points;
+  if (first !== null) event("pointerdown", first);
+  for (const x of rest) { event("pointermove", x); await new Promise((next) => { setTimeout(next, 30); }); }
+  if (done) event("pointerup", points.at(-1));
+}, { points, done });
+const offset = (page) => page.evaluate(() => new DOMMatrix(getComputedStyle(document.querySelector("#panes")).transform).e);
+await phone.waitForTimeout(600);
+await drag(phone, [60, 80, 100, 140, 180, 220, 260, 280], false);
+await check("the row follows the finger", async () => Math.abs(await offset(phone) - 200) < 3);
+await check("the pane beside it has its text", async () => phone.evaluate((pane) => {
+  const box = document.querySelector(`.pane[data-pane="${pane}"]`).getBoundingClientRect();
+  return box.right > 150 && box.left < 0 && document.querySelector(`.pane[data-pane="${pane}"] canvas`).style.visibility === "";
+}, first));
+await shot(phone, "phone-half-swipe");
+await drag(phone, [null, 200, 150, 130], false);
+await phone.waitForTimeout(120);
+await phone.evaluate(() => document.querySelector("#panes canvas").dispatchEvent(new PointerEvent("pointerup", {
+  pointerId: 9, pointerType: "touch", isPrimary: true, bubbles: true, clientX: 130, clientY: 300 })));
+await check("a short slow one goes back", async () => await offset(phone) === 0);
+await check("and changes nothing", async () => await state(phone, "S.focus") === second);
+await drag(phone, [340, 300, 240, 160, 80], false);
+await check("at the end of the row it resists", async () => { const x = await offset(phone); return x < -20 && x > -110; });
+await phone.evaluate(() => document.querySelector("#panes canvas").dispatchEvent(new PointerEvent("pointerup", {
+  pointerId: 9, pointerType: "touch", isPrimary: true, bubbles: true, clientX: 80, clientY: 300 })));
+await check("and comes back", async () => await offset(phone) === 0);
+await phone.getByRole("button", { name: "New Terminal" }).tap();
+await check("a third terminal", async () => await state(phone, "S.row.length") === 3);
+const third = await state(phone, "S.focus");
+await phone.waitForTimeout(600);
+await swipe(phone, 260);
+await swipe(phone, 260);
+await check("two quick swipes go two panes", async () => await state(phone, "S.focus") === first && await offset(phone) === 0);
+await swipe(phone, -260);
+await swipe(phone, -260);
+await check("and two back", async () => await state(phone, "S.focus") === third && await offset(phone) === 0);
+await phone.evaluate(async () => { (await import("./main.js")).run("close_tab"); });
+await phone.waitForTimeout(500);
+if (await phone.locator("dialog").count()) await phone.locator("dialog button").last().tap();
+await check("the third is closed", async () => await state(phone, "S.row.length") === 2);
+await phone.evaluate(async (pane) => { (await import("./main.js")).go(pane); }, second);
+await check("back at the second", async () => await state(phone, "S.focus") === second);
 
 // A computer at the same time: its own tab and its own size.
 const desk = await open({ viewport: { width: 1280, height: 800 }, colorScheme: "dark" });

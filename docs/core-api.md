@@ -197,6 +197,7 @@ and gets `LayoutChanged` when the set changes. The ids of panes, tabs, spaces an
 | `use_view(view)` | The user types or clicks there: call it before the input. What is said of a pane, tab or space alone acts there now, and its terminals get its sizes. `set_window_focused(view, true)` does the same. |
 | `current_view() -> Option<WindowId>` | The one that the user used last. `None` when the windows have spaces of their own. |
 | `set_view_size(view, pane, size)` | The room for `pane` in `view`. The session gets it while `view` is the last used one that shows the pane, else when it becomes that. A native window can go on to call `Session::resize`. |
+| `set_windows_unseen()` | For a frontend without a screen (`pytty-headless`): its window keeps the tabs but gives no terminal a size. |
 
 ### Several pyttys
 
@@ -2173,6 +2174,7 @@ off until the next one.
 | `scroll(Scroll::Lines/Pages/Top/Bottom/Prompt(n))` | Viewport scrolling. |
 | `scroll_lines(f64)` | Precise scrolling with wheel routing (what `Workspace::scroll` calls). |
 | `wheel_reported()` | The program gets the wheel as mouse reports (it enabled mouse reporting): it chooses its own scroll speed, so a frontend does not scale touchpad motion for it. |
+| `is_full_screen()` | The program is on the alternate screen, as an editor or a pager. |
 | `scroll_glide_start(f64)`, `scroll_glide_tick(Duration)`, `scroll_glide_stop()` | The glide after the fingers lift from a touchpad (what the `Workspace` glide functions call). |
 | `needs_render()` | Something visible changed since the last `fill_frame`. |
 | `close()` | Hang up and stop notifying while other handles live on (dropping the last handle does the same). |
