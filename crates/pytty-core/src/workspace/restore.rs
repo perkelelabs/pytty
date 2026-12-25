@@ -205,7 +205,6 @@ struct CheckpointJob {
     restore_commands: bool,
     skip: Vec<String>,
     skip_commands: Vec<String>,
-    shared: Vec<SavedShared>,
 }
 
 struct CheckpointShared {
@@ -543,7 +542,6 @@ fn resolve_checkpoint_job(
         restore_commands,
         skip,
         skip_commands,
-        shared,
     } = job;
     let total_deadline = Instant::now() + checkpoint_query_budget(panes.len());
     let mut prepared: HashMap<PaneId, (Option<String>, Option<f32>, PreparedPane)> =
@@ -726,7 +724,6 @@ fn resolve_checkpoint_job(
         restart: false,
         windows: saved_windows,
         hotkey: None,
-        shared,
     })
 }
 
@@ -767,20 +764,6 @@ pub struct SavedSession {
     /// The hotkey window, only in the file of a restart.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hotkey: Option<SavedHotkey>,
-    /// The spaces of each machine as pytty and the machine had them last (ADR 0041): what is
-    /// different in `windows` is a change of the user here.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub shared: Vec<SavedShared>,
-}
-
-/// The shared spaces of a machine.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct SavedShared {
-    /// None: this computer.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub machine: Option<String>,
-    /// The document, JSON.
-    pub spaces: String,
 }
 
 /// The hotkey window at a restart: it waits for the first press of the hotkey.
@@ -1261,13 +1244,6 @@ impl Workspace {
         }
     }
 
-    fn saved_shared(&self) -> Vec<SavedShared> {
-        let saved = self.shared.saved().into_iter();
-        saved
-            .map(|(machine, spaces)| SavedShared { machine, spaces })
-            .collect()
-    }
-
     fn build_checkpoint_job(&self) -> Option<CheckpointJob> {
         let saved_windows = self.saved_windows();
         if saved_windows.is_empty() {
@@ -1366,13 +1342,11 @@ impl Workspace {
             restore_commands: self.config.restore.commands,
             skip: self.config.restore.skip.clone(),
             skip_commands: self.config.restore.skip_commands.clone(),
-            shared: self.saved_shared(),
         })
     }
 
     pub(crate) fn save_to(&self, dir: Option<&Path>) -> io::Result<()> {
         self.checkpoint.cancel_and_wait();
-        self.shared.end();
         let saved = dir.map_or(Ok(()), |dir| self.save_or_forget(dir));
         self.end_attached_sessions();
         saved
@@ -1447,7 +1421,6 @@ impl Workspace {
             restart,
             windows,
             hotkey,
-            shared: self.saved_shared(),
         };
         for (name, bytes) in &snapshots {
             crate::config::write_private(&dir.join(name), bytes)?;
@@ -1874,9 +1847,7 @@ impl Workspace {
         dir: &Path,
         saved: SavedPane,
     ) -> Result<PaneId> {
-        let was = saved.tyttyy_host.clone().zip(saved.tyttyy_session.clone());
         let pane = self.reopen_pane(window, size, dir, saved)?;
-        self.restored_shared_pane(pane, was);
         Ok(pane)
     }
 
@@ -2289,8 +2260,6 @@ impl Workspace {
     fn restore_saved(&mut self, dir: &Path, saved: SavedSession) -> Result<Vec<WindowId>> {
         // `default`: a new window that keeps its state.
         let last = self.config.restore.window_frame == RestoredFrame::Last || saved.restart;
-        let shared = saved.shared.into_iter();
-        self.shared.restore(shared.map(|s| (s.machine, s.spaces)));
         let mut opened = Vec::new();
         let mut first_err = None;
         for mut window in saved.windows {
@@ -3404,7 +3373,6 @@ mod tests {
             version: VERSION,
             restart: true,
             windows: vec![window.clone()],
-            shared: Vec::new(),
             hotkey: Some(SavedHotkey {
                 shown: true,
                 window,
@@ -4235,7 +4203,6 @@ mod tests {
             version: VERSION,
             restart: false,
             hotkey: None,
-            shared: Vec::new(),
             windows: vec![SavedWindow {
                 active_tab: 0,
                 font_size: cfg.font.size,
