@@ -73,6 +73,7 @@ impl Workspace {
     /// The network is there (again): connect to the machines now, not at the next attempt.
     pub fn reconnect_machines(&mut self) {
         self.connect_machines();
+        self.redial_members();
     }
 
     /// Whether the frontend shows machines ([`Workspace::set_shows_machines`]).

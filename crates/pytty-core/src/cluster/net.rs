@@ -112,6 +112,8 @@ pub(crate) struct Inner {
     refused: HashSet<String>,
     next_link: u64,
     stopped: bool,
+    /// Forget the waits after failed attempts.
+    dial_now: bool,
 }
 
 struct Link {
@@ -218,6 +220,7 @@ impl Node {
                 refused: HashSet::new(),
                 next_link: 0,
                 stopped: false,
+                dial_now: false,
                 settings,
             }),
             changed: Condvar::new(),
@@ -285,6 +288,12 @@ impl Node {
     /// Why this member is not connected with others, for people.
     pub fn problem(&self) -> Option<String> {
         self.shared.inner.lock().problem.clone()
+    }
+
+    /// The network is there (again): dial now, not at the next attempt.
+    pub fn dial_now(&self) {
+        self.shared.inner.lock().dial_now = true;
+        self.shared.changed.notify_all();
     }
 
     /// The network goes away for a moment.
@@ -449,6 +458,9 @@ fn keep(shared: &Arc<Shared>) {
         let now = Instant::now();
         let mut next = now + Duration::from_secs(10);
         if inner.active {
+            if std::mem::take(&mut inner.dial_now) {
+                retry.clear();
+            }
             let wanted = inner.to_dial();
             retry.retain(|address, _| wanted.contains(address));
             for address in wanted {

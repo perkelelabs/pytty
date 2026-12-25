@@ -125,6 +125,12 @@ impl Workspace {
         }
     }
 
+    pub(super) fn redial_members(&self) {
+        if let Some(node) = &self.shared.node {
+            node.dial_now();
+        }
+    }
+
     /// The other members that this one knows, by name.
     pub fn cluster_members(&self) -> Vec<ClusterMember> {
         let members = self.shared.node.iter().flat_map(|node| node.members());
