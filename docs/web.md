@@ -95,7 +95,7 @@ The terminals of `tyttyy spawn`, and those that a pytty on another computer open
 
 Add the page to the home screen: it then opens without the bars of the browser.
 
-- Swipe left or right: the next pane. All panes of all spaces of the machine are in one row.
+- Swipe left or right: the next pane, which moves along with the finger. All panes of all spaces of the machine are in one row.
 - The button at the top left or the title: machines, spaces and agents. It has a colour when an agent
   waits for you.
 - `+`: a new agent (`agent` of `[web]`) on the machine that shows; the box with a plus: a new terminal.
@@ -103,6 +103,7 @@ Add the page to the home screen: it then opens without the bars of the browser.
 - With an agent, the keys are: the previous and the next message of yours, Esc, arrows, Enter,
   paste, Backspace, Ctrl+Enter, Shift+Tab, Tab, Ctrl+C and Ctrl+O. With a shell, those of a shell.
   The arrows and Backspace repeat while you hold them.
+- In a program with the whole screen, as vim or less, each character goes to the program at once.
 - Backspace of the keyboard of the phone deletes in the terminal when the field is empty, also held.
 - A tap opens a link. A long press selects a word, and then a drag selects more; Copy, Paste and
   Select All are above.

@@ -4,7 +4,7 @@ import { $, ask, closeMenu, dialog, el, icon, iconButton, menu, onDialogClosed, 
 import { connect, get, send } from "./link.js";
 import * as panes from "./panes.js";
 import { focusInput, startInput } from "./input.js";
-import { showHand, startHand } from "./hand.js";
+import { keepDraft, paintTitle, showHand, startHand } from "./hand.js";
 import { showScroll } from "./scroll.js";
 import { copy, paste, readClipboard } from "./clipboard.js";
 
@@ -176,18 +176,24 @@ function drawTop() {
   if (active && S.scrolledTo !== S.focus) { active.scrollIntoView({ block: "nearest", inline: "nearest" }); S.scrolledTo = S.focus; }
 }
 
-function drawHandTop(top) {
-  const here = S.row.findIndex((place) => place.pane === S.focus);
-  const place = S.row[here];
+/** The two lines of the title of a phone, for a place in the row of the panes. */
+export function placeText(at) {
+  const place = S.row[at];
   const machine = S.machines.find((machine) => machine.active)?.name;
+  return [place?.title ?? "pytty",
+    [machine, place?.space, S.row.length > 1 ? `${at + 1}/${S.row.length}` : null].filter(Boolean).join(" · ")];
+}
+
+function drawHandTop(top) {
+  const [title, about] = placeText(S.row.findIndex((place) => place.pane === S.focus));
   const waits = S.agents.some((agent) => agent.urgent && agent.pane !== S.focus);
   const lists = iconButton("sidebar-show", "Machines, spaces and agents", openDrawer, waits ? ".on" : "");
   top.replaceChildren(lists,
-    el("div", { id: "place", onclick: openDrawer }, el("b", {}, place?.title ?? "pytty"),
-      el("small", {}, [machine, place?.space, S.row.length > 1 ? `${here + 1}/${S.row.length}` : null].filter(Boolean).join(" · "))),
+    el("div", { id: "place", onclick: openDrawer }, el("b", {}, title), el("small", {}, about)),
     ...(S.new_agent ? [iconButton("list-add", "New Agent", newAgent)] : []),
     iconButton("tab-new", "New Terminal", () => run("new_tab")),
     iconButton("open-menu", "Main Menu", mainMenu));
+  paintTitle();
 }
 
 // The sidebar
@@ -236,7 +242,7 @@ function drawSidebar() {
       (d.tab ? send("tab_to_space", { tab: d.tab, space: space.id }) : send("move_space", { space: d.space, index })));
     return row;
   });
-  parts.push(heading("spaces", isHand() ? el("button", { onclick: () => run("new_space") }, "+ new") : null),
+  parts.push(heading("spaces", isHand() ? el("button", { onclick: () => { run("new_space"); closeDrawer(); } }, "+ new") : null),
     el("div.list.spaces", { "data-list": "spaces" }, spaces), el("div.rule"));
   const priority = S.sort === "priority";
   const agents = [];
@@ -410,6 +416,12 @@ function found({ status }) {
 let moving = null;
 const messages = {
   state({ state }) {
+    if (S.server && state.server && state.server !== S.server) {
+      // pytty started again, perhaps as another version with another page.
+      keepDraft();
+      location.reload();
+      return;
+    }
     Object.assign(S, state);
     draw(state);
   },
@@ -527,6 +539,7 @@ function fitKeyboard() {
   const writes = isHand() && !!document.activeElement?.matches("textarea, input:not([type=checkbox])");
   const covered = writes || innerHeight - view.height > 80;
   scrollTo(0, 0);
+  document.body.classList.toggle("tight", covered && view.height < 260);
   const root = document.documentElement.style;
   root.setProperty("--height", covered ? `${view.height}px` : "100dvh");
   root.setProperty("--bottom", innerHeight - view.height > 80 || (writes && view.height < screen.height * 0.75) ? "0px" : "env(safe-area-inset-bottom)");

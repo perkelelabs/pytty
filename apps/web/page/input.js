@@ -63,7 +63,7 @@ function onKeyDown(event) {
   send("key", keyMessage(event, event.repeat ? "repeat" : "press"));
 }
 
-function typed(text) {
+export function typed(text) {
   if (!text) return;
   if (/[\r\n]/.test(text)) send("paste", { pane: S.focus, text });
   else send("key", { pane: S.focus, action: "press", code: "Unidentified", mods: 0, consumed: 0, text, plain: "" });

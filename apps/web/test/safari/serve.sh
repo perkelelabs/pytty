@@ -6,7 +6,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../../../.."
 name=pytty-web-safari
 port=${2:-18474}
-docker rm -f "$name-relay" "$name" >/dev/null 2>&1 || true
+for each in "$name-relay" "$name"; do docker rm -f "$each" >/dev/null 2>&1 || true; done
 [[ ${1:-start} == start ]] || exit 0
 security=()
 [[ -f /sys/fs/selinux/enforce ]] && security=(--security-opt label=disable)

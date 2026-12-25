@@ -82,6 +82,12 @@ impl Workspace {
         self.last_used().map(|w| w.id)
     }
 
+    /// A frontend without a screen has a window that only keeps the tabs: it gives no terminal
+    /// a size. A terminal that no view shows then keeps the size of the last one that did.
+    pub fn set_windows_unseen(&mut self) {
+        self.windows_unseen = true;
+    }
+
     /// `pane` has room for `size` in `view`. The session gets it while `view` is the last used
     /// one that shows the pane; else when it becomes that.
     pub fn set_view_size(&mut self, view: WindowId, pane: PaneId, size: GridSize) -> Result<()> {
@@ -331,7 +337,12 @@ impl Workspace {
 
     fn fit_session(&mut self, pane: PaneId) -> Result<()> {
         let shows = |w: &&Window| {
-            w.kind != ViewKind::Hidden && {
+            let seen = match w.kind {
+                ViewKind::Window => !self.windows_unseen,
+                ViewKind::View => true,
+                ViewKind::Hidden => false,
+            };
+            seen && {
                 let layout = &w.layout;
                 !layout.is_empty() && (layout.active_tab().contains(pane) || layout.is_pinned(pane))
             }
@@ -532,6 +543,21 @@ mod tests {
         ws.set_window_focused(window, false);
         ws.set_window_focused(window, true);
         assert_eq!(size(&ws), wide);
+    }
+
+    #[test]
+    fn a_window_that_nobody_sees_gives_no_size() {
+        let mut ws = workspace();
+        ws.set_windows_unseen();
+        let window = ws.open_window(None).unwrap();
+        let pane = ws.focused_pane(window).unwrap();
+        let phone = ws.open_view().unwrap();
+        let small = GridSize::new(40, 20);
+        ws.use_view(phone);
+        ws.set_view_size(phone, pane, small).unwrap();
+        ws.perform(Action::NewTab, pane).unwrap();
+        assert_ne!(ws.focused_pane(phone), Some(pane));
+        assert_eq!(ws.session(pane).unwrap().pane_size(), small);
     }
 
     /// Without a window (pytty as a server), and back.

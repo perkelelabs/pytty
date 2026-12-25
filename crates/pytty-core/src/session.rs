@@ -1992,6 +1992,11 @@ impl Session {
         self.shared.vt.lock().mouse_tracking()
     }
 
+    /// The program has the whole screen (the alternate screen), as an editor or a pager.
+    pub fn is_full_screen(&self) -> bool {
+        self.shared.vt.lock().alt_screen()
+    }
+
     /// Start a glide after the fingers lifted from a touchpad, from their velocity in lines
     /// per second (negative: up). The view then slows down as in GTK. Returns whether a
     /// glide started: not below 4 lines per second. Call [`Session::scroll_glide_tick`] on
