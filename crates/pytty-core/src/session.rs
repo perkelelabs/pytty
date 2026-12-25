@@ -1614,6 +1614,15 @@ impl Session {
         master.tyttyy_identity()
     }
 
+    /// The connection to the `tyttyy` that has the session, and its id there: for requests about
+    /// the session, which wait and so are not for the UI thread.
+    pub fn tyttyy_connection(&self) -> Option<(Arc<pytty_pty::tyttyy::TyttyyConnection>, String)> {
+        let Program::Pty { master, .. } = &self.program else {
+            return None;
+        };
+        master.tyttyy_connection()
+    }
+
     /// If backed by a live (not yet exited) `tyttyy` session, return `(host, session_id)`.
     pub fn tyttyy_running_identity(&self) -> Option<(String, String)> {
         let Program::Pty { master, child, .. } = &self.program else {

@@ -8,12 +8,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use pytty_core::frame_types::wire::{self, Images, Sent};
 use pytty_core::{
-    AppUi, Appearance, Axis, CellPoint, ClipboardTarget, CloseRequestId, Event, Frame, FrameReader,
-    GridSize, KeyAction, KeyCode, KeyEvent, LayoutRects, Mods, MouseAction, MouseButton,
-    MouseEvent, MouseOutcome, PaneId, PaneRect, PasteOutcome, Rect, SELECTION_AUTOSCROLL_INTERVAL,
-    Scroll, SearchCase, SearchQuery, SearchStatus, SpaceId, SpawnOptions, SplitId, TabId,
-    TabMoveState, WindowId, Workspace, WorkspaceEvent,
+    AgentPaneState, AppUi, Appearance, Axis, CellPoint, ClipboardTarget, CloseRequestId, Event,
+    Frame, FrameReader, GridSize, KeyAction, KeyCode, KeyEvent, LayoutRects, Mods, MouseAction,
+    MouseButton, MouseEvent, MouseOutcome, PaneId, PaneRect, PasteOutcome, Rect,
+    SELECTION_AUTOSCROLL_INTERVAL, Scroll, SearchCase, SearchQuery, SearchStatus, SpaceId,
+    SpawnOptions, SplitId, TabId, TabMoveState, WindowId, Workspace, WorkspaceEvent,
 };
+use pytty_read::{Agent, Key, Reader, Session, Source};
 use serde_json::{Map, Value, json};
 
 use crate::access::Machines;
@@ -77,6 +78,8 @@ struct Client {
     behind: HashSet<PaneId>,
     frames: u32,
     state: Map<String, Value>,
+    /// The conversations that the client reads in the place of their terminals.
+    readers: HashMap<PaneId, Reader>,
 }
 
 impl Client {
@@ -194,6 +197,24 @@ fn search_status(status: &SearchStatus) -> Value {
     })
 }
 
+fn press(ws: &mut Workspace, pane: PaneId, key: Key) {
+    let code = match key {
+        Key::Up => KeyCode::ArrowUp,
+        Key::Down => KeyCode::ArrowDown,
+        Key::Enter => KeyCode::Enter,
+    };
+    for action in [KeyAction::Press, KeyAction::Release] {
+        let event = KeyEvent {
+            action,
+            code,
+            ..KeyEvent::default()
+        };
+        if let Err(err) = ws.key(pane, &event) {
+            log::warn!("the answer to an agent: {err}");
+        }
+    }
+}
+
 fn glide_ends(result: pytty_core::Result<bool>) -> bool {
     !result.unwrap_or(false)
 }
@@ -273,6 +294,7 @@ impl App {
                         behind: HashSet::new(),
                         frames: 0,
                         state: Map::new(),
+                        readers: HashMap::new(),
                     };
                     self.clients.insert(id, client);
                 }
@@ -313,6 +335,48 @@ impl App {
     /// The client that the user uses now; `None` when it is a window of the app.
     fn current(&self, ws: &Workspace) -> Option<ClientId> {
         self.client_of(ws.current_view()?)
+    }
+
+    fn reader(&self, client: ClientId, pane: Option<PaneId>) -> Option<&Reader> {
+        self.client(client)?.readers.get(&pane?)
+    }
+
+    /// The conversation of the agent in `pane`.
+    fn open_reader(&self, ws: &Workspace, client: ClientId, pane: PaneId) -> Option<Reader> {
+        let agent = Agent::named(&ws.agent_pane(pane)?.name)?;
+        // The machine and the session are those of the pane, whatever its space says.
+        let source = ws.session(pane)?.tyttyy_connection();
+        let source = source
+            .map(|(connection, id)| -> Box<dyn Source> { Box::new(Session { connection, id }) });
+        let outputs = self.client(client)?.outputs.clone();
+        Some(Reader::open(pane.get(), agent, source, move |value| {
+            let _ = outputs.send(Output::Json(value));
+        }))
+    }
+
+    /// The text of a terminal goes to those who read its conversation, and what they chose to
+    /// the terminal.
+    fn read_screen(&self, ws: &mut Workspace, pane: PaneId) {
+        let readers = self.clients.values().filter_map(|c| c.readers.get(&pane));
+        let readers: Vec<&Reader> = readers.collect();
+        if readers.is_empty() {
+            return;
+        }
+        let blocked = (ws.agent_pane(pane)).is_some_and(|a| a.state == AgentPaneState::Blocked);
+        let Some(session) = ws.session(pane) else {
+            return;
+        };
+        let columns = session.size().cols.into();
+        let text = session.text(false).unwrap_or_default();
+        let all = readers.iter().any(|reader| reader.wants_text());
+        let all = all.then(|| session.text(true).unwrap_or_default());
+        let keys: Vec<Key> = readers
+            .iter()
+            .filter_map(|reader| reader.screen(&text, all.as_deref(), columns, blocked))
+            .collect();
+        for key in keys {
+            press(ws, pane, key);
+        }
     }
 
     fn send(&self, client: ClientId, value: Value) {
@@ -453,6 +517,34 @@ impl App {
                     let text = format!("{} ", dropped.text);
                     let result = ws.paste(pane, &text);
                     self.check(client, result);
+                }
+            }
+            "read" => {
+                if let Some(pane) = pane {
+                    let reader = (message["open"] == true)
+                        .then(|| self.open_reader(ws, client, pane))
+                        .flatten();
+                    if let Some(client) = self.clients.get_mut(&client) {
+                        // The old one ends before the new one sends anything.
+                        client.readers.remove(&pane);
+                        client.readers.extend(reader.map(|reader| (pane, reader)));
+                    }
+                    self.read_screen(ws, pane);
+                }
+            }
+            "read_older" => {
+                if let Some(reader) = self.reader(client, pane) {
+                    reader.older();
+                }
+            }
+            "read_answer" => {
+                let choices = message["choices"].as_array().into_iter().flatten();
+                let choices: Vec<&str> = choices.filter_map(Value::as_str).collect();
+                let to = message["to"].as_u64().unwrap_or(u64::MAX) as usize;
+                let reader = self.reader(client, pane);
+                let key = reader.and_then(|reader| reader.answer(&choices, to));
+                if let (Some(key), Some(pane)) = (key, pane) {
+                    press(ws, pane, key);
                 }
             }
             "compose" => {
@@ -953,12 +1045,13 @@ impl App {
     }
 
     /// Reads the new contents of the panes that a client shows and can take now.
-    fn fill(&mut self, ws: &Workspace) {
+    fn fill(&mut self, ws: &mut Workspace) {
         let next = self.drawn + FRAME_INTERVAL;
         let early = Instant::now() < next;
         let mut later = false;
         let takers = self.clients.values().filter(|c| c.frames < MAX_FRAMES);
         let wanted: HashSet<PaneId> = takers.flat_map(Client::shows).collect();
+        let mut changed_text = Vec::new();
         for pane in wanted {
             let Some(session) = ws.session(pane) else {
                 continue;
@@ -984,6 +1077,7 @@ impl App {
                     for client in self.clients.values_mut().filter(shows) {
                         client.behind.insert(pane);
                     }
+                    changed_text.push(pane);
                 }
             }
             for client in self.clients.values_mut() {
@@ -991,6 +1085,9 @@ impl App {
                     client.behind.insert(pane);
                 }
             }
+        }
+        for pane in changed_text {
+            self.read_screen(ws, pane);
         }
         if later {
             self.wake.at(next.max(Instant::now() + FRAME_INTERVAL / 2));

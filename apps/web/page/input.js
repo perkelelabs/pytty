@@ -6,11 +6,12 @@ import { eventContents } from "./clipboard.js";
 import { send } from "./link.js";
 import * as panes from "./panes.js";
 import { focusedPane, isHand, paneMenu, S } from "./main.js";
+import { focusReading } from "./reading.js";
 
 const input = $("input");
 
 export function focusInput() {
-  if (isHand() || document.querySelector("dialog[open]")) return;
+  if (isHand() || document.querySelector("dialog[open]") || focusReading()) return;
   input.focus({ preventScroll: true });
 }
 
@@ -136,7 +137,7 @@ function startMouse() {
     return at;
   };
   area.addEventListener("pointerdown", (event) => {
-    if (event.pointerType === "touch" || event.target.closest(".bar, .divider, a")) return;
+    if (event.pointerType === "touch" || event.target.closest(".bar, .divider, a, .read")) return;
     const at = panes.at(event);
     if (!at) return;
     event.preventDefault();
@@ -153,7 +154,7 @@ function startMouse() {
   });
   let last = "";
   area.addEventListener("pointermove", (event) => {
-    if (event.pointerType === "touch") return;
+    if (event.pointerType === "touch" || (!held && event.target.closest(".read"))) return;
     const at = panes.at(event, held?.pane);
     if (!at) return;
     const cell = `${at.pane} ${at.col} ${at.row} ${event.ctrlKey}`;
@@ -172,7 +173,7 @@ function startMouse() {
   area.addEventListener("pointerup", release);
   area.addEventListener("pointercancel", release);
   area.addEventListener("contextmenu", (event) => {
-    if (event.target.closest(".bar, a")) return;
+    if (event.target.closest(".bar, a, .read")) return;
     event.preventDefault();
     const at = panes.at(event);
     if (!at || isHand()) return;
@@ -180,6 +181,7 @@ function startMouse() {
     if (!takes) paneMenu(event, at.pane);
   });
   area.addEventListener("wheel", (event) => {
+    if (event.target.closest(".read")) return;
     const at = panes.at(event);
     event.preventDefault();
     if (!at) return;
@@ -202,6 +204,7 @@ export function startInput() {
   addEventListener("keydown", (event) => {
     if (document.activeElement !== document.body || isHand()) return;
     focusInput();
+    if (document.activeElement !== input) return;
     onKeyDown(event);
   });
 }

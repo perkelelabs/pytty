@@ -7,6 +7,7 @@ import { focusInput, startInput } from "./input.js";
 import { keepDraft, paintTitle, showHand, startHand } from "./hand.js";
 import { showScroll } from "./scroll.js";
 import { copy, paste, readClipboard } from "./clipboard.js";
+import { agentOf, readAgain, readNews, reads, showReading, toggleReading } from "./reading.js";
 
 /** The state of the server's window. */
 export const S = {};
@@ -42,6 +43,14 @@ async function actionItems(ids, pane = S.focus) {
       checked: toggles ? action.checked : undefined, run: () => { run(id, pane); focusInput(); },
     };
   });
+}
+
+/** Changes between the terminal of an agent and its conversation. */
+function readButton() {
+  const pane = focusedPane();
+  if (!agentOf(pane)) return [];
+  const now = reads(pane);
+  return [iconButton("chat", now ? "Show the Terminal" : "Show the Conversation", () => { toggleReading(); drawTop(); focusInput(); }, now ? ".on" : "")];
 }
 
 const newAgent = () => { send("new_agent", { pane: S.focus }); closeDrawer(); focusInput(); };
@@ -165,6 +174,7 @@ function drawTop() {
     iconButton("sidebar-show", S.sidebar.shown ? "Hide Spaces" : "Show Spaces", () => run("toggle_sidebar"), S.sidebar.shown ? ".on" : ""),
     iconButton("folder-new", "New Space", () => { run("new_space"); focusInput(); }),
     iconButton("tab-new", "New Tab", () => { run("new_tab"); focusInput(); }),
+    ...readButton(),
     ...(S.new_agent ? [iconButton("list-add", "New Agent", newAgent)] : []),
     tabs,
     el("button.flat", { title: "Activity", ariaLabel: "Activity", tabIndex: -1, onclick: () => palette("activity") },
@@ -190,6 +200,7 @@ function drawHandTop(top) {
   const lists = iconButton("sidebar-show", "Machines, spaces and agents", openDrawer, waits ? ".on" : "");
   top.replaceChildren(lists,
     el("div", { id: "place", onclick: openDrawer }, el("b", {}, title), el("small", {}, about)),
+    ...readButton(),
     ...(S.new_agent ? [iconButton("list-add", "New Agent", newAgent)] : []),
     iconButton("tab-new", "New Terminal", () => run("new_tab")),
     iconButton("open-menu", "Main Menu", mainMenu));
@@ -453,6 +464,10 @@ const messages = {
     else if (ui === "rename_space") renameSpace(space);
     else settings();
   },
+  read: readNews,
+  read_older: readNews,
+  read_status: readNews,
+  read_text: readNews,
   show_find: ({ pane }) => find(pane),
   found,
   composer() { document.querySelector("#write textarea")?.focus(); },
@@ -505,6 +520,7 @@ function draw(changes) {
       gone: (id) => !alive.has(id) && !S.layout.panes.some((pane) => pane.id === id),
     });
     showHand();
+    showReading();
   }
   if (has("focus", "server")) {
     sessionStorage.setItem("server", S.server);
@@ -570,6 +586,7 @@ async function start() {
       $("lost").hidden = true;
       panes.forget();
       if (S.look) sendView();
+      readAgain();
       if (document.hasFocus()) send("focus");
     },
     lost() { $("lost").hidden = false; },

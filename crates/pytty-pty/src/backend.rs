@@ -84,6 +84,15 @@ impl AnyMaster {
         }
     }
 
+    pub(crate) fn tyttyy_connection(
+        &self,
+    ) -> Option<(std::sync::Arc<crate::tyttyy::TyttyyConnection>, String)> {
+        match self {
+            Self::ConPty(_) => None,
+            Self::Tyttyy(master) => Some(master.connection()),
+        }
+    }
+
     pub(crate) fn tyttyy_identity(&self) -> Option<(String, String)> {
         match self {
             Self::ConPty(_) => None,
