@@ -1689,6 +1689,7 @@ pub(crate) struct ClosedSpace {
 }
 
 /// A space as [`WindowLayout::arrange`] makes it.
+#[allow(dead_code)]
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ArrangedSpace {
     /// The id of a space of the window, or a new one.
@@ -1974,6 +1975,7 @@ impl WindowLayout {
     /// space and about its place there. The window shows the same tab as before when it is
     /// still there, and each space keeps its active tab. `false` when nothing changes, and
     /// when no tab would be left.
+    #[allow(dead_code)]
     pub(crate) fn arrange(
         &mut self,
         machine: Option<&str>,
