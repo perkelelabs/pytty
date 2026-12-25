@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use parking_lot::{Condvar, Mutex};
 
-use crate::{ExitStatus, ProcessInfo, Pty, PtyMaster, PtyReader, PtySize, PtyWriter};
+use crate::{ExitStatus, InputSource, ProcessInfo, Pty, PtyMaster, PtyReader, PtySize, PtyWriter};
 
 #[cfg(unix)]
 mod migrate;
@@ -36,11 +36,13 @@ mod transport;
 use transport::{Input, Process};
 
 pub const PROTOCOL_MAJOR: u16 = 1;
-pub const PROTOCOL_MINOR: u16 = 3;
+pub const PROTOCOL_MINOR: u16 = 4;
 /// First minor version supporting live session migration (`adopt` / `handoff`).
 pub const MIGRATE_MINOR: u16 = 1;
 /// First minor version supporting `ProcessInfo` and `child_pid` on `Attached`.
 pub const PROCESS_INFO_MINOR: u16 = 2;
+/// First minor version that takes [`InputSource::Terminal`] apart from the input of the user.
+pub const ANSWER_MINOR: u16 = 4;
 const MAX_FRAME: usize = 64 << 20;
 /// `SIGHUP` on every system that `tyttyy` runs on (this side can be Windows).
 const SIGHUP: i32 = 1;
@@ -581,7 +583,7 @@ struct SessionStreamState {
     echo_enabled: bool,
     last_input_ack: u64,
     role: Role,
-    unacked_inputs: VecDeque<(u64, Vec<u8>)>,
+    unacked_inputs: VecDeque<UnackedInput>,
     exit_status: Option<ExitStatus>,
     foreground: Option<String>,
     foreground_pid: u32,
@@ -589,6 +591,13 @@ struct SessionStreamState {
     cwd: Option<String>,
     size: PtySize,
     last_proc_refresh: Option<Instant>,
+}
+
+#[derive(Clone)]
+struct UnackedInput {
+    seq: u64,
+    source: InputSource,
+    data: Vec<u8>,
 }
 
 struct SessionBridge {
@@ -1180,7 +1189,7 @@ impl TyttyyConnection {
                 if child_pid != 0 {
                     bridge.child_pid.store(child_pid, Ordering::Relaxed);
                 }
-                let to_replay: Vec<(u64, Vec<u8>)> = {
+                let to_replay: Vec<UnackedInput> = {
                     let mut st = bridge.state.lock();
                     st.role = eff_role;
                     st.echo_enabled = echo_enabled;
@@ -1196,14 +1205,14 @@ impl TyttyyConnection {
                     if !replay.is_empty() {
                         st.chunks.push_back(replay);
                     }
-                    st.unacked_inputs.retain(|(seq, _)| *seq > ack);
+                    st.unacked_inputs.retain(|input| input.seq > ack);
                     let replay_inputs = st.unacked_inputs.iter().cloned().collect();
                     st.size = size;
                     bridge.cv.notify_all();
                     replay_inputs
                 };
-                for (seq, data) in to_replay {
-                    let _ = self.send_input(&bridge.id, seq, &data);
+                for input in to_replay {
+                    let _ = self.send_input(&bridge.id, input.seq, input.source, &input.data);
                 }
                 if eff_role == Role::Writer && size.cols > 0 && size.rows > 0 && server_size != size
                 {
@@ -1245,7 +1254,7 @@ impl TyttyyConnection {
                 st.echo_enabled = echo_enabled;
                 if input_ack > st.last_input_ack {
                     st.last_input_ack = input_ack;
-                    st.unacked_inputs.retain(|(s, _)| *s > input_ack);
+                    st.unacked_inputs.retain(|input| input.seq > input_ack);
                 }
                 if !data.is_empty() {
                     st.chunks.push_back(data);
@@ -1264,7 +1273,7 @@ impl TyttyyConnection {
                 st.echo_enabled = echo_enabled;
                 if input_ack > st.last_input_ack {
                     st.last_input_ack = input_ack;
-                    st.unacked_inputs.retain(|(s, _)| *s > input_ack);
+                    st.unacked_inputs.retain(|input| input.seq > input_ack);
                 }
             }
             Reply::Resync {
@@ -1474,12 +1483,23 @@ impl TyttyyConnection {
         self.send_raw(8, 0, &e.0)
     }
 
-    fn send_input(self: &Arc<Self>, session: &str, seq: u64, data: &[u8]) -> io::Result<()> {
+    fn send_input(
+        self: &Arc<Self>,
+        session: &str,
+        seq: u64,
+        source: InputSource,
+        data: &[u8],
+    ) -> io::Result<()> {
+        let answers = self.server_minor.load(Ordering::Relaxed) >= ANSWER_MINOR;
+        let tag = match source {
+            InputSource::Terminal if answers => 18,
+            _ => 6,
+        };
         let mut e = Enc::new();
         e.str(session);
         e.u64(seq);
         e.bytes(data);
-        self.send_raw(6, 0, &e.0)
+        self.send_raw(tag, 0, &e.0)
     }
 
     pub fn sessions(self: &Arc<Self>) -> io::Result<Vec<SessionSummary>> {
@@ -1787,10 +1807,8 @@ impl TyttyyWriter {
             bridge: self.bridge.clone(),
         })
     }
-}
 
-impl Write for TyttyyWriter {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+    pub(crate) fn send(&self, buf: &[u8], source: InputSource) -> io::Result<usize> {
         if buf.is_empty() {
             return Ok(0);
         }
@@ -1800,20 +1818,24 @@ impl Write for TyttyyWriter {
             if st.role != Role::Writer {
                 return Ok(buf.len());
             }
-            st.unacked_inputs.push_back((seq, buf.to_vec()));
+            st.unacked_inputs.push_back(UnackedInput {
+                seq,
+                source,
+                data: buf.to_vec(),
+            });
             if st.unacked_inputs.len() > 512 {
                 st.unacked_inputs.pop_front();
             }
         }
-        match self.bridge.conn.send_input(&self.bridge.id, seq, buf) {
+        match self
+            .bridge
+            .conn
+            .send_input(&self.bridge.id, seq, source, buf)
+        {
             // `reconnect` sends it again: an error here would end the writer of the pane.
             Err(err) if !self.bridge.conn.reconnects() => Err(err),
             _ => Ok(buf.len()),
         }
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
     }
 }
 

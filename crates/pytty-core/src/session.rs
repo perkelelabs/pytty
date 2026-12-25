@@ -9,7 +9,7 @@
 //! input and to capture render state in [`Session::fill_frame`].
 
 use std::collections::{HashMap, HashSet};
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -24,7 +24,9 @@ use parking_lot::{Condvar, Mutex, MutexGuard, RwLock};
 use pytty_frame::Frame;
 use pytty_frame::{BackgroundImage, ImageData, TIMESTAMP_COLUMNS};
 use pytty_pty::tyttyy::StatusReport;
-use pytty_pty::{Child, ExitStatus, ProcessInfo, PtyMaster, PtyReader, PtySize, PtyWriter};
+use pytty_pty::{
+    Child, ExitStatus, InputSource, ProcessInfo, PtyMaster, PtyReader, PtySize, PtyWriter,
+};
 use pytty_vt::{
     AccessibilityText, CellPoint, ClipboardTarget, CopyModeKey, CursorStyle, GridSize, KeyAction,
     KeyCode, KeyEvent, MatchPreview, Modes, Mods, MouseAction, MouseButton, MouseEvent, MouseShape,
@@ -1559,7 +1561,7 @@ impl Session {
     pub fn write(&self, bytes: &[u8]) {
         if !bytes.is_empty() {
             self.user_input();
-            self.send(bytes.to_vec());
+            self.send(bytes.to_vec(), InputSource::User);
         }
     }
 
@@ -1603,7 +1605,7 @@ impl Session {
                         .send_after(enter_bytes, Duration::from_millis(50));
                 }
             } else {
-                self.send(enter_bytes);
+                self.send(enter_bytes, InputSource::User);
             }
             if changed || !normalized.is_empty() {
                 self.shared.mark_dirty();
@@ -1613,15 +1615,16 @@ impl Session {
     }
 
     /// Bytes that answer the program (focus reports, clipboard reads): not input of the
-    /// user ([`Session::had_input`]).
+    /// user ([`Session::had_input`]), and only one of the clients of a `tyttyy` session sends it.
+    /// Not mouse reports: those are what the user does.
     fn reply(&self, bytes: &[u8]) {
         if !bytes.is_empty() {
-            self.send(bytes.to_vec());
+            self.send(bytes.to_vec(), InputSource::Terminal);
         }
     }
 
     /// [`Session::write`] without a copy.
-    fn send(&self, bytes: Vec<u8>) {
+    fn send(&self, bytes: Vec<u8>, source: InputSource) {
         if self.shared.tmux.lock().is_none() {
             if let Program::Pty { master, .. } = &self.program
                 && let Some(echo) = master.tyttyy_echo_state()
@@ -1632,7 +1635,7 @@ impl Session {
                 pe.on_input(seq, &bytes, Instant::now());
                 self.shared.set_dirty();
             }
-            self.input.send(bytes);
+            self.input.send_from(bytes, source);
         }
     }
 
@@ -1743,7 +1746,7 @@ impl Session {
         self.user_input();
         // Before the bytes: the program can answer them at once, and that result is new.
         self.end_seen(StatusTracker::seen);
-        self.send(bytes.to_vec());
+        self.send(bytes.to_vec(), InputSource::User);
         if changed {
             self.shared.mark_dirty();
         }
@@ -1785,7 +1788,7 @@ impl Session {
         self.user_input();
         // Before the bytes: the program can answer them at once, and that result is new.
         self.end_seen(StatusTracker::seen);
-        self.send(bytes);
+        self.send(bytes, InputSource::User);
         // The echo renders when it arrives; only a moved view or an ended selection needs a
         // frame now.
         if changed {
@@ -4076,7 +4079,7 @@ fn process_output(
         if let Some(replies) = replies
             && !reply.is_empty()
         {
-            replies.send(reply);
+            replies.send_from(reply, InputSource::Terminal);
         }
         if let (Some(reporter), Some(modes)) = (reporter.as_deref_mut(), modes) {
             reporter.report(modes);
@@ -4243,6 +4246,7 @@ pub(crate) struct Input {
 
 struct WriteChunk {
     delay: Option<Duration>,
+    source: InputSource,
     bytes: Vec<u8>,
 }
 
@@ -4279,13 +4283,17 @@ impl Input {
 
     /// Write `bytes`: at once where it can, else after what is queued.
     pub(crate) fn send(&self, bytes: Vec<u8>) {
+        self.send_from(bytes, InputSource::User);
+    }
+
+    fn send_from(&self, bytes: Vec<u8>, source: InputSource) {
         let mut queue = self.queue.lock();
         let mut written = 0;
         if queue.pending == 0
             && let Some(direct) = &mut queue.direct
         {
             while written < bytes.len() {
-                match direct.try_write(&bytes[written..]) {
+                match direct.try_write(&bytes[written..], source) {
                     Ok(0) => break,
                     Ok(n) => written += n,
                     Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
@@ -4307,6 +4315,7 @@ impl Input {
             .tx
             .send(WriteChunk {
                 delay: None,
+                source,
                 bytes: rest,
             })
             .is_ok()
@@ -4326,6 +4335,7 @@ impl Input {
             .tx
             .send(WriteChunk {
                 delay: Some(delay),
+                source: InputSource::User,
                 bytes,
             })
             .is_ok()
@@ -4340,7 +4350,7 @@ fn write_loop(mut writer: PtyWriter, input: &Receiver<WriteChunk>, queue: &Mutex
         if let Some(delay) = chunk.delay {
             std::thread::sleep(delay);
         }
-        if writer.write_all(&chunk.bytes).is_err() {
+        if writer.write_all_from(&chunk.bytes, chunk.source).is_err() {
             break;
         }
         queue.lock().pending -= 1;

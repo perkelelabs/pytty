@@ -9,9 +9,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use pytty_core::{
-    Action, Config, Direction, FileToSend, GridSize, HostConfig, MachineLink, Notify, OwnMachine,
-    ProgramState, Session, SessionConfig, SpawnOptions, TabMoveState, Unavailable, Workspace,
-    WorkspaceEvent,
+    Action, Config, Direction, FileToSend, GridSize, HostConfig, MachineLink, Mods, MouseAction,
+    MouseButton, MouseEvent, Notify, OwnMachine, ProgramState, Session, SessionConfig,
+    SpawnOptions, TabMoveState, Unavailable, Workspace, WorkspaceEvent,
 };
 use pytty_pty::PtySize;
 use pytty_pty::tyttyy::{Role, TyttyyConnection};
@@ -995,7 +995,7 @@ fn input_after_a_pause_takes_the_size_back_from_another_client() {
         command: vec![
             "/bin/sh".into(),
             "-c".into(),
-            "echo SIZE_READY; while read -r l; do echo \"GOT:$l:$(stty size)\"; done".into(),
+            "printf '\\033[?1000h'; echo SIZE_READY; while read -r l; do echo \"GOT:$l:$(stty size)\"; done".into(),
         ],
         tyttyy: Some(serve()),
         ..SessionConfig::default()
@@ -1033,8 +1033,18 @@ fn input_after_a_pause_takes_the_size_back_from_another_client() {
     wait_for_text(&desktop, "GOT:one:40 110", Duration::from_secs(5));
 
     // A click for the program is input too, and is sent with the terminal locked.
-    desktop.write(b"\x1b[?1000h\n");
-    wait_for_text(&desktop, "GOT:", Duration::from_secs(5));
+    take(22);
+    thread::sleep(Duration::from_millis(1100));
+    let click = MouseEvent {
+        action: MouseAction::Press,
+        button: Some(MouseButton::Left),
+        mods: Mods::empty(),
+        x: 1.0,
+        y: 1.0,
+    };
+    desktop.mouse(&click).unwrap();
+    desktop.write(b"click\n");
+    wait_for_text(&desktop, "click:40 110", Duration::from_secs(5));
 
     // Input that goes on, and input to a pane that the user does not look at, leave the size.
     take(21);
@@ -1044,6 +1054,156 @@ fn input_after_a_pause_takes_the_size_back_from_another_client() {
     thread::sleep(Duration::from_millis(1100));
     desktop.write(b"three\n");
     wait_for_text(&desktop, "GOT:three:21 50", Duration::from_secs(5));
+}
+
+/// A program that writes what it gets to a file, and asks for the cursor, the kind of the
+/// terminal and the background color each time that there is a file `ask`.
+struct Asker(PathBuf);
+
+impl Asker {
+    fn command(&self) -> Vec<String> {
+        let script = format!(
+            "cd {}; stty raw -echo; exec 3<&0; cat <&3 >got & printf 'ready\\033[?1004h'; n=0
+             while :; do rm ask 2>/dev/null && n=$((n+1)) &&
+                 printf '\\033[6n\\033[c\\033]11;?\\033\\\\asked%d ' $n; sleep 0.02; done",
+            self.0.display()
+        );
+        vec!["/bin/sh".into(), "-c".into(), script]
+    }
+
+    fn got(&self) -> String {
+        std::fs::read_to_string(self.0.join("got")).unwrap()
+    }
+
+    /// What the program gets after question `n`, once `sessions` have seen it and answered.
+    fn ask(&self, n: usize, sessions: &[&Session]) -> String {
+        std::fs::write(self.0.join("got"), "").unwrap();
+        std::fs::write(self.0.join("ask"), "").unwrap();
+        for session in sessions {
+            wait_for_text(session, &format!("asked{n}"), Duration::from_secs(5));
+        }
+        thread::sleep(Duration::from_millis(400));
+        self.got().replace('\0', "")
+    }
+}
+
+/// How many cursor reports, kinds of terminal and colors are in `got`, and the first color.
+fn answers(got: &str) -> ([usize; 3], Option<&str>) {
+    let count = |text: &str| got.matches(text).count();
+    let cursors = (got.split("\x1b["))
+        .filter(|part| {
+            let digits = part.split('R').next().unwrap_or_default();
+            part.contains('R') && digits.bytes().all(|b| b.is_ascii_digit() || b == b';')
+        })
+        .count();
+    let color = got.split("]11;rgb:").nth(1).map(|rest| &rest[..14]);
+    ([cursors, count("\x1b[?"), count("]11;rgb:")], color)
+}
+
+struct Client {
+    session: Session,
+    pid: PathBuf,
+}
+
+impl Client {
+    /// Its connection breaks, and the program runs on.
+    fn leave(self) {
+        let pid = std::fs::read_to_string(&self.pid).unwrap();
+        unsafe { libc::kill(pid.trim().parse().unwrap(), libc::SIGKILL) };
+        thread::sleep(Duration::from_millis(500));
+    }
+}
+
+impl std::ops::Deref for Client {
+    type Target = Session;
+
+    fn deref(&self) -> &Session {
+        &self.session
+    }
+}
+
+fn asked_session(front: &str, asker: &Asker, id: Option<&str>, background: u8) -> Client {
+    let pid = asker.0.join(format!("pid-{background}"));
+    let serve = format!("echo $$ >{}; exec {front} serve", pid.display());
+    let transport = vec!["/bin/sh".into(), "-c".into(), serve];
+    let conn = TyttyyConnection::connect("local", transport).unwrap();
+    let mut config = SessionConfig {
+        size: GridSize::new(80, 24),
+        command: asker.command(),
+        tyttyy: Some(conn),
+        tyttyy_session: id.map(str::to_owned),
+        ..SessionConfig::default()
+    };
+    (config.theme.background.r, config.theme.background.g) = (background, 0);
+    config.theme.background.b = 0;
+    let session = Session::spawn(config, Arc::new(|| {})).unwrap();
+    wait_for_text(&session, "ready", Duration::from_secs(5));
+    Client { session, pid }
+}
+
+#[test]
+fn a_program_with_two_clients_gets_one_answer() {
+    let Ok(bin) = find_tyttyy_bin() else {
+        eprintln!("skipping: tyttyy binary not present");
+        return;
+    };
+    let state = TempState::new("answer");
+    let asker = Asker(state.dir.clone());
+    let one = asked_session(&bin, &asker, None, 0x11);
+    let (_, id) = one.tyttyy_identity().unwrap();
+    let two = asked_session(&bin, &asker, Some(&id), 0x22);
+    const ONE: ([usize; 3], Option<&str>) = ([1; 3], Some("1111/0000/0000"));
+    const TWO: ([usize; 3], Option<&str>) = ([1; 3], Some("2222/0000/0000"));
+
+    one.write(b"typed");
+    assert_eq!(answers(&asker.ask(1, &[&one, &two])), ONE);
+    two.write(b"typed");
+    assert_eq!(answers(&asker.ask(2, &[&one, &two])), TWO);
+    // The view that the user goes to reports the focus and answers from then on.
+    std::fs::write(state.dir.join("got"), "").unwrap();
+    one.focus(true);
+    two.focus(false);
+    thread::sleep(Duration::from_millis(300));
+    // The other one can say first that it lost the focus, but not after this.
+    assert!(asker.got().ends_with("\x1b[I"), "{:?}", asker.got());
+    assert_eq!(answers(&asker.ask(3, &[&one, &two])), ONE);
+    // The active one goes away, and comes back while the user is at the other.
+    one.leave();
+    assert_eq!(answers(&asker.ask(4, &[&two])), TWO);
+    let one = asked_session(&bin, &asker, Some(&id), 0x11);
+    two.write(b"typed");
+    assert_eq!(answers(&asker.ask(5, &[&one, &two])), TWO);
+}
+
+/// Sessions of a holder before 1.4 get all answers, as before. A client of an old server
+/// works too.
+#[test]
+fn answers_with_an_old_tyttyy() {
+    let (Ok(bin), Ok(old)) = (find_tyttyy_bin(), std::env::var("PYTTY_TYTTYY_OLD")) else {
+        eprintln!("skipping: PYTTY_TYTTYY_OLD is not set");
+        return;
+    };
+    let state = TempState::new("answer-old");
+    let asker = Asker(state.dir.clone());
+    let one = asked_session(&old, &asker, None, 0x11);
+    let (_, id) = one.tyttyy_identity().unwrap();
+    assert_eq!(answers(&asker.ask(1, &[&one])).0, [1; 3]);
+    let two = asked_session(&bin, &asker, Some(&id), 0x22);
+    assert_eq!(answers(&asker.ask(2, &[&one, &two])).0, [2; 3]);
+    one.leave();
+    assert_eq!(answers(&asker.ask(3, &[&two])).0, [1; 3]);
+    two.leave();
+    drop(state);
+
+    let state = TempState::new("answer-new");
+    let asker = Asker(state.dir.clone());
+    let two = asked_session(&bin, &asker, None, 0x22);
+    let (_, id) = two.tyttyy_identity().unwrap();
+    let one = asked_session(&old, &asker, Some(&id), 0x11);
+    let (all, _) = answers(&asker.ask(1, &[&one, &two]));
+    assert!(all.iter().all(|n| (1..=2).contains(n)), "{all:?}");
+    one.leave();
+    assert_eq!(answers(&asker.ask(2, &[&two])).0, [1; 3]);
 }
 
 /// A stand-in for ssh: `tyttyy serve` while the file `up` exists, and a broken connection

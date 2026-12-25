@@ -59,6 +59,16 @@ export function send(t, message = {}) {
   if (socket?.readyState === 1) socket.send(JSON.stringify({ t, ...message }));
 }
 
+/** For what the user did while the connection was away: a phone ends it when it shows
+ * something else over the page. `false` when it does not come back. */
+export async function sendLater(t, message) {
+  for (let tries = 0; !connected() && tries < 100; tries += 1) {
+    await new Promise((resolve) => { setTimeout(resolve, 200); });
+  }
+  send(t, message);
+  return connected();
+}
+
 /** Asks the server; the answer comes as a promise. */
 export function get(t, message = {}) {
   number += 1;

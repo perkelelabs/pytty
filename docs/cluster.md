@@ -96,6 +96,17 @@ A `RemoteStream` is like a `TcpStream`: `Read` and `Write` (also of a `&RemoteSt
 again after that. All streams of a connection together bring at most about 512 KiB ahead of what
 the terminals show, so a download does not stop the typing.
 
+Version 1.4 gives a program one answer although several computers show its terminal. Each pytty sends what its
+terminal says by itself (`InputSource::Terminal`: replies to queries, focus reports, the clipboard for OSC 52)
+apart from what the user does (`InputSource::User`: keys, pastes, mouse reports, the text of triggers).
+`tyttyy` passes on the first kind only from the pytty that was used last: the one that typed, got the focus or
+changed the size of the terminal. With several versions:
+
+| | |
+|---|---|
+| A session that started before the update of `tyttyy` | The program gets all answers until the session ends. vim can take the second one as keys |
+| A pytty or a `tyttyy` server before 1.4, and `tyttyy attach` | Its answers always reach the program |
+
 ## Configuration
 
 ```toml

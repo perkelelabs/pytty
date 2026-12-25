@@ -124,12 +124,111 @@ await phone.getByRole("button", { name: "Control C" }).tap();
 await type(phone, "echo key-row-$?");
 await check("the key row sends Control C", async () => (await text(phone)).includes("key-row-130"));
 
+// Paste. The clipboard is a stand-in: WebKit gives a test no permission for the real one, and
+// apps/web/test/safari has the one of iOS.
+const clipboard = (page, items) => page.evaluate((items) => {
+  const read = () => {
+    // As Safari: only in the call of the tap itself.
+    if (!items || !window.event?.isTrusted) return Promise.reject(new DOMException("no", "NotAllowedError"));
+    return Promise.resolve(items.map((item) => ({
+      types: Object.keys(item),
+      getType: async (type) => new Blob([type.startsWith("image/") ? Uint8Array.from(atob(item[type]), (c) => c.charCodeAt(0)) : item[type]], { type }),
+    })));
+  };
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { read, writeText: async () => {} } });
+}, items);
+const pasteKey = (page) => page.locator("#keys").getByRole("button", { name: "Paste" }).tap();
+const dot = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+async function pastes(page, where) {
+  await clipboard(page, [{ "text/plain": `echo one-line-${where}` }]);
+  await pasteKey(page);
+  await check(`paste: one line, ${where}`, async () => (await text(page)).includes(`echo one-line-${where}`));
+  await page.getByRole("button", { name: "Enter" }).tap();
+  await clipboard(page, [{ "text/plain": `echo two-${where}\necho lines-${where}\n` }]);
+  await pasteKey(page);
+  await check(`paste: several lines wait in the shell, ${where}`, async () => (await text(page)).includes(`echo lines-${where}`));
+  await page.getByRole("button", { name: "Control C" }).tap();
+  // A program that does not know a paste gets the question first.
+  await type(page, "clear; cat");
+  await page.waitForTimeout(700);
+  await pasteKey(page);
+  await page.locator("dialog").getByRole("button", { name: "Paste" }).tap();
+  await check(`paste: several lines, ${where}`, async () => (await text(page)).includes(`echo lines-${where}`));
+  await page.getByRole("button", { name: "Control C" }).tap();
+  await clipboard(page, [{ "text/uri-list": `https://example.com/${where}` }]);
+  await pasteKey(page);
+  await check(`paste: a link, ${where}`, async () => (await text(page)).includes(`https://example.com/${where}`));
+  await page.getByRole("button", { name: "Control C" }).tap();
+  await clipboard(page, [{ "image/png": dot }]);
+  await pasteKey(page);
+  await check(`paste: an image, ${where}`, async () => /image[^ ]*\.png/.test((await text(page)).replaceAll("\n", "")));
+  await page.getByRole("button", { name: "Control C" }).tap();
+}
+await pastes(phone, "here");
+await clipboard(phone, null);
+await pasteKey(phone);
+await check("a refused paste says what to do", async () => (await phone.locator(".toast").last().textContent()).includes("small Paste"));
+await shot(phone, "phone-paste-refused");
+await clipboard(phone, []);
+await pasteKey(phone);
+await check("an empty clipboard says so", async () => (await phone.locator(".toast").last().textContent()).includes("no text and no image"));
+await clipboard(phone, [{ "text/plain": "echo by-long-press" }]);
+await phone.evaluate(async () => {
+  const strip = document.querySelector("#panes");
+  strip.setPointerCapture = () => {};
+  const event = (type) => strip.querySelector("canvas").dispatchEvent(new PointerEvent(type, {
+    pointerId: 7, pointerType: "touch", isPrimary: true, bubbles: true, clientX: 200, clientY: 700,
+  }));
+  event("pointerdown");
+  await new Promise((done) => { setTimeout(done, 700); });
+  event("pointerup");
+});
+await phone.locator(".bubble").getByRole("button", { name: "Paste" }).waitFor();
+await shot(phone, "phone-long-press");
+await phone.locator(".bubble").getByRole("button", { name: "Paste" }).tap();
+await check("a long press offers Paste", async () => (await text(phone)).includes("echo by-long-press"));
+await check("and the buttons go", async () => await phone.locator(".bubble").count() === 0);
+await phone.locator("#text").evaluate((field, dot) => {
+  const data = new DataTransfer();
+  data.items.add(new File([Uint8Array.from(atob(dot), (c) => c.charCodeAt(0))], "shot.png", { type: "image/png" }));
+  const event = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data });
+  // WebKit takes no data in the constructor.
+  if (!event.clipboardData?.files.length) Object.defineProperty(event, "clipboardData", { value: data });
+  field.dispatchEvent(event);
+}, dot);
+await check("the paste of the keyboard sends an image", async () => (await text(phone)).replaceAll("\n", "").includes("shot.png"));
+await phone.getByRole("button", { name: "Control C" }).tap();
+
+// Backspace: in the empty field it is for the terminal, else for the draft.
+await clipboard(phone, [{ "text/plain": "echo abcdef" }]);
+await pasteKey(phone);
+await phone.locator("#text").focus();
+for (let i = 0; i < 3; i += 1) await phone.keyboard.press("Backspace");
+await check("Backspace in the empty field deletes in the terminal", async () => /echo abc\s*$/.test(await text(phone)));
+await phone.keyboard.type("xyz");
+for (let i = 0; i < 5; i += 1) await phone.keyboard.press("Backspace");
+await phone.waitForTimeout(800);
+await check("a draft goes first, and the terminal stays", async () => /echo abc\s*$/.test(await text(phone)));
+await phone.keyboard.press("Backspace");
+await check("the next Backspace is for the terminal", async () => /echo ab\s*$/.test(await text(phone)));
+const erase = await phone.locator("#keys").getByRole("button", { name: "Backspace" }).boundingBox();
+await phone.evaluate(async ({ x, y }) => {
+  const button = document.elementFromPoint(x, y);
+  button.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 8, bubbles: true }));
+  await new Promise((done) => { setTimeout(done, 1500); });
+  button.dispatchEvent(new PointerEvent("pointerup", { pointerId: 8, bubbles: true }));
+}, { x: erase.x + 5, y: erase.y + 5 });
+await check("the Backspace of the key row repeats", async () => /\$\s*$/.test(await text(phone)));
+await type(phone, "echo ääkköset-€");
+await check("no other characters come with a line", async () => (await text(phone)).includes("\nääkköset-€"));
+
 const first = await state(phone, "S.focus");
 await phone.getByRole("button", { name: "New Terminal" }).tap();
 await check("a new terminal has the focus", async () => await state(phone, "S.focus") !== first);
 const second = await state(phone, "S.focus");
 await type(phone, "echo the second");
 await check("the second terminal works", async () => (await text(phone)).includes("the second"));
+await pastes(phone, "next-tab");
 await swipe(phone, 260);
 await check("a swipe goes to the first terminal", async () => await state(phone, "S.focus") === first);
 await shot(phone, "phone-after-swipe");
@@ -249,6 +348,7 @@ if (await state(phone, "S.machines.length") > 0) {
   await phone.evaluate(async () => { (await import("./main.js")).closeDrawer(); });
   await type(phone, "echo state in $TYTTYY_STATE_DIR");
   await check("a command runs there", async () => (await text(phone)).includes("state in /tmp/main"));
+  await pastes(phone, "there");
   await phone.getByRole("button", { name: "New Agent" }).tap();
   await check("an agent starts there", async () => await state(phone, "S.layout.panes.find((p) => p.id === S.focus)?.agent") === "claude");
   await check("it is on that machine", async () => await state(phone, "S.layout.panes.find((p) => p.id === S.focus).machine") === "main");
