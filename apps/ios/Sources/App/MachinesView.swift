@@ -55,6 +55,8 @@ struct MachinesView: View {
                 }
             }
         }
+        // Larger, the symbols cover the names.
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         .closesTab($closing, model: model)
         .alert("Rename Space", isPresented: Binding { renaming != nil } set: { if !$0 { renaming = nil } }, presenting: renaming) { space in
             TextField("Name", text: $name)
@@ -159,6 +161,7 @@ private struct MachineHeader: View {
         if machine.isOwn { return VirtualMachine.shared.state == .running ? nil : "Off" }
         return switch machine.link {
         case PY_TTY_MACHINE_LINK_OFFLINE: "Offline"
+        case PY_TTY_MACHINE_LINK_REFUSED: "Refused"
         case PY_TTY_MACHINE_LINK_CONNECTING: "Connecting…"
         default: nil
         }
@@ -167,7 +170,7 @@ private struct MachineHeader: View {
 
 extension Core.Machine {
     /// The Linux in the app starts when it is needed.
-    var isUnreachable: Bool { !isOwn && link == PY_TTY_MACHINE_LINK_OFFLINE }
+    var isUnreachable: Bool { !isOwn && [PY_TTY_MACHINE_LINK_OFFLINE, PY_TTY_MACHINE_LINK_REFUSED].contains(link) }
 }
 
 /// What the programs need, as a symbol next to a name.

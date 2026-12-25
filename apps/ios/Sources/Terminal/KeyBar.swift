@@ -3,16 +3,39 @@ import UIKit
 
 /// The row above the keyboard with the keys that a phone keyboard does not have.
 final class KeyBar: UIInputView {
-    weak var terminal: TerminalView?
+    /// One for all terminals: it stays where it is when another one gets the keyboard.
+    static let shared = KeyBar()
+
+    weak var terminal: TerminalView? {
+        didSet { paste.target = terminal }
+    }
+    /// The one key that may read the clipboard without a question of iOS.
+    private let paste: UIPasteControl = {
+        let look = UIPasteControl.Configuration()
+        look.displayMode = .iconOnly
+        look.cornerStyle = .fixed
+        look.cornerRadius = 7
+        look.baseForegroundColor = .label
+        look.baseBackgroundColor = .secondarySystemBackground
+        return UIPasteControl(configuration: look)
+    }()
     private var control: UIButton!
     private var option: UIButton!
 
-    init() {
+    private init() {
         super.init(frame: CGRect(x: 0, y: 0, width: 400, height: 46), inputViewStyle: .keyboard)
         allowsSelfSizing = false
+        // The symbol of the paste key disappears when it has no room.
+        maximumContentSizeCategory = .large
         autoresizingMask = .flexibleWidth
         control = key("ctrl", name: "Control") { [weak self] in self?.terminal?.toggle(PYTTY_MODS_CTRL) }
         option = key("alt", name: "Option") { [weak self] in self?.terminal?.toggle(PYTTY_MODS_ALT) }
+        let attach = key(image: "paperclip", name: "Attach") {}
+        attach.menu = UIMenu(children: [
+            UIAction(title: "Photos", image: UIImage(systemName: "photo")) { _ in AppModel.shared.picksPhotos = true },
+            UIAction(title: "Files", image: UIImage(systemName: "folder")) { _ in AppModel.shared.picksFiles = true },
+        ])
+        attach.showsMenuAsPrimaryAction = true
         let keys = [
             press("esc", "Escape", Key.escape), press("tab", "Tab", Key.tab),
             // Claude Code changes its mode with it.
@@ -21,7 +44,7 @@ final class KeyBar: UIInputView {
             press(image: "arrow.left", "Left", Key.left, repeats: true), press(image: "arrow.down", "Down", Key.down, repeats: true),
             press(image: "arrow.up", "Up", Key.up, repeats: true), press(image: "arrow.right", "Right", Key.right, repeats: true),
             type("/"), type("|"), type("~"), type("-"), type("_"), type("`"),
-            key(image: "doc.on.clipboard", name: "Paste") { [weak self] in self?.terminal?.pasteFromClipboard() },
+            attach,
         ]
         let row = UIStackView(arrangedSubviews: keys)
         row.spacing = 6
@@ -31,13 +54,18 @@ final class KeyBar: UIInputView {
         let hide = key(image: "keyboard.chevron.compact.down", name: "Hide Keyboard") { [weak self] in
             _ = self?.terminal?.resignFirstResponder()
         }
-        for view in [row, scroll, hide] { view.translatesAutoresizingMaskIntoConstraints = false }
+        for view in [row, scroll, paste, hide] { view.translatesAutoresizingMaskIntoConstraints = false }
         scroll.addSubview(row)
         addSubview(scroll)
+        addSubview(paste)
         addSubview(hide)
         NSLayoutConstraint.activate([
             scroll.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: hide.leadingAnchor, constant: -6),
+            scroll.trailingAnchor.constraint(equalTo: paste.leadingAnchor, constant: -6),
+            paste.trailingAnchor.constraint(equalTo: hide.leadingAnchor, constant: -6),
+            paste.topAnchor.constraint(equalTo: scroll.topAnchor),
+            paste.heightAnchor.constraint(equalTo: scroll.heightAnchor),
+            paste.widthAnchor.constraint(equalToConstant: 42),
             scroll.topAnchor.constraint(equalTo: topAnchor, constant: 5),
             scroll.heightAnchor.constraint(equalToConstant: 36),
             row.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
