@@ -25,7 +25,7 @@ between the parts.
   address in `X-Forwarded-For` for the list of devices. `tailscale serve` sets both itself. A request without
   exactly one address there is refused.
 - **Which devices:** one login can have many servers, and each would get a shell on every machine. So a
-  computer has a list of the devices that get in, in `~/.config/tyttyy/devices`
+  computer has a list of the devices that get in, and without the list nobody does. It is in `~/.config/tyttyy/devices`
   (`$XDG_CONFIG_HOME/tyttyy/devices`, on Windows `%APPDATA%\tyttyy\devices`). `tyttyy listen` and pytty
   read the same file, for all three ports. See [The list of devices](#the-list-of-devices).
 - On Linux a server also refuses a connection that another user of the same machine made: he could write any
@@ -47,18 +47,25 @@ laptop
 - Each server reads the file again for each new connection (the web page for each request), and for each
   open one at least every 20 s, with the ping. A device that leaves the list loses its open connections,
   also a WebSocket. Only the connection ends: the sessions and what runs in them go on.
-- No file: all devices of the owner get in, and the log says so at the start. An empty file, one that cannot be
-  read, or one that goes away while the server runs: nobody gets in, and open
-  connections end. A file that is gone for less than a second does nothing: some editors write it that way.
+- Nobody gets in, and open connections end, when there is no file, when it is empty, when it cannot be read,
+  or when an entry has not the form of a name or an id. The log says so at the start. A file that is
+  gone for less than a second does nothing: some editors write it that way.
 - A Flatpak needs `--filesystem=xdg-config/tyttyy:ro`. When it cannot see the folder, nobody gets in,
-  because there can be a list. Create the folder when there is none.
+  and the log says that the sandbox is the reason. Create the folder when there is none.
 - It is only about devices that connect to this computer. A connection that pytty itself makes needs an address
   in the tailnet and the same owner, not the list: a laptop can use a server that gets no shell on the
   laptop. Then the laptop must connect to that server, because the server cannot connect to the laptop.
-- A refusal closes the connection without a reason. The log has the name and the id of the device.
+- A refusal closes the connection without a reason. The log has the name and the id of the device, the file, and
+  the line that lets the device in:
+
+  ```
+  phone.tail1.ts.net (id nAbCdEf123CNTRL): no device is listed in /home/me/.config/tyttyy/devices, so nobody gets
+  in. To let it in, add the line: nAbCdEf123CNTRL    # phone.tail1.ts.net
+  ```
 
 In the code it is `pytty_pty::devices::check(name, id)`, after the check of the owner and the tags, `check_again(name, id)`
 at each ping of an open connection (it can wait a second, so not on a UI thread), and `describe()` for the log at the start.
+`is_listed` and `set_listed` are for a switch in the settings of an app.
 
 ## The sessions (9092)
 
