@@ -4,6 +4,5 @@ Description=Tailscale for the programs in the Linux
 
 [Service]
 ExecStart=/run/pytty/bin/tailscaled --statedir=/home/.tailscale --socket=/run/tailscale/tailscaled.sock
-RuntimeDirectory=tailscale
 Restart=always
 RestartSec=5

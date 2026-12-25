@@ -42,19 +42,19 @@ struct MainView: View {
 
     var body: some View {
         screen
-        .background(Color(uiColor: .systemBackground))
-        .onChange(of: scheme) { _, scheme in model.appearanceChanged(dark: scheme == .dark) }
-        .sheet(isPresented: $model.showsMachines) { MachinesView(model: model, isSheet: true) }
-        .sheet(isPresented: $model.showsSettings) { SettingsView() }
-        .alert("Paste this text?", isPresented: .constant(model.unsafePaste != nil), presenting: model.unsafePaste) { text in
-            Button("Paste") { model.pasteUnchecked(text); model.unsafePaste = nil }
-            Button("Cancel", role: .cancel) { model.unsafePaste = nil }
-        } message: { text in
-            Text("It can run commands:\n\(text.prefix(300))")
-        }
-        .alert("PyTTY", isPresented: .constant(model.problem != nil), presenting: model.problem) { _ in
-            Button("OK") { model.problem = nil }
-        } message: { Text($0) }
+            .background(Color(uiColor: .systemBackground))
+            .onChange(of: scheme) { _, scheme in model.appearanceChanged(dark: scheme == .dark) }
+            .sheet(isPresented: $model.showsMachines) { MachinesView(model: model, isSheet: true) }
+            .sheet(isPresented: $model.showsSettings) { SettingsView() }
+            .alert("Paste this text?", isPresented: .constant(model.unsafePaste != nil), presenting: model.unsafePaste) { text in
+                Button("Paste") { model.pasteUnchecked(text); model.unsafePaste = nil }
+                Button("Cancel", role: .cancel) { model.unsafePaste = nil }
+            } message: { text in
+                Text("It can run commands:\n\(text.prefix(300))")
+            }
+            .alert("PyTTY", isPresented: .constant(model.problem != nil), presenting: model.problem) { _ in
+                Button("OK") { model.problem = nil }
+            } message: { Text($0) }
     }
 
     @ViewBuilder private var screen: some View {
@@ -246,6 +246,25 @@ private struct StartView: View {
     let machine: VirtualMachine
 
     var body: some View {
+        if machine.state == .needsSystem {
+            VStack(spacing: 0) {
+                SystemImageView()
+                    .onChange(of: SystemImage.shared.next) { _, next in if next != nil { machine.start() } }
+                buttons.padding(16)
+            }
+        } else {
+            progress
+        }
+    }
+
+    private var buttons: some View {
+        HStack(spacing: 32) {
+            Button("Machines") { AppModel.shared.showsMachines = true }
+            Button("Settings") { AppModel.shared.showsSettings = true }
+        }
+    }
+
+    private var progress: some View {
         VStack(spacing: 20) {
             Spacer()
             switch machine.state {
@@ -263,9 +282,6 @@ private struct StartView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .frame(maxHeight: 260)
-            case .needsSystem:
-                SystemImageView()
-                    .onChange(of: SystemImage.shared.next) { _, next in if next != nil { machine.start() } }
             case .waitingForJIT:
                 ProgressView()
                 Text("Waiting for StikDebug").font(.headline)
@@ -275,15 +291,12 @@ private struct StartView: View {
             case .stopping:
                 ProgressView()
                 Text("Stopping Linux").font(.headline)
-            case .booting, .running:
+            case .needsSystem, .booting, .running:
                 ProgressView()
                 Text("Starting Linux").font(.headline)
             }
             Spacer()
-            HStack(spacing: 32) {
-                Button("Machines") { AppModel.shared.showsMachines = true }
-                Button("Settings") { AppModel.shared.showsSettings = true }
-            }
+            buttons
         }
         .padding(24)
         .frame(maxWidth: .infinity)

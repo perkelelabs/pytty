@@ -38,7 +38,7 @@ struct SystemImageView: View {
             } header: {
                 Text("System")
             } footer: {
-                Text("An Ubuntu made from your recipe, about 1 GB. Your home folder stays when you replace it. Installed packages and changes outside the home folder do not.")
+                Text("An Ubuntu made from your recipe, 1 to 2 GB. Your home folder stays when you replace it. Installed packages and changes outside the home folder do not.")
             }
             if image.hasOldDebian, image.installed != nil {
                 Section {

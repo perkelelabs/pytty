@@ -210,9 +210,19 @@ final class VirtualMachine {
     nonisolated func dialTerminal() -> Int32? { Self.terminals.dial() }
     nonisolated func hangUp(_ fd: Int32) { Self.terminals.hangUp(fd) }
 
-    /// Ends the connections to the Linux that shut down. QEMU keeps them open, and the programs at
-    /// the other end would wait for an answer.
+    /// The sockets of the terminals have their names only while Linux answers: QEMU accepts connections
+    /// at any time, and who connects would wait for an answer.
+    private static func showTerminals(_ shows: Bool) {
+        for path in [socket] + terminals.paths {
+            if shows { rename(hidden(path), path) } else { rename(path, hidden(path)) }
+        }
+    }
+
+    private static func hidden(_ path: String) -> String { path + ".off" }
+
+    /// Ends the connections to the Linux that shut down, which QEMU keeps open.
     private static func disconnect() {
+        showTerminals(false)
         for fd in 0..<getdtablesize() {
             var address = sockaddr_un(), length = socklen_t(MemoryLayout<sockaddr_un>.size)
             let found = withUnsafeMutablePointer(to: &address) {
@@ -233,7 +243,7 @@ final class VirtualMachine {
         }
         FileManager.default.changeCurrentDirectoryPath(NSHomeDirectory())
         let sockets = [Self.socket, Ports.list, Ports.monitor, Monitor.path] + Self.terminals.paths
-        for path in sockets { try? FileManager.default.removeItem(atPath: path) }
+        for path in sockets + sockets.map(Self.hidden) { try? FileManager.default.removeItem(atPath: path) }
         try? FileManager.default.removeItem(at: Self.consoleLog)
         // QEMU writes its errors to stderr.
         freopen(Self.errorLog.path, "w", stderr)
@@ -243,7 +253,7 @@ final class VirtualMachine {
             ["-drive", "if=none,id=\(name),file=\(file.path),\(options)", "-device", "virtio-blk-pci,drive=\(name)"]
         }
         func terminal(_ name: String, _ path: String) -> [String] {
-            ["-chardev", "socket,id=\(name),path=\(path),server=on,wait=off",
+            ["-chardev", "socket,id=\(name),path=\(Self.hidden(path)),server=on,wait=off",
              "-device", "virtserialport,chardev=\(name),name=\(name)"]
         }
         let writable = "discard=unmap,detect-zeroes=unmap"
@@ -307,6 +317,7 @@ final class VirtualMachine {
             let count = Self.tail(of: Self.consoleLog, bytes: .max).components(separatedBy: "pytty: ready").count - 1
             if count > starts {
                 starts = count
+                Self.showTerminals(true)
                 state = .running
                 SystemImage.shared.didStart()
                 return

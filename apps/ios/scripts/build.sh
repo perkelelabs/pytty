@@ -19,7 +19,7 @@ export PYTTY_GIT_DESCRIBE="${PYTTY_GIT_DESCRIBE-$(git_describe)}"
 signing=()
 [[ $1 == check ]] && signing=(CODE_SIGNING_ALLOWED=NO)
 
-[[ -f $ios/build/guest/vmlinuz ]] || { echo "no Linux yet: just ios guest <folder of tyttyy>" >&2; exit 1; }
+[[ -f $ios/build/guest/host.img ]] || { echo "no Linux yet: just ios guest" >&2; exit 1; }
 "$ios/scripts/fetch-qemu.sh"
 "$ios/scripts/build-tailnet.sh" "$sdk"
 cargo build --manifest-path "$repo/Cargo.toml" -p pytty-ffi --release --target "$target"
