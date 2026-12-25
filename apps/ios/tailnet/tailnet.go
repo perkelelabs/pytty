@@ -222,6 +222,7 @@ func tailnet_login() {
 
 //export tailnet_logout
 func tailnet_logout() {
+	endConns()
 	with(func(ctx context.Context) error { return client.Logout(ctx) })
 }
 
@@ -238,10 +239,7 @@ func tailnet_set_name(name *C.text) {
 func tailnet_wake(sleptLong C.int) {
 	if sleptLong != 0 {
 		// The other side gave them up. Nothing else tells that before a long timeout.
-		openConns.Range(func(end, _ any) bool {
-			(*end.(*func()))()
-			return true
-		})
+		endConns()
 	}
 	proxy.reopen()
 	with(func(context.Context) error {
@@ -306,6 +304,13 @@ func joined(ctx context.Context) error {
 
 // openConns has a pointer to the function that ends each connection of bridge.
 var openConns sync.Map
+
+func endConns() {
+	openConns.Range(func(end, _ any) bool {
+		(*end.(*func()))()
+		return true
+	})
+}
 
 // bridge gives the C side a socket for conn. The end of one side ends the other.
 func bridge(conn net.Conn) (int, error) {

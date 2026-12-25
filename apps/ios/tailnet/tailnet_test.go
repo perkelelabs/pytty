@@ -66,10 +66,7 @@ func TestBridgeBringsAllBytesBeforeTheEnd(t *testing.T) {
 
 func TestALongSleepEndsTheConnections(t *testing.T) {
 	local, far := bridged(t)
-	openConns.Range(func(end, _ any) bool {
-		(*end.(*func()))()
-		return true
-	})
+	endConns()
 	if n, err := local.Read(make([]byte, 1)); n != 0 || err != io.EOF {
 		t.Fatalf("local: %d, %v", n, err)
 	}
