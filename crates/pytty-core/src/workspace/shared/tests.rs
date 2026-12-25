@@ -561,28 +561,28 @@ fn a_machine_that_sleeps_loses_nothing() {
 
 #[test]
 fn a_third_member_comes_through_the_second() {
-    let Some(world) = World::new(&["x", "main", "pond"]) else {
+    let Some(world) = World::new(&["x", "main", "third"]) else {
         return;
     };
     let mut main = world.start("main", &[]);
     let mut x = world.start("x", &["main"]);
-    let mut pond = world.start("pond", &["main"]);
-    let apps = &mut [&mut x, &mut main, &mut pond];
+    let mut third = world.start("third", &["main"]);
+    let apps = &mut [&mut x, &mut main, &mut third];
     wait(apps, "three members", LONG, |apps| {
         apps.iter().all(|app| app.connected() == 2)
     });
     settle(apps, "three tabs", 3);
     assert_eq!(
-        x.ws.member_transport("pond"),
+        x.ws.member_transport("third"),
         Some(vec!["tcp".to_owned(), "127.0.0.1:9092".to_owned()])
     );
     main.quit();
     x.act(Action::NewTab);
-    wait(&mut [&mut x, &mut pond], "tab without main", SOON, |apps| {
+    wait(&mut [&mut x, &mut third], "tab without main", SOON, |apps| {
         apps[1].tabs().len() == 4
     });
     let mut main = world.start("main", &[]);
-    settle(&mut [&mut x, &mut main, &mut pond], "four tabs", 4);
+    settle(&mut [&mut x, &mut main, &mut third], "four tabs", 4);
 }
 
 /// x starts again: its programs are gone. Its tabs come back with new ones, at the same places,
