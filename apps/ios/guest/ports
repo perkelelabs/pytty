@@ -4,14 +4,20 @@ the localhost of the phone (docs/ios.md). QEMU reaches only the address of the n
 a server that listens on 127.0.0.1 or ::1 alone gets a relay on that address.
 
     ports <device of the virtio port "ports">    one line for each message: "3000 5173"
+
+The app sends the line "poweroff" to shut down.
 """
 import ipaddress
+import os
 import socket
+import subprocess
 import sys
 import threading
 import time
 
 CARD = "10.0.2.15"
+# `tyttyy listen`: the app has a way of its own to the sessions (`terminal`).
+HIDDEN = {9092}
 
 
 def address(text):
@@ -29,7 +35,7 @@ def listening(lines):
         fields = line.split()
         if len(fields) > 3 and fields[3] == "0A":
             host, port = fields[1].split(":")
-            if int(port, 16) >= 1024:
+            if int(port, 16) >= 1024 and int(port, 16) not in HIDDEN:
                 ports.setdefault(int(port, 16), set()).add(address(host))
     return ports
 
@@ -71,10 +77,27 @@ def relay(listener, host, port):
         threading.Thread(target=connect, args=(client, host, port), daemon=True).start()
 
 
+def commands(channel):
+    line = b""
+    while True:
+        # Nothing at once while the app is not connected.
+        data = os.read(channel, 64)
+        if not data:
+            time.sleep(0.5)
+            continue
+        line = (line + data)[-64:]
+        if b"poweroff\n" in line:
+            subprocess.run(["systemctl", "poweroff"])
+            return
+
+
 def main(device):
     relays = {}
     sent, sent_at = None, 0
-    with open(device, "w") as out:
+    # The device can be open once only.
+    channel = os.open(device, os.O_RDWR | os.O_NOCTTY)
+    threading.Thread(target=commands, args=(channel,), daemon=True).start()
+    with open(channel, "w") as out:
         while True:
             lines = []
             for name in ("tcp", "tcp6"):

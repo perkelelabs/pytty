@@ -4,10 +4,14 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 set positional-arguments
 
-# Build the Linux inside the app from a folder with the sources of tyttyy -> apps/ios/build/guest
+# Build what the app has of the Linux -> apps/ios/build/guest
 [macos]
-guest tyttyy:
-    apps/ios/guest/build.sh "$@"
+guest:
+    apps/ios/guest/build.sh
+
+# Make the system that the app downloads from `peti image export` (docs/ios.md)
+system tar folder=".":
+    apps/ios/guest/system-image.sh "$@"
 
 # Build the app for the simulator, or signed for a phone (`just ios build device`)
 [macos]

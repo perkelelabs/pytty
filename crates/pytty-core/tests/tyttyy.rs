@@ -1592,6 +1592,12 @@ fn an_image_and_files_go_to_the_machine_of_the_pane() {
     );
     assert!(!text.contains(here.to_str().unwrap()), "{text}");
 
+    assert!(ws.send_files(pane, vec![file("two\nlines.txt", b"c")]));
+    let text = wait_for_files(&mut ws).unwrap();
+    let path = PathBuf::from(text.trim_end().trim_matches('\''));
+    assert!(path.ends_with("two_lines.txt"), "{text}");
+    assert_eq!(std::fs::read(&path).unwrap(), b"c");
+
     assert!(ws.send_files(pane, vec![FileToSend::Path(state.dir.clone())]));
     assert!(
         wait_for_files(&mut ws)
@@ -1843,4 +1849,6 @@ fn the_session_that_receives_a_file_gets_no_tab() {
         .unwrap();
     poll_for_a_while(&mut ws);
     assert_eq!(tab_count(&ws, win), 1);
+
+    assert!(web.sessions().unwrap()[0].receives_file());
 }

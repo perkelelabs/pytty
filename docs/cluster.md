@@ -97,7 +97,22 @@ port = 9090
 ```
 
 Each member that is known is a machine in the sidebar, with the transport
-`["tcp", "<address>:9092"]`. An entry in `[[hosts]]` with the same name wins.
+`["tcp", "<address>:9092"]`. An entry in `[[hosts]]` with the same name wins. Its name must be that of
+the member: with another name the machine shows two times.
+
+pytty asks Tailscale through the socket of `tailscaled`:
+
+| System | How |
+|---|---|
+| Linux | `/run/tailscale/tailscaled.sock`. The answers to `whois` and `status` need no root |
+| Flatpak | the same, with `--filesystem=/run/tailscale` and `--share=network`, and `--filesystem=xdg-config/tyttyy:ro` for the list of the devices |
+| macOS, `tailscaled` of Homebrew | `/var/run/tailscaled.socket` |
+| macOS, the Tailscale app (App Store or standalone) | no socket that others can use: the program inside `/Applications/Tailscale.app` answers |
+| Windows | `C:\Program Files\Tailscale\tailscale.exe` answers |
+| iPhone | the app is a device of the tailnet itself, and has its own check (`Gate`) |
+
+Without access to Tailscale nobody gets in. pytty can still connect to others, but only to addresses of a
+tailnet, and `owner` must be set.
 
 ## The protocol of the members (9091)
 
@@ -108,15 +123,46 @@ then JSON, at most 16 MiB. Unknown keys and message types are ignored.
   first. `id` is random, made once, in the state directory. `address` is a tailnet name or IP.
 - `state`: `{"t":"state","state":{...}}` the full state, after `hello` and after a reconnect.
 - `change`: `{"t":"change","state":{...}}` only what changed. A member passes on what was new to it.
+- `members`: `{"t":"members","members":[...]}`, entries as in `hello`: a member that became known after the
+  `hello`.
 - `ping` every 20 s; no message for 60 s ends the connection.
 
-The state is a set of records (spaces, tabs) that merges without a history of the pairs: each
-field has a stamp (a logical clock and the id of the member), the higher stamp wins, and a removed
-record stays as a tombstone for 30 days. To merge is commutative, associative and idempotent. A session
+`address` of the own member in `hello` is the first IP of the device in Tailscale. When two members connect
+to each other at the same time, both keep the connection that the member with the smaller `id` made. Of
+two connections from the same side the newer one stays. A lost member is called again after 1 s, and then
+after twice the time each time, up to 60 s.
+
+The state is `{"spaces","tabs","sessions"}`. A session is `"<machine>/<id>"`, and each value that can change is
+`{"at":[<ms>,"<member id>"],"is":...}`:
+
+| Record | Fields |
+|---|---|
+| space | `place` (`machine`, `order`), `name` |
+| tab | `place` (`space`, `order`), `title`, `nodes`: the split tree, each split before its two parts |
+| session | `fate`: `open`, `ended` (its program ended), `closed` (a user closed it), `aside` (it has its own window on one computer, such as the hotkey window) |
+
+A tab is shown while one of its sessions is not gone. So the `sessions` are the tombstones, and a tab that a
+member changed without a network while another closed it stays closed. `order` is a text between those of the
+neighbours. The clock is the time in ms, but always later than each stamp that the member has seen.
+
+The state is a set of records that merges without a history of the pairs: each
+field has a stamp (a logical clock and the id of the member), the higher stamp wins, and the record of
+what is gone stays for 30 days. To merge is commutative, associative and idempotent. A session
 without a tab gets one with an id made from the machine and the session, so that two members that find
-it make the same tab.
+it make the same tab: the id of the tab is that of the session, and its stamps are 0. It waits one second
+before that, because the member that started the session says where it belongs.
+
+- Each member keeps the state in `cluster.json` in its state directory, with the other members.
+- A member that closes a tab ends its sessions, or does so when their machine answers again. Another one only
+  takes the tab away.
+- When a computer starts again, its programs are gone. Its pytty starts new ones, and they take the places of the
+  old sessions in the tabs. A tab that another member closed meanwhile does not come back.
+- Quitting pytty ends no session. Only **Quit and End Programs** ends those of this computer.
+- Only sessions of `tyttyy` are shared. A tab of tmux or without `tyttyy` stays in its own pytty, and so do
+  pinned panes. The order of the machines is also that of each pytty.
 
 ## The windows of one pytty
 
 The windows of a pytty and its browsers show one set of spaces. Each has its own space, tab, focus and
-zoom. A session has one size: that of the view that the user used last.
+zoom. A session has one size: that of the view that the user used last. After a restart one window comes
+back; the others opened later show the same tabs.

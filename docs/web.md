@@ -79,6 +79,12 @@ browsers share. When a phone sleeps or loads the page again, it comes back to it
 A terminal has one size: that of the window or browser where you used it last. In another one it
 shows smaller when it does not fit.
 
+## Sessions of other programs
+
+The terminals of `tyttyy spawn`, and those that a pytty on another computer opened here, get a tab with
+[Show terminals opened elsewhere](user-guide.md#terminals-opened-elsewhere) or with
+[shared tabs](user-guide.md#the-same-tabs-on-each-computer).
+
 ## Phone
 
 Add the page to the home screen: it then opens without the bars of the browser.

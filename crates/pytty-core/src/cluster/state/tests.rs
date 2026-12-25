@@ -183,7 +183,7 @@ impl Member {
 
 /// States of three members that knew a part of what the others did.
 fn some_states(random: &mut Random) -> Vec<State> {
-    let mut members = ["x", "main", "pond"].map(Member::new);
+    let mut members = ["x", "main", "third"].map(Member::new);
     for _ in 0..30 {
         let at = random.below(3);
         members[at].act(random);
@@ -239,7 +239,7 @@ fn the_news_of_a_merge_are_enough() {
 fn members_converge() {
     for seed in 0..150 {
         let random = &mut Random(seed);
-        let mut members = ["x", "main", "pond"].map(Member::new);
+        let mut members = ["x", "main", "third"].map(Member::new);
         let links = [(0, 1), (1, 2)];
         let mut up = [true, true];
         let mut wires: HashMap<(usize, usize), std::collections::VecDeque<State>> = HashMap::new();
@@ -422,7 +422,7 @@ fn a_found_session_gets_one_tab() {
     assert_eq!(a.state.spaces().sessions().collect::<Vec<_>>(), ["x/7"]);
 
     // Another member has it in a split.
-    let mut c = Member::new("pond");
+    let mut c = Member::new("third");
     c.change(
         Spaces(vec![space("s", vec![tab("x/1", &["x/1", "x/7"])])]),
         &[],

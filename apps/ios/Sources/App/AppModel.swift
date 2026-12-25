@@ -31,7 +31,10 @@ final class AppModel {
 
     /// Linux answers: opens the first terminal.
     func open() {
-        guard core == nil else { return }
+        guard core == nil else {
+            if window == 0 || tabs.isEmpty { openWindow() }
+            return
+        }
         let core = Core()
         self.core = core
         core.onEvent = { [weak self] in self?.handle($0) }
@@ -138,7 +141,7 @@ final class AppModel {
         case PY_TTY_EVENT_KIND_WINDOW_CLOSED:
             // The last terminal ended: the phone always shows one.
             refresh()
-            DispatchQueue.main.async { self.openWindow() }
+            if VirtualMachine.shared.state == .running { DispatchQueue.main.async { self.openWindow() } }
         case PY_TTY_EVENT_KIND_FONT_SIZE_CHANGED, PY_TTY_EVENT_KIND_CONFIG_RELOADED, PY_TTY_EVENT_KIND_PANE_APPEARANCE_CHANGED:
             views.values.forEach { $0.reloadFont() }
         case PY_TTY_EVENT_KIND_COPY_TO_CLIPBOARD:
@@ -163,7 +166,8 @@ final class AppModel {
 
     #if DEBUG
     /// Scripted input for tests, as the simulator has none without its window: `type:<text>`,
-    /// `enter`, `ctrl:<letter>`, `shift-tab`, `new-tab`, `wait:<seconds>`, one step a line.
+    /// `enter`, `ctrl:<letter>`, `shift-tab`, `new-tab`, `vm-stop`, `vm-start`,
+    /// `vm-download:<url>`, `wait:<seconds>`, one step a line.
     private func run(steps: String) {
         Task {
             for step in steps.split(separator: "\n") {
@@ -177,6 +181,9 @@ final class AppModel {
                     view?.insertText(parts[1])
                 case "shift-tab": view?.press(Key.tab, mods: UInt16(PYTTY_MODS_SHIFT))
                 case "new-tab": newTab()
+                case "vm-stop": VirtualMachine.shared.stop()
+                case "vm-start": VirtualMachine.shared.start()
+                case "vm-download": if let url = URL(string: parts[1]) { SystemImage.shared.download(url) }
                 case "wait": try? await Task.sleep(for: .seconds(Double(parts[1]) ?? 1))
                 default: NSLog("unknown step \(step)")
                 }

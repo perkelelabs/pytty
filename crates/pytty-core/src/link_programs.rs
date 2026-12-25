@@ -661,6 +661,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "a home folder of macOS has no backslashes")]
     fn a_mac_app_in_the_applications_folder_of_the_user_opens_through_its_bundle() {
         let home = etcetera::home_dir().unwrap().to_string_lossy().into_owned();
         let firefox = format!("{home}/Applications/Firefox.app/Contents/MacOS/firefox");

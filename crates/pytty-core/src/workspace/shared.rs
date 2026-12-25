@@ -141,7 +141,13 @@ impl Workspace {
 
     /// Why this pytty does not take part, for people.
     pub fn cluster_problem(&self) -> Option<String> {
-        self.shared.node.as_ref()?.problem()
+        let problem = self.shared.node.as_ref()?.problem();
+        // A phone has no sessions of its own, and does not listen.
+        let is_computer = self.shared.setup.listen.is_some();
+        problem.or_else(|| {
+            let missing = is_computer && !self.processes.local_tyttyy;
+            missing.then(|| "tyttyy is not installed: the tabs of this computer stay here".into())
+        })
     }
 
     pub(super) fn is_clustered(&self) -> bool {
@@ -998,7 +1004,9 @@ impl Workspace {
             in_background("cluster-sessions", move || {
                 match conn.sessions() {
                     Ok(mut running) => {
-                        running.retain(|session| session.state == SessionLifecycle::Running);
+                        running.retain(|session| {
+                            session.state == SessionLifecycle::Running && !session.receives_file()
+                        });
                         lists.lock().push(List {
                             host,
                             known,

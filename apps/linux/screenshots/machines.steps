@@ -46,7 +46,8 @@ machines next pytty-test|[main (blocked)]|attic offline
 check-text next-pane far-second
 agents second-space none
 space-click 1
-agents first-space [1 work · codex / root@pytty-test:~ (blocked, bold)]
+# A machine has no shell integration of pytty, so nothing tells the directory.
+agents first-space [1 root@pytty-test:~ · codex (blocked, bold)]
 shot space
 do select_space:2
 # Navigation mode: Tab goes from the spaces to the machines, because this space has no agent.

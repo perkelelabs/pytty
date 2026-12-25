@@ -1,20 +1,88 @@
 #!/bin/busybox sh
-# First process of the kernel: loads the drivers and starts the system on the root disk.
+# First process of the kernel: mounts the disks and starts the system of the user on them as a
+# container manager does, so that the image is the same here and on a server.
 /bin/busybox mkdir -p /bin /sbin
 /bin/busybox --install -s /bin
+export PATH=/bin
 mount -t proc proc /proc
 mount -t sysfs sys /sys
 mount -t devtmpfs dev /dev
+
+fail() { echo "pytty: failed: $*"; sync; poweroff -f; }
+
 while read -r module; do
     insmod "/$module" || echo "pytty: no $module"
 done < /modules
+
+# host.img, the system, the home
 tries=0
-until mount -t ext4 -o noatime /dev/vda /root 2>/dev/null; do
+until [ -b /dev/vdc ]; do
     tries=$((tries + 1))
-    [ "$tries" -lt 100 ] || { echo "pytty: the root disk does not mount"; exec sh; }
+    [ "$tries" -lt 100 ] || fail "the disks are missing"
     sleep 0.1
 done
+mount -t ext4 -o noatime /dev/vdb /root || fail "the system disk does not mount"
+[ -x /root/sbin/init ] || fail "the system disk has no system"
+mkdir -p /root/dev /root/proc /root/sys /root/run /root/tmp /root/home /root/usr/lib/modules
 mount --move /dev /root/dev
 mount --move /proc /root/proc
 mount --move /sys /root/sys
-exec switch_root /root /usr/local/sbin/pytty-init
+mkdir -p /root/dev/pts /root/dev/shm
+mount -t devpts -o gid=5,mode=620,ptmxmode=666 devpts /root/dev/pts
+mount -t tmpfs -o mode=1777,nosuid,nodev shm /root/dev/shm
+mount -t cgroup2 -o nsdelegate cgroup2 /root/sys/fs/cgroup
+mount -t tmpfs -o mode=0755,nosuid,nodev run /root/run
+ln -sfn /proc/self/fd /root/dev/fd
+mount -t ext4 -o noatime /root/dev/vdc /root/home || fail "the home disk does not mount"
+
+# An image can have a link to the Tailscale of its host, where nothing is yet.
+mkdir -p /root/run/pytty /root/run/systemd /root/run/tailscale
+mount -t squashfs /root/dev/vda /root/run/pytty || fail "host.img does not mount"
+mount --bind /root/run/pytty/lib/modules /root/usr/lib/modules
+# Links to /dev/null in it leave out units that only make the start slower.
+cp -r /root/run/pytty/units /root/run/systemd/system
+echo /run/pytty/bin/modprobe > /root/proc/sys/kernel/modprobe
+# Containers without root make their network and their files with these.
+chroot /root /run/pytty/bin/busybox modprobe -a tun fuse
+chmod 666 /root/dev/net/tun /root/dev/fuse
+
+# The user of the image
+IFS=: read -r user _ uid gid _ home shell <<END
+$(grep '^[^:]*:[^:]*:1000:' /root/etc/passwd)
+END
+[ "${home%/*}" = /home ] || fail "the image has no user 1000 with a home in /home"
+cat > /root/run/pytty.env <<END
+HOME=$home
+USER=$user
+LOGNAME=$user
+SHELL=$shell
+LANG=en_US.UTF-8
+XDG_RUNTIME_DIR=/run/user/$uid
+DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus
+PATH=$home/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+END
+chroot /root /run/pytty/bin/busybox sh /run/pytty/bin/home "$user" "$home"
+
+# Not over programs of the image.
+for tool in ts tailscale; do
+    [ -e /root/usr/bin/$tool ] || [ -e /root/usr/local/bin/$tool ] || ln -sfn /run/pytty/bin/$tool /root/usr/local/bin/$tool
+done
+if [ -s /root/home/.tailscale/tailscaled.state ]; then
+    ln -s ../pytty-tailscale.service /root/run/systemd/system/multi-user.target.wants/
+fi
+
+name=$(sed -n 's/.*pytty\.name=\([^ ]*\).*/\1/p' /root/proc/cmdline)
+name=${name:-iphone}
+hostname "$name"
+rm -f /root/etc/hostname /root/etc/hosts /root/etc/resolv.conf /root/etc/resolv.pre-tailscale-backup.conf
+echo "$name" > /root/etc/hostname
+printf '127.0.0.1 localhost %s\n::1 localhost\n' "$name" > /root/etc/hosts
+printf 'nameserver 10.0.2.3\nnameserver 1.1.1.1\noptions timeout:2 attempts:2\n' > /root/etc/resolv.conf
+ip link set lo up
+ip link set eth0 up
+ip addr add 10.0.2.15/24 dev eth0
+ip route add default via 10.0.2.2
+
+# systemd then leaves the hardware alone, as in podman.
+exec env -i container=podman PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    /bin/switch_root /root /sbin/init
