@@ -712,6 +712,8 @@ pub struct TyttyyConnection {
     always: AtomicBool,
     /// The last attempt to connect failed.
     failed: AtomicBool,
+    /// It failed because the host is there and does not take the connection.
+    refused: AtomicBool,
     /// Runs when the connection comes or goes, on a thread of the connection.
     on_link: Mutex<Option<LinkCallback>>,
     /// [`Self::keep_ended`].
@@ -799,6 +801,7 @@ impl TyttyyConnection {
             reconnect_thread: Mutex::new(None),
             always: AtomicBool::new(false),
             failed: AtomicBool::new(false),
+            refused: AtomicBool::new(false),
             on_link: Mutex::new(None),
             keeps_ended: AtomicBool::new(false),
             on_found: Mutex::new(None),
@@ -888,6 +891,12 @@ impl TyttyyConnection {
     /// Whether the last attempt to connect failed.
     pub fn failed(&self) -> bool {
         !self.is_connected() && self.failed.load(Ordering::Acquire)
+    }
+
+    /// Whether the host is there, but refused the last attempt: nothing listens, or it closed
+    /// the connection at once. Only the transport "tcp" can tell.
+    pub fn refused(&self) -> bool {
+        self.failed() && self.refused.load(Ordering::Acquire)
     }
 
     /// `callback` runs each time the connection comes, goes or fails. It must not wait.
@@ -1000,7 +1009,9 @@ impl TyttyyConnection {
                     }
                     Err(err) => {
                         log::debug!("tyttyy host {}: {err}", conn.host);
-                        if !conn.failed.swap(true, Ordering::AcqRel) {
+                        let refused = err.kind() == io::ErrorKind::ConnectionRefused;
+                        let changed = conn.refused.swap(refused, Ordering::AcqRel) != refused;
+                        if !conn.failed.swap(true, Ordering::AcqRel) || changed {
                             conn.tell_link();
                         }
                     }
@@ -1078,6 +1089,10 @@ impl TyttyyConnection {
             // Ends the command too: the reader thread would keep it and this connection.
             let failed = self.proc.lock().take();
             let said = failed.and_then(|proc| proc.process.lock().error_output());
+            if err.kind() == io::ErrorKind::BrokenPipe && self.transport[0] == "tcp" {
+                let why = "the host closed the connection at once";
+                return Err(io::Error::new(io::ErrorKind::ConnectionRefused, why));
+            }
             return Err(match said {
                 Some(said) => io::Error::new(err.kind(), format!("{said} ({err})")),
                 None => err,

@@ -21,6 +21,8 @@ pub enum MachineLink {
     Connecting,
     /// The machine does not answer. pytty tries again until it does.
     Offline,
+    /// The machine is there, but refuses the connection. pytty tries again until it does not.
+    Refused,
 }
 
 /// A row of the machines list ([`Workspace::machines`]).

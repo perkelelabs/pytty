@@ -212,6 +212,8 @@ impl Workspace {
         if let Some(conn) = self.processes.tyttyy_hosts.get(machine) {
             return if conn.is_connected() {
                 MachineLink::Connected
+            } else if conn.refused() {
+                MachineLink::Refused
             } else if conn.failed() {
                 MachineLink::Offline
             } else {

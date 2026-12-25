@@ -74,6 +74,10 @@ at each ping of an open connection (it can wait a second, so not on a UI thread)
 transport `["tcp", "<address>:9092"]`. It sends a ping every 20 s, and 60 s of silence end the connection on
 both sides.
 
+A session has one size, that of the client that sent one last, and nobody hears of the change of another client. So the
+first input after a pause of a second sends the size of its view again: the program follows the pytty that the user
+types in.
+
 Version 1.3 has streams inside this one connection, for the links of programs on another machine.
 `TyttyyConnection` in `pytty-pty` (`tyttyy/streams.rs`) has them as calls that wait, so they are not for the UI
 thread:
@@ -83,6 +87,9 @@ thread:
 | `supports_streams()` | Whether the machine has version 1.3. On an older one the calls give `Unsupported` |
 | `open_port(port)` | A `RemoteStream` to a port on the loopback of the machine, for the link of a program there |
 | `put_file_from(name, data, size)` | Writes a new file there. Works with each version |
+
+`PortForward::start(connection, port)` listens on the loopback here, on the same port when it is free, and sends each
+connection through `open_port`.
 
 A `RemoteStream` is like a `TcpStream`: `Read` and `Write` (also of a `&RemoteStream`), `try_clone`,
 `shutdown_write`, `close`, `set_read_timeout`. It ends with an error when the connection does: open it

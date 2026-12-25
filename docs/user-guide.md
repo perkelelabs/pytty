@@ -1158,7 +1158,7 @@ Each machine has its own spaces, and the spaces list shows those of the selected
   machines, with the name of the machine: `main: website`.
 - When you update from a version with no machines list, a space with tabs of several machines
   becomes one space for each machine.
-- A machine that does not answer shows `offline`. No terminal opens there, and pytty tries
+- A machine that does not answer shows `offline`, and `refused` when it is there but does not let pytty in. No terminal opens there, and pytty tries
   again until it answers. Its open terminals wait, and then continue where they were.
 - **Next Machine** (Ctrl+F, then M) and **Previous Machine** (Ctrl+F, then Shift+M) go
   through the list.

@@ -160,6 +160,8 @@ pub enum PyTTYMachineLink {
     Connecting,
     /// The machine does not answer. The core tries again until it does.
     Offline,
+    /// The machine is there, but refuses the connection. The core tries again.
+    Refused,
 }
 
 /// A row of the machines list (`pytty_app_machines`). Strings valid during the callback.
@@ -207,6 +209,7 @@ pub unsafe extern "C" fn pytty_app_machines(
                 MachineLink::Connected => PyTTYMachineLink::Connected,
                 MachineLink::Connecting => PyTTYMachineLink::Connecting,
                 MachineLink::Offline => PyTTYMachineLink::Offline,
+                MachineLink::Refused => PyTTYMachineLink::Refused,
             },
             state: program_state(row.state),
         };

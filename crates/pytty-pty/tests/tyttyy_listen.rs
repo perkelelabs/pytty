@@ -182,6 +182,38 @@ fn a_terminal_over_tcp_survives_the_network() {
 }
 
 #[test]
+fn a_host_that_refused_is_not_offline_and_comes_back() {
+    let Some(mut machine) = Machine::start() else {
+        return;
+    };
+    let _ = machine.listener.kill();
+    let _ = machine.listener.wait();
+    let transport = vec!["tcp".to_owned(), format!("127.0.0.1:{}", machine.port)];
+    let conn = TyttyyConnection::connect_later("box", transport).unwrap();
+    conn.keep_always();
+    let wait_refused = || {
+        let start = Instant::now();
+        while !conn.refused() {
+            assert!(start.elapsed() < WAIT, "not refused");
+            thread::sleep(Duration::from_millis(10));
+        }
+    };
+    wait_refused();
+
+    // It takes the connection, and closes it at once.
+    let door = TcpListener::bind((Ipv4Addr::LOCALHOST, machine.port)).unwrap();
+    conn.reconnect_soon();
+    drop(door.accept().unwrap());
+    drop(door.accept().unwrap());
+    wait_refused();
+    drop(door);
+
+    machine.listener = Machine::listen(&machine.program, &machine.dir, machine.port).0;
+    assert!(conn.wait_connected(WAIT));
+    assert!(!conn.refused() && !conn.failed());
+}
+
+#[test]
 fn a_port_of_the_machine() {
     let Some(machine) = Machine::start() else {
         return;

@@ -1130,6 +1130,7 @@ fn fill_machine_row(row: &MachineWidgets, data: &MachineRow) {
         MachineLink::Connected => ("", "Connected"),
         MachineLink::Connecting => ("...", "Connecting"),
         MachineLink::Offline => ("offline", "Does not answer"),
+        MachineLink::Refused => ("refused", "Refuses the connection"),
     };
     row.link.set_label(link);
     let there = matches!(data.link, MachineLink::Here | MachineLink::Connected);

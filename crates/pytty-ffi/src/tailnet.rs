@@ -16,7 +16,7 @@ use crate::app::{PyTTYApp, app};
 use crate::read_str;
 
 /// Connects to `address` ("host:port", valid during the call) and returns a socket that the
-/// core closes, or -1. Blocks for `timeout_ms` at most. Runs on any thread.
+/// core closes, or the negative number of the error (-1 when it is not known). Blocks for `timeout_ms` at most. Runs on any thread.
 pub type PyTTYDialer =
     Option<unsafe extern "C" fn(address: *const c_char, timeout_ms: c_int) -> c_int>;
 
@@ -39,8 +39,10 @@ fn dial(address: &str, timeout: Duration) -> io::Result<OwnedFd> {
     let timeout = c_int::try_from(timeout.as_millis()).unwrap_or(c_int::MAX);
     // SAFETY: a function of the app that takes these, and gives a descriptor that it leaves.
     let fd = unsafe { dialer(address.as_ptr(), timeout) };
-    if fd < 0 {
-        return Err(io::ErrorKind::NotConnected.into());
+    match fd {
+        0.. => {}
+        -1 => return Err(io::ErrorKind::NotConnected.into()),
+        _ => return Err(io::Error::from_raw_os_error(-fd)),
     }
     // SAFETY: the dialer gave it to us.
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
