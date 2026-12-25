@@ -35,7 +35,8 @@ mount -t tmpfs -o mode=0755,nosuid,nodev run /root/run
 ln -sfn /proc/self/fd /root/dev/fd
 mount -t ext4 -o noatime /root/dev/vdc /root/home || fail "the home disk does not mount"
 
-mkdir -p /root/run/pytty /root/run/systemd
+# An image can have a link to the Tailscale of its host, where nothing is yet.
+mkdir -p /root/run/pytty /root/run/systemd /root/run/tailscale
 mount -t squashfs /root/dev/vda /root/run/pytty || fail "host.img does not mount"
 mount --bind /root/run/pytty/lib/modules /root/usr/lib/modules
 # Links to /dev/null in it leave out units that only make the start slower.

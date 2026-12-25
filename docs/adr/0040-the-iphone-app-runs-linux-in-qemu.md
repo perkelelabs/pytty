@@ -1,6 +1,6 @@
 # The iPhone app runs Linux in QEMU inside its own process
 
-Status: accepted. Changes ADR 0039, which rejected an app for iOS.
+Status: accepted. Changes ADR 0039, which rejected an app for iOS. ADR 0042 changes the system in the guest.
 
 A coding agent must work on the phone itself, without another computer. iOS gives apps no processes
 and no hypervisor, so the app loads QEMU as a library and runs Debian in it. The app is for users who

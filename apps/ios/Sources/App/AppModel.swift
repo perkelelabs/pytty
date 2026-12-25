@@ -31,7 +31,10 @@ final class AppModel {
 
     /// Linux answers: opens the first terminal.
     func open() {
-        guard core == nil else { return }
+        guard core == nil else {
+            if window == 0 || tabs.isEmpty { openWindow() }
+            return
+        }
         let core = Core()
         self.core = core
         core.onEvent = { [weak self] in self?.handle($0) }
@@ -138,7 +141,7 @@ final class AppModel {
         case PY_TTY_EVENT_KIND_WINDOW_CLOSED:
             // The last terminal ended: the phone always shows one.
             refresh()
-            DispatchQueue.main.async { self.openWindow() }
+            if VirtualMachine.shared.state == .running { DispatchQueue.main.async { self.openWindow() } }
         case PY_TTY_EVENT_KIND_FONT_SIZE_CHANGED, PY_TTY_EVENT_KIND_CONFIG_RELOADED, PY_TTY_EVENT_KIND_PANE_APPEARANCE_CHANGED:
             views.values.forEach { $0.reloadFont() }
         case PY_TTY_EVENT_KIND_COPY_TO_CLIPBOARD:

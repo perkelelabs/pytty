@@ -74,6 +74,8 @@ private nonisolated final class Forwarder: @unchecked Sendable {
 /// A Unix socket with one message a line.
 nonisolated final class LineSocket {
     private let file: UnsafeMutablePointer<FILE>
+    /// Not by `fileno`: it waits while another thread reads.
+    private let fd: Int32
 
     init?(_ path: String) {
         guard let fd = Self.connect(path) else { return nil }
@@ -82,6 +84,7 @@ nonisolated final class LineSocket {
             return nil
         }
         self.file = file
+        self.fd = fd
     }
 
     /// A connection to the socket of a chardev of QEMU.
@@ -117,7 +120,7 @@ nonisolated final class LineSocket {
     /// Around the buffer of `file`, which a socket cannot share between both directions.
     func write(_ line: String) -> Bool {
         let bytes = Data((line + "\n").utf8)
-        return bytes.withUnsafeBytes { Darwin.write(fileno(file), $0.baseAddress, $0.count) } == bytes.count
+        return bytes.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) } == bytes.count
     }
 
     // The monitor of QEMU: one JSON object a line, with events between the answers.
