@@ -33,11 +33,12 @@ mount -t tmpfs -o mode=1777,nosuid,nodev shm /root/dev/shm
 mount -t cgroup2 -o nsdelegate cgroup2 /root/sys/fs/cgroup
 mount -t tmpfs -o mode=0755,nosuid,nodev run /root/run
 ln -sfn /proc/self/fd /root/dev/fd
-mount -t ext4 -o noatime /dev/vdc /root/home || fail "the home disk does not mount"
+mount -t ext4 -o noatime /root/dev/vdc /root/home || fail "the home disk does not mount"
 
 mkdir -p /root/run/pytty /root/run/systemd
-mount -t squashfs /dev/vda /root/run/pytty || fail "host.img does not mount"
+mount -t squashfs /root/dev/vda /root/run/pytty || fail "host.img does not mount"
 mount --bind /root/run/pytty/lib/modules /root/usr/lib/modules
+# Links to /dev/null in it leave out units that only make the start slower.
 cp -r /root/run/pytty/units /root/run/systemd/system
 echo /run/pytty/bin/modprobe > /root/proc/sys/kernel/modprobe
 # Containers without root make their network and their files with these.
@@ -60,6 +61,14 @@ DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus
 PATH=$home/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 END
 chroot /root /run/pytty/bin/busybox sh /run/pytty/bin/home "$user" "$home"
+
+# Not over programs of the image.
+for tool in ts tailscale; do
+    [ -e /root/usr/bin/$tool ] || [ -e /root/usr/local/bin/$tool ] || ln -sfn /run/pytty/bin/$tool /root/usr/local/bin/$tool
+done
+if [ -s /root/home/.tailscale/tailscaled.state ]; then
+    ln -s ../pytty-tailscale.service /root/run/systemd/system/multi-user.target.wants/
+fi
 
 name=$(sed -n 's/.*pytty\.name=\([^ ]*\).*/\1/p' /root/proc/cmdline)
 name=${name:-iphone}

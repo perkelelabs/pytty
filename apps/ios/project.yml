@@ -57,6 +57,8 @@ targets:
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
         UISupportedInterfaceOrientations~ipad: *orientations
+        # The server with the system for the Linux is a computer of the user, in the tailnet.
+        NSAppTransportSecurity: { NSAllowsArbitraryLoads: true }
         LSApplicationQueriesSchemes: [stikdebug]
         ITSAppUsesNonExemptEncryption: false
     settings:

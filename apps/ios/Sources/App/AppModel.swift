@@ -163,7 +163,8 @@ final class AppModel {
 
     #if DEBUG
     /// Scripted input for tests, as the simulator has none without its window: `type:<text>`,
-    /// `enter`, `ctrl:<letter>`, `shift-tab`, `new-tab`, `wait:<seconds>`, one step a line.
+    /// `enter`, `ctrl:<letter>`, `shift-tab`, `new-tab`, `vm-stop`, `vm-start`,
+    /// `vm-download:<url>`, `wait:<seconds>`, one step a line.
     private func run(steps: String) {
         Task {
             for step in steps.split(separator: "\n") {
@@ -177,6 +178,9 @@ final class AppModel {
                     view?.insertText(parts[1])
                 case "shift-tab": view?.press(Key.tab, mods: UInt16(PYTTY_MODS_SHIFT))
                 case "new-tab": newTab()
+                case "vm-stop": VirtualMachine.shared.stop()
+                case "vm-start": VirtualMachine.shared.start()
+                case "vm-download": if let url = URL(string: parts[1]) { SystemImage.shared.download(url) }
                 case "wait": try? await Task.sleep(for: .seconds(Double(parts[1]) ?? 1))
                 default: NSLog("unknown step \(step)")
                 }
