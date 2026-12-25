@@ -6,6 +6,7 @@ import * as panes from "./panes.js";
 import { focusInput, startInput } from "./input.js";
 import { keepDraft, paintTitle, showHand, startHand } from "./hand.js";
 import { showScroll } from "./scroll.js";
+import { update } from "./keep.js";
 import { copy, paste, readClipboard } from "./clipboard.js";
 
 /** The state of the server's window. */
@@ -578,25 +579,10 @@ function reload() {
   location.reload();
 }
 
-/** Loads the page again, after `sw.js` has the files of a new version. */
+/** Loads the page again, with the files that the server has now. */
 async function renew() {
-  const registration = await navigator.serviceWorker?.getRegistration();
-  await registration?.update().catch(() => {});
-  const next = registration?.installing;
-  if (!next) { reload(); return; }
-  next.addEventListener("statechange", () => { if (/activated|redundant/.test(next.state)) reload(); });
-}
-
-/** `sw.js` keeps the page in the browser: a later visit shows it at once and then connects. */
-function keepPage() {
-  const worker = navigator.serviceWorker;
-  if (!worker) return;
-  let old = worker.controller;
-  worker.addEventListener("controllerchange", () => {
-    if (old) reload();
-    old = worker.controller;
-  });
-  worker.register("sw.js", { updateViaCache: "none" }).catch((error) => console.warn("no copy of the page:", error));
+  await update().catch(() => {});
+  reload();
 }
 
 async function start() {
@@ -641,7 +627,9 @@ async function start() {
   }, { once: true });
   await drawn;
   if (S.look) { panes.useLook(S.look); draw(S); sendView(); panes.warm(); }
-  keepPage();
+  // Not at the same time: the browser would load the fonts two times.
+  await panes.styled;
+  if (await update().catch((error) => console.warn("no copy of the page:", error))) reload();
 }
 
 start().catch((error) => {

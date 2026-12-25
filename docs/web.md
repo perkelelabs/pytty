@@ -153,9 +153,10 @@ and a later one after about 0.6 s. What keeps it that way:
   that `main.js` imports. Add a new one there.
 - The connection starts at the same time, so the tabs show before the renderer is there. The other
   styles of the font come after the first picture, and Symbols Nerd Font when a text needs it.
-- `sw.js` keeps the page in the browser. A later visit starts from there, with the look and the size of
-  the last one, and only then connects. The browser asks for a new `sw.js` at each visit. When there is
-  one, the page loads itself again after all new files are there.
+- `keep.js` keeps the files of the page in the browser, and `sw.js` shows them. A later visit starts
+  from there, with the look and the size of the last one, and only then connects. After the first
+  picture the page asks for `files.json`, the list of the files. When the server has another version,
+  the page gets its files and loads itself again.
 
 ## Tests
 

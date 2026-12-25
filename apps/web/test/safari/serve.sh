@@ -20,6 +20,7 @@ docker run -d --init --name "$name-relay" --network "container:$name" mcr.micros
 const net = require("net");
 net.createServer((a) => {
   const b = net.connect(9090, "127.0.0.1");
+  a.once("data", (data) => require("fs").appendFileSync("/tmp/requests", `${new Date().toISOString().slice(14, 23)} ${data.toString().split(" HTTP")[0]}\n`));
   a.pipe(b).pipe(a);
   for (const each of [a, b]) each.on("error", () => { a.destroy(); b.destroy(); });
 }).listen(9190, "0.0.0.0");' >/dev/null

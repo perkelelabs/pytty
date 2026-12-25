@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 /// The folders that get the hash of their contents in their name. `page` is the last one, because
 /// its files name the other two.
 const FOLDERS: [&str; 3] = ["client", "fonts", "page"];
-/// Files that only some visits need: `sw.js` keeps them after their first use.
+/// Files that only some visits need: the browser keeps them after their first use.
 const LATER: [&str; 1] = ["SymbolsNerdFont-Regular.ttf"];
 
 pub fn pack(folder: &Path) -> io::Result<()> {
@@ -36,19 +36,17 @@ pub fn pack(folder: &Path) -> io::Result<()> {
             }
         }
     }
-    let worker = folder.join("sw.js");
-    let list: String = files(folder)?
+    // What keep.js keeps in the browser.
+    let list: Vec<String> = files(folder)?
         .iter()
         .filter_map(|file| file.strip_prefix(folder).ok())
         .filter(|file| file.components().count() > 1 && !LATER.iter().any(|l| file.ends_with(l)))
-        .map(|file| format!("  \"/{}\",\n", file.display()).replace('\\', "/"))
+        .map(|file| format!("\"/{}\"", file.display()).replace('\\', "/"))
         .collect();
-    let text = std::fs::read_to_string(&worker)?;
-    let new = text.replace("const FILES = [];", &format!("const FILES = [\n{list}];"));
-    if new == text {
-        return Err(io::Error::other("sw.js has no place for the list of files"));
-    }
-    std::fs::write(&worker, new)?;
+    std::fs::write(
+        folder.join("files.json"),
+        format!("[\n{}\n]\n", list.join(",\n")),
+    )?;
     for file in files(folder)? {
         if file.extension().is_some_and(|e| e != "png") {
             compress(&file)?;
@@ -88,7 +86,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(folder);
         for (name, text) in [
             ("index.html", "<script src=\"./page/main.js\">"),
-            ("sw.js", "const FILES = [];"),
             (
                 "page/main.js",
                 "import \"../client/a.js\"; load(\"../fonts/a.ttf\")",
@@ -117,8 +114,8 @@ mod tests {
         assert!(text.contains(&format!("../{font}")), "{text}");
         let index = std::fs::read_to_string(folder.join("index.html")).unwrap();
         assert!(index.contains(&format!("./{main}")), "{index}");
-        let worker = std::fs::read_to_string(folder.join("sw.js")).unwrap();
-        assert!(worker.contains(&format!("\"/{main}\"")) && !worker.contains("Symbols"));
+        let list = std::fs::read_to_string(folder.join("files.json")).unwrap();
+        assert!(list.contains(&format!("\"/{main}\"")) && !list.contains("Symbols"));
         assert!(first.iter().any(|f| f == "index.html.br"));
         assert_eq!(build(&folder, "one"), first);
         let second = build(&folder, "two");
