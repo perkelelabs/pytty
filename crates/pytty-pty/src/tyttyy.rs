@@ -1,7 +1,7 @@
 //! Client for the standalone `tyttyy` daemon (local and remote over a transport command).
 //!
 //! Speaks `tyttyy` Client Protocol v1 over stdio (`tyttyy serve`, `ssh <host> tyttyy serve`,
-//! or any configured transport command). Spawns the transport with `posix_spawn` on Unix
+//! any configured transport command, or `tyttyy listen` over TCP). Spawns the transport with `posix_spawn` on Unix
 //! (ADR 0015) and with pipes and no console window on Windows, keeps zero async runtime
 //! (ADR 0019), supports reconnect with persistent `client_key` + `seq` deduplication + output `offset`, and supports multi-attach
 //! (`writer` / `viewer` roles).
@@ -22,17 +22,16 @@ use crate::{ExitStatus, ProcessInfo, Pty, PtyMaster, PtyReader, PtySize, PtyWrit
 #[cfg(unix)]
 mod migrate;
 mod put_file;
+mod streams;
 #[cfg(unix)]
 pub use migrate::{TyttyyAdoptRequest, TyttyyHandedOff, adopt_into_tyttyy, handoff_from_tyttyy};
+use streams::StreamEvent;
+pub use streams::{RemoteStream, STREAMS_MINOR};
 
 #[cfg_attr(unix, path = "tyttyy/transport_unix.rs")]
 #[cfg_attr(windows, path = "tyttyy/transport_windows.rs")]
 mod transport;
-#[cfg(unix)]
-use std::fs::File as ProcessInput;
-#[cfg(windows)]
-use std::process::ChildStdin as ProcessInput;
-use transport::Process;
+use transport::{Input, Process};
 
 pub const PROTOCOL_MAJOR: u16 = 1;
 pub const PROTOCOL_MINOR: u16 = 3;
@@ -438,6 +437,11 @@ enum Reply {
         status: ExitStatus,
     },
     AttachedChanged,
+    Opened {
+        window: u32,
+    },
+    Stream(u32, StreamEvent),
+    Ping,
 }
 
 fn decode_reply(tag: u8, body: &[u8]) -> io::Result<Option<Reply>> {
@@ -490,6 +494,11 @@ fn decode_reply(tag: u8, body: &[u8]) -> io::Result<Option<Reply>> {
                 cwd,
             }
         }
+        20 => Reply::Opened { window: d.u32()? },
+        110 => Reply::Stream(d.u32()?, StreamEvent::Data(d.bytes()?)),
+        111 => Reply::Stream(d.u32()?, StreamEvent::Credit(d.u32()?)),
+        112 => Reply::Stream(d.u32()?, StreamEvent::End(d.opt_str()?)),
+        113 => Reply::Ping,
         100 => Reply::Output {
             session: d.str()?,
             offset: d.u64()?,
@@ -532,7 +541,7 @@ fn decode_reply(tag: u8, body: &[u8]) -> io::Result<Option<Reply>> {
 
 struct TransportProc {
     process: Mutex<Process>,
-    writer: Mutex<Option<BufWriter<ProcessInput>>>,
+    writer: Mutex<Option<BufWriter<Input>>>,
 }
 
 impl Drop for TransportProc {
@@ -705,6 +714,8 @@ pub struct TyttyyConnection {
     proc: Mutex<Option<Arc<TransportProc>>>,
     pending: Mutex<HashMap<u64, Waiter>>,
     sessions: Mutex<BTreeMap<String, Arc<SessionBridge>>>,
+    streams: Mutex<HashMap<u32, Arc<streams::Shared>>>,
+    next_stream: AtomicU32,
     attaching: AtomicU32,
     early_unsolicited: Mutex<Vec<Reply>>,
     last_summary_refresh: Mutex<Option<Instant>>,
@@ -786,6 +797,8 @@ impl TyttyyConnection {
             proc: Mutex::new(None),
             pending: Mutex::new(HashMap::new()),
             sessions: Mutex::new(BTreeMap::new()),
+            streams: Mutex::default(),
+            next_stream: AtomicU32::new(1),
             attaching: AtomicU32::new(0),
             early_unsolicited: Mutex::new(Vec::new()),
             last_summary_refresh: Mutex::new(None),
@@ -1006,6 +1019,7 @@ impl TyttyyConnection {
         let generation = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
         self.link.store(DOWN, Ordering::Release);
         self.pending.lock().clear();
+        self.end_streams();
         transport::end_old(&self.transport, || self.proc.lock().take().is_some());
         let (process, input, output) = transport::spawn(&self.transport)?;
         let proc = Arc::new(TransportProc {
@@ -1258,10 +1272,15 @@ impl TyttyyConnection {
     }
 
     fn handle_unsolicited(self: &Arc<Self>, msg: Reply) {
-        if let Reply::Created(session) = msg {
-            self.found_sessions(vec![*session]);
-            return;
-        }
+        let msg = match msg {
+            Reply::Created(session) => return self.found_sessions(vec![*session]),
+            Reply::Stream(id, event) => return self.stream_event(id, event),
+            Reply::Ping => {
+                let _ = self.send_raw(streams::PONG, 0, &[]);
+                return;
+            }
+            msg => msg,
+        };
         let Some(session) = Self::reply_session(&msg) else {
             return;
         };
@@ -1309,6 +1328,7 @@ impl TyttyyConnection {
     /// The transport ended or does not answer. Panes that need the host get it back.
     fn lost(self: &Arc<Self>) {
         self.link.store(DOWN, Ordering::Release);
+        self.end_streams();
         let live = || self.sessions.lock().values().any(|b| b.is_live());
         self.tell_link();
         if self.reconnects() && (self.always.load(Ordering::Acquire) || live()) {

@@ -22,6 +22,31 @@ between the parts.
   /localapi/v0/whois?addr=<ip:port>` on the socket of `tailscaled`). The login must be `owner`, and a
   node with tags has no login. No header, no answer or another login: close, without a reason.
   The web page gets the login from the header `Tailscale-User-Login`.
+- On Linux a server also refuses a connection that another user of the same machine made: he could write any
+  address in the header. The sender must be root, the user of `tailscaled` or the own user
+  (`/proc/net/tcp` has the user of each connection).
+
+## The sessions (9092)
+
+`tyttyy listen` speaks the client protocol of `tyttyy serve` ([protocol](https://github.com/perkelelabs/tyttyy/blob/main/docs/protocol.md),
+[setup](https://github.com/perkelelabs/tyttyy/blob/main/docs/listen.md)). The core connects to it with the
+transport `["tcp", "<address>:9092"]`. It sends a ping every 20 s, and 60 s of silence end the connection on
+both sides.
+
+Version 1.3 has streams inside this one connection, for the links of programs on another machine.
+`TyttyyConnection` in `pytty-pty` (`tyttyy/streams.rs`) has them as calls that wait, so they are not for the UI
+thread:
+
+| Call | Gives |
+|---|---|
+| `supports_streams()` | Whether the machine has version 1.3. On an older one the calls give `Unsupported` |
+| `open_port(port)` | A `RemoteStream` to a port on the loopback of the machine, for the link of a program there |
+| `put_file_from(name, data, size)` | Writes a new file there. Works with each version |
+
+A `RemoteStream` is like a `TcpStream`: `Read` and `Write` (also of a `&RemoteStream`), `try_clone`,
+`shutdown_write`, `close`, `set_read_timeout`. It ends with an error when the connection does: open it
+again after that. All streams of a connection together bring at most about 512 KiB ahead of what
+the terminals show, so a download does not stop the typing.
 
 ## Configuration
 

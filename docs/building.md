@@ -210,6 +210,7 @@ cache only grows by one entry per new key (13 MB each); delete it any time.
 | Windows check, lint and build | `CARGO_TARGET_DIR=target/core-win cargo xwin clippy -p pytty-pty -p pytty-vt -p pytty-core --all-targets --target x86_64-pc-windows-msvc` (then `build --tests`) |
 | Windows engine tests under Wine | `WINEPREFIX=/tmp/pytty-wine "$HOME/Library/Application Support/com.isaacmarovitz.Whisky/Libraries/Wine/bin/wine64" target/core-win/x86_64-pc-windows-msvc/debug/deps/vt-<hash>.exe` (also `pytty_vt-<hash>.exe`, `session-<hash>.exe`) |
 | Linux test and lint | `scripts/linux.sh cargo test -p pytty-pty -p pytty-vt -p pytty-core` |
+| Test the connection to `tyttyy` | `PYTTY_TYTTYY=<tyttyy 1.3> PYTTY_TYTTYY_OLD=<tyttyy 1.2> cargo test -p pytty-pty --test tyttyy_listen` and `PYTTY_TYTTYY=<tyttyy> cargo test -p pytty-core --test tyttyy`. Without the variables these tests do nothing. In the container of `scripts/linux.sh`, give them with `cargo --config 'env.PYTTY_TYTTYY="/src/..."'` |
 
 The headless harness (`crates/pytty-core/tests/session.rs`) spawns real `/bin/sh` processes on
 a PTY, or `cmd.exe` through ConPTY on Windows, and waits on the session's wakeup callback, never

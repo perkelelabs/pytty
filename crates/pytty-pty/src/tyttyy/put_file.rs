@@ -1,7 +1,7 @@
 //! Copies a file to the machine of a connection. The protocol has no request for this, so a
 //! short-lived session receives it: that works with each transport and each server version.
 
-use std::io::{self, Write as _};
+use std::io::{self, Read, Write as _};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -81,21 +81,34 @@ impl Answers<'_> {
 impl TyttyyConnection {
     /// Writes `data` to a new file `name` in the state directory of pytty on this machine,
     /// and returns its path there. `name` is one file name, without a `/`. This function
-    /// waits for the network: do not call it on the UI thread.
-    pub fn put_file(self: &Arc<Self>, name: &str, data: &[u8]) -> io::Result<String> {
+    /// waits for the network: do not call it on the UI thread. Control characters in the
+    /// name become `_`: the answer is one line, and a paste of the path would run a newline.
+    pub fn put_file(self: &Arc<Self>, name: &str, mut data: &[u8]) -> io::Result<String> {
+        let size = data.len() as u64;
+        self.put_file_from(name, &mut data, size)
+    }
+
+    /// As [`Self::put_file`], with the `size` bytes that `data` gives.
+    pub fn put_file_from(
+        self: &Arc<Self>,
+        name: &str,
+        data: &mut dyn Read,
+        size: u64,
+    ) -> io::Result<String> {
         if name.is_empty() || name.contains(['/', '\0']) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        let text_len = data.len().div_ceil(3) * 4;
+        let name = name.replace(char::is_control, "_");
+        let text_len = size.div_ceil(3) * 4;
         let command = [
             "/bin/sh",
             "-c",
             RECEIVE,
             "pytty-receive",
-            name,
+            &name,
             &text_len.to_string(),
             &(BLOCK / 3 * 4).to_string(),
-            &data.len().to_string(),
+            &size.to_string(),
         ]
         .map(str::to_owned);
         let (id, mut pty) =
@@ -109,7 +122,12 @@ impl TyttyyConnection {
                     unread: Vec::new(),
                 };
                 answers.until(b'@')?;
-                for block in data.chunks(BLOCK) {
+                let mut left = size;
+                let mut block = vec![0; BLOCK];
+                while left > 0 {
+                    let block = &mut block[..left.min(BLOCK as u64) as usize];
+                    data.read_exact(block)?;
+                    left -= block.len() as u64;
                     pty.writer.write_all(STANDARD.encode(block).as_bytes())?;
                     answers.until(b'@')?;
                 }
