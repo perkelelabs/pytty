@@ -161,19 +161,14 @@ await phone.getByRole("button", { name: "+ new" }).tap();
 await check("a new space", async () => await state(phone, "S.spaces.length") === 2);
 await phone.evaluate(async () => { (await import("./main.js")).closeDrawer(); });
 
-// An agent and its chat.
+// An agent.
 await phone.getByRole("button", { name: "New Agent" }).tap();
 await check("the agent runs", async () => await state(phone, "S.layout.panes.find((p) => p.id === S.focus)?.agent") === "claude");
 await shot(phone, "phone-agent");
-await phone.getByRole("button", { name: "Show as a Chat" }).tap();
-await check("the chat shows the conversation", () => phone.getByText("Each morning").first().isVisible());
 await type(phone, "Thank you, and the beans?");
-await check("the chat shows the answer", () => phone.getByText("You said: Thank you, and the beans?").first().isVisible());
-await shot(phone, "phone-chat-dark");
+await check("the agent answers", async () => (await text(phone)).includes("You said: Thank you, and the beans?"));
 await phone.emulateMedia({ colorScheme: "light" });
 await type(phone, "In light colours?");
-await shot(phone, "phone-chat-light");
-await phone.getByRole("button", { name: "Show the Terminal" }).tap();
 await shot(phone, "phone-agent-light");
 await phone.getByRole("button", { name: "Main Menu" }).tap();
 await shot(phone, "phone-menu-light");
@@ -233,9 +228,6 @@ if (await state(phone, "S.machines.length") > 0) {
   await phone.getByRole("button", { name: "New Agent" }).tap();
   await check("an agent starts there", async () => await state(phone, "S.layout.panes.find((p) => p.id === S.focus)?.agent") === "claude");
   await check("it is on that machine", async () => await state(phone, "S.layout.panes.find((p) => p.id === S.focus).machine") === "main");
-  await phone.evaluate(async () => { document.querySelector("#chat") ?? document.querySelector("[aria-label='Show as a Chat']").click(); });
-  await check("the chat of the other machine", () => phone.getByText("Each morning").first().isVisible());
-  await shot(phone, "phone-chat-other-machine");
   await phone.evaluate(async () => { (await import("./main.js")).openDrawer(); });
   await phone.locator(".machines .row", { hasText: "away" }).tap();
   await shot(phone, "phone-machine-offline");

@@ -1,6 +1,5 @@
 // The keyboard and the mouse of a computer, and text from an input method.
 
-import { focusChat } from "./chat.js";
 import { $, menuKey } from "./dom.js";
 import { sendFiles, startDrop } from "./files.js";
 import { send } from "./link.js";
@@ -10,7 +9,7 @@ import { focusedPane, isHand, paneMenu, S } from "./main.js";
 const input = $("input");
 
 export function focusInput() {
-  if (isHand() || document.querySelector("dialog[open]") || focusChat()) return;
+  if (isHand() || document.querySelector("dialog[open]")) return;
   input.focus({ preventScroll: true });
 }
 
@@ -183,7 +182,6 @@ export function startInput() {
   addEventListener("keydown", (event) => {
     if (document.activeElement !== document.body || isHand()) return;
     focusInput();
-    // The text field of a chat gets the key from the browser.
-    if (document.activeElement === input) onKeyDown(event);
+    onKeyDown(event);
   });
 }

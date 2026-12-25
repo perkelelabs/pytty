@@ -27,20 +27,14 @@ name = "away"
 transport = ["false"]
 TOML
 fi
-# An agent with a conversation in a file, as Claude Code writes it.
+# A false agent: each answer is longer than the screen of a phone.
 cat > ~/bin/claude <<'AGENT'
 #!/bin/bash
-folder=~/.claude; id=ab-$$
-mkdir -p $folder/sessions $folder/projects/-work
-echo "{\"sessionId\":\"$id\"}" > $folder/sessions/$$.json
-log=$folder/projects/-work/$id.jsonl
-say() { printf '{"type":"%s","message":{"role":"%s","content":[{"type":"text","text":"%s"}]}}\n' "$1" "$1" "$2" >> "$log"; }
 printf '\e]0;Tomatoes\a'
-say user "How often must I water the tomatoes?"
-say assistant "Each morning, **2 litres** for each plant:\\n\\n1. Check the soil\\n2. Water the roots, not the leaves\\n\\n\`\`\`sh\\nwater --plant tomato --litres 2\\n\`\`\`"
-echo "* Each morning, 2 litres for each plant."
-while IFS= read -r -p "> " line; do
-  say user "$line"; sleep 0.3; say assistant "You said: $line"; echo "* You said: $line"
+while IFS= read -r -p "❯ " line; do
+  printf '\n● You said: %s\n\n' "$line"
+  for i in $(seq 1 60); do echo "  $i. Water the roots of each plant in the morning, not its leaves."; done
+  echo
 done
 AGENT
 chmod +x ~/bin/claude

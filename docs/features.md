@@ -155,8 +155,7 @@ password manager, background image, cursor guide, session archives, OSC 1337 Set
 
 ## Deliberately out
 
-- AI chat / AI orchestration / companion relays: none, not even as an opt-out. The chat of the web
-  version is not one: it shows the conversation of an agent that runs in a pane
+- AI chat / AI orchestration / companion relays: none, not even as an opt-out.
 - Embedded web browser, Touch Bar, Toolbelt bloat, Python runtime
 
 ## Designed-out iTerm2 problems

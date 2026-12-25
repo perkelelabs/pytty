@@ -1,6 +1,5 @@
 // Files from the browser to the computer: from the phone, dropped on a pane, or pasted.
 
-import { attach } from "./chat.js";
 import { el, toast } from "./dom.js";
 import { connected, send } from "./link.js";
 import * as panes from "./panes.js";
@@ -66,7 +65,6 @@ export function startDrop() {
     if (!hasFiles(event)) return;
     event.preventDefault();
     const files = [...event.dataTransfer.files];
-    if (files.length && event.target.closest?.("#chat-box")) { attach(files); return; }
     const at = event.target.closest?.("#panes") ? panes.at(event) : null;
     if (files.length && at) sendFiles(files, at.pane);
   });

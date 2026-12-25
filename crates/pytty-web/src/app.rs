@@ -17,7 +17,6 @@ use pytty_core::{
 use serde_json::{Map, Value, json};
 
 use crate::access::Machines;
-use crate::chat::{Agent, Chat};
 use crate::state;
 use crate::views::Views as _;
 use crate::wake::Wake;
@@ -79,8 +78,6 @@ struct Client {
     behind: HashSet<PaneId>,
     frames: u32,
     state: Map<String, Value>,
-    /// The conversation that the client shows as a chat.
-    chat: Option<Chat>,
 }
 
 impl Client {
@@ -277,7 +274,6 @@ impl App {
                         behind: HashSet::new(),
                         frames: 0,
                         state: Map::new(),
-                        chat: None,
                     };
                     self.clients.insert(id, client);
                 }
@@ -318,17 +314,6 @@ impl App {
     /// The client that the user uses now; `None` when it is a window of the app.
     fn current(&self, ws: &Workspace) -> Option<ClientId> {
         self.client_of(ws.current_view()?)
-    }
-
-    /// The conversation of the agent in `pane`.
-    fn chat(&self, ws: &Workspace, client: ClientId, pane: PaneId) -> Option<Chat> {
-        let client = self.client(client)?;
-        let machine = state::machine_of(ws, pane);
-        let machine = self.machines.get(machine.as_deref())?;
-        let agent = Agent::named(&ws.agent_pane(pane)?.name)?;
-        let pid = ws.session(pane)?.foreground_process()?.pid;
-        let outputs = client.outputs.clone();
-        Some(Chat::open(pane.get(), agent, pid, machine, outputs))
     }
 
     fn send(&self, client: ClientId, value: Value) {
@@ -460,14 +445,6 @@ impl App {
                     let text = format!("{} ", dropped.text);
                     let result = ws.paste(pane, &text);
                     self.check(client, result);
-                }
-            }
-            "chat" => {
-                let open = (message["open"] == true)
-                    .then(|| self.chat(ws, client, pane?))
-                    .flatten();
-                if let Some(client) = self.clients.get_mut(&client) {
-                    client.chat = open;
                 }
             }
             "compose" => {
@@ -998,7 +975,6 @@ impl App {
                     for client in self.clients.values_mut().filter(shows) {
                         client.behind.insert(pane);
                     }
-                    self.read_screen(ws, pane);
                 }
             }
             for client in self.clients.values_mut() {
@@ -1009,19 +985,6 @@ impl App {
         }
         if later {
             self.wake.at(next.max(Instant::now() + FRAME_INTERVAL / 2));
-        }
-    }
-
-    /// Gives the chats of a pane the screen of their agent.
-    fn read_screen(&self, ws: &Workspace, pane: PaneId) {
-        let chats = self.clients.values().filter_map(|c| c.chat.as_ref());
-        let mut text = None;
-        for chat in chats.filter(|chat| chat.pane == pane.get()) {
-            let text = text.get_or_insert_with(|| {
-                let text = ws.session(pane).map(|session| session.text(false));
-                text.and_then(Result::ok).unwrap_or_default()
-            });
-            chat.screen(text);
         }
     }
 
