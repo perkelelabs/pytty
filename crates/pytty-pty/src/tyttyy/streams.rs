@@ -1,4 +1,4 @@
-//! Streams inside the connection to a `tyttyy`: a TCP port of its machine. Each side
+//! Streams inside the connection to a `tyttyy`: a TCP port of its machine, or the log of an agent. Each side
 //! sends only what the other one allowed, so a large download does not fill the connection that
 //! the terminals use too. All functions here wait for the network: not on the UI thread.
 
@@ -14,6 +14,8 @@ use super::{Enc, Reply, TyttyyConnection};
 
 /// First minor version with streams and pings.
 pub const STREAMS_MINOR: u16 = 3;
+/// First minor version with the logs of agents.
+pub const LOGS_MINOR: u16 = 5;
 /// What the other side of one stream can send ahead.
 const WINDOW: u32 = 256 << 10;
 /// What all streams together can, roughly: the output of a terminal waits behind it.
@@ -28,6 +30,47 @@ const DATA: u8 = 21;
 const CREDIT: u8 = 22;
 const END: u8 = 23;
 pub(super) const PONG: u8 = 24;
+const AGENT_LOG: u8 = 28;
+const READ_LOG: u8 = 29;
+
+/// How sure the machine is that a log is the one of the agent in the session.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LogCertainty {
+    Sure,
+    /// The only one that fits: compare it with the screen before you show it.
+    Likely,
+    /// The conversation has no file yet.
+    Empty,
+    #[default]
+    Unknown,
+    NoAgent,
+}
+
+impl LogCertainty {
+    pub(super) fn from_u8(value: u8) -> Self {
+        match value {
+            0 => Self::Sure,
+            1 => Self::Likely,
+            2 => Self::Empty,
+            4 => Self::NoAgent,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+/// The log that the agent in the foreground of a session writes of its conversation.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AgentLog {
+    pub certainty: LogCertainty,
+    /// `claude`, `codex` or `agy`.
+    pub agent: String,
+    pub conversation: String,
+    /// Which file it is; not a path.
+    pub file: String,
+    pub size: u64,
+    /// What Claude Code says that it does: `busy`, `idle`, `waiting`.
+    pub status: String,
+}
 
 #[derive(Default)]
 struct State {
@@ -300,19 +343,77 @@ impl TyttyyConnection {
         }
     }
 
-    /// Connects to `port` on the loopback of the machine. `Unsupported`: the `tyttyy` there is
-    /// too old.
-    pub fn open_port(self: &Arc<Self>, port: u16) -> io::Result<RemoteStream> {
-        if self.is_connected() && !self.supports_streams() {
+    fn check(&self, minor: u16) -> io::Result<()> {
+        if self.is_connected() && self.server_minor.load(Ordering::Relaxed) < minor {
             let why = format!("the tyttyy of {} is too old", self.host);
             return Err(io::Error::new(io::ErrorKind::Unsupported, why));
         }
+        Ok(())
+    }
+
+    /// Connects to `port` on the loopback of the machine. `Unsupported`: the `tyttyy` there is
+    /// too old.
+    pub fn open_port(self: &Arc<Self>, port: u16) -> io::Result<RemoteStream> {
+        self.check(STREAMS_MINOR)?;
+        self.open_stream(OPEN_PORT, false, |e| e.u16(port))
+    }
+
+    /// The log of the agent in `session`. It waits until that is not `known` any more, or for
+    /// `wait`, 20 seconds at most. `hint` is the conversation that the screen of Codex names.
+    pub fn agent_log(
+        self: &Arc<Self>,
+        session: &str,
+        hint: &str,
+        known: &AgentLog,
+        wait: Duration,
+    ) -> io::Result<AgentLog> {
+        self.check(LOGS_MINOR)?;
+        let mut e = Enc::new();
+        e.str(session);
+        e.str(hint);
+        e.str(&known.file);
+        e.u64(known.size);
+        e.str(&known.status);
+        e.u32(wait.as_millis().min(20_000) as u32);
+        match self.call_within(AGENT_LOG, &e.0, ANSWER_WAIT + wait)? {
+            Reply::AgentLog(log) => Ok(log),
+            Reply::Failed(msg) => Err(failed(msg)),
+            _ => Err(io::Error::other("unexpected log reply")),
+        }
+    }
+
+    /// Up to `len` bytes of the `file` of the last [`Self::agent_log`] of `session`.
+    pub fn read_log(
+        self: &Arc<Self>,
+        session: &str,
+        file: &str,
+        from: u64,
+        len: u64,
+    ) -> io::Result<RemoteStream> {
+        self.check(LOGS_MINOR)?;
+        self.open_stream(READ_LOG, true, |e| {
+            e.str(session);
+            e.str(file);
+            e.u64(from);
+            e.u64(len);
+        })
+    }
+
+    fn open_stream(
+        self: &Arc<Self>,
+        tag: u8,
+        only_reads: bool,
+        target: impl FnOnce(&mut Enc),
+    ) -> io::Result<RemoteStream> {
         let id = self.next_stream.fetch_add(1, Ordering::Relaxed);
         let mut streams = self.streams.lock();
         let window = (ALL_WINDOWS / (streams.len() as u32 + 1)).clamp(MIN_WINDOW, WINDOW);
         let shared = Arc::new(Shared {
             window,
-            state: Mutex::default(),
+            state: Mutex::new(State {
+                write_ended: only_reads,
+                ..State::default()
+            }),
             changed: Condvar::new(),
         });
         // Before the request: the data can come right after the reply.
@@ -327,8 +428,8 @@ impl TyttyyConnection {
         let mut e = Enc::new();
         e.u32(id);
         e.u32(window);
-        e.u16(port);
-        match self.call_within(OPEN_PORT, &e.0, ANSWER_WAIT)? {
+        target(&mut e);
+        match self.call_within(tag, &e.0, ANSWER_WAIT)? {
             Reply::Opened { window } => {
                 stream.shared.state.lock().credit += u64::from(window);
                 Ok(RemoteStream(Arc::new(stream)))
