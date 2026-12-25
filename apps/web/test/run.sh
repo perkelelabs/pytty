@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Checks the web page in a real browser, with the pytty of build/headless (`just web build`):
 #   apps/web/test/run.sh [chromium|webkit]    screenshots -> build/web-test/<browser>/
+# PYTTY_TEST_CLUSTER=1 turns on [cluster], which has no Tailscale there: the page tells why.
 # PYTTY_TEST_TYTTYY is a static tyttyy: with it there are other machines too.
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
@@ -15,7 +16,7 @@ tyttyy=()
 [[ -z "${PYTTY_TEST_TYTTYY:-}" ]] || tyttyy=(-v "$PYTTY_TEST_TYTTYY:/usr/local/bin/tyttyy:ro")
 server=pytty-web-test-$$
 trap 'docker rm -f "$server" >/dev/null 2>&1 || true' EXIT
-docker run -d --init --name "$server" --hostname box ${security[@]+"${security[@]}"} ${tyttyy[@]+"${tyttyy[@]}"} \
+docker run -d --init --name "$server" -e PYTTY_TEST_CLUSTER --hostname box ${security[@]+"${security[@]}"} ${tyttyy[@]+"${tyttyy[@]}"} \
     -v "$PWD/build/headless:/pytty:ro" -v "$PWD/apps/web/test:/test:ro" \
     docker.io/library/ubuntu:26.04 bash /test/server.sh >/dev/null
 status=0

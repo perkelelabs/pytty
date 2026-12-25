@@ -19,6 +19,7 @@ appearance = "system"
 [sidebar]
 show = "always"
 TOML
+[[ -z "${PYTTY_TEST_CLUSTER:-}" ]] || printf '[cluster]\nenabled = true\n' >> ~/.config/pytty/config.toml
 if command -v tyttyy >/dev/null; then
   cat >> ~/.config/pytty/config.toml <<'TOML'
 [[hosts]]

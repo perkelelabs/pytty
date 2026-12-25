@@ -157,6 +157,7 @@ pub fn window(ws: &Workspace, window: WindowId) -> Map<String, Value> {
     let choice = ws.sidebar_navigation(window).map(|n| format!("{n:?}"));
     object(json!({
         "machines": machines,
+        "cluster_problem": ws.cluster_problem(),
         "spaces": spaces,
         "row": row,
         "tabs": tabs,

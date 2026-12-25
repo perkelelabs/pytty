@@ -75,6 +75,8 @@ button { border: 0; background: none; padding: 0; }
 .list.machines { flex: none; max-height: 30%; padding-bottom: 6px; }
 .rule { height: 1px; flex: none; background: color-mix(in srgb, currentColor 20%, transparent); }
 .heading { display: flex; justify-content: space-between; padding: 6px 6px 2px; font-weight: 700; color: var(--term-dim); flex: none; }
+.problem { padding: 6px; font-size: 12px; overflow-wrap: anywhere; color: var(--term-dim); flex: none; }
+.hand .problem { padding: 12px 12px 4px; font-size: 14px; }
 .heading button { font-weight: 400; padding: 0 5px; margin: 0 -5px 0 0; border-radius: 6px; }
 .heading button:hover { background: color-mix(in srgb, currentColor 12%, transparent); }
 .row { display: flex; padding: 0 6px; }

@@ -211,6 +211,7 @@ function drawSidebar() {
   if (bar.hidden) return;
   const scrolled = Object.fromEntries([...bar.querySelectorAll(".list")].map((list) => [list.dataset.list, list.scrollTop]));
   const parts = [];
+  if (S.cluster_problem) parts.push(el("div.problem", { role: "status" }, `Tabs are not shared: ${S.cluster_problem}`));
   if (S.machines.length) {
     const rows = S.machines.map((machine) => {
       const there = machine.link === "here" || machine.link === "connected";
