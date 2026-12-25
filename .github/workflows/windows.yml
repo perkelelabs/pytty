@@ -64,7 +64,7 @@ jobs:
           zig: ${{ matrix.zig }}
           cache-key: ${{ matrix.target }}
 
-      # pytty-ffi is the macOS frontend's C ABI (Metal surfaces), and pytty-web needs Unix sockets:
+      # pytty-ffi is the macOS frontend's C ABI (Metal surfaces):
       # not built on Windows.
       # The shell-integration tests skip shells that are missing: make sure pwsh (preinstalled
       # on both images) is the one on PATH, so its test really runs.
