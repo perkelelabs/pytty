@@ -16,6 +16,10 @@
 //!
 //! Only interactive shells are touched: a program, or a shell given a script or `-c`, runs
 //! as configured.
+//!
+//! On another machine these files do not exist, and only that machine knows the login shell:
+//! there `/bin/sh` runs `remote.sh`, which writes the scripts and starts zsh or bash with them
+//! ([`prepare_remote`]).
 
 use std::ffi::{OsStr, OsString};
 use std::hash::{Hash, Hasher};
@@ -51,6 +55,15 @@ const FILES: &[(&str, &str)] = &[
         "powershell/pytty.ps1",
         include_str!("shell_integration/powershell/pytty.ps1"),
     ),
+];
+
+/// Starts a shell on another machine; see [`prepare_remote`].
+const REMOTE_START: &str = include_str!("shell_integration/remote.sh");
+/// The files of [`FILES`] that go to another machine, with the variables that carry them.
+const REMOTE_FILES: &[(&str, &str)] = &[
+    ("PYTTY_SI_ZSHENV", "zsh/.zshenv"),
+    ("PYTTY_SI_ZSH", "zsh/pytty-integration.zsh"),
+    ("PYTTY_SI_BASH", "bash/pytty.bash"),
 ];
 
 /// A shell pytty can integrate with.
@@ -222,17 +235,66 @@ pub fn prepare(
         "PYTTY_SHELL_INTEGRATION_DIR",
         &dir.to_string_lossy(),
     );
-    let features: Vec<&str> = injection
-        .features
+    let features = known_features(injection.features);
+    set_env(session, "PYTTY_SHELL_FEATURES", &features);
+    Some(shell)
+}
+
+/// Rewrite `session`, which starts on another machine, so its shell there loads pytty's
+/// integration (zsh and bash; another shell starts as it is). Returns whether it did: `false`
+/// for a program or a script.
+///
+/// The scripts go in the environment and not in the command, which `tyttyy list` shows.
+pub fn prepare_remote(features: &[String], session: &mut SessionConfig) -> bool {
+    let (program, login) = if session.command.is_empty() {
+        (String::new(), true)
+    } else {
+        match interactive_shell(&session.command) {
+            Some((program, login)) => (program.to_string_lossy().into_owned(), login),
+            None => return false,
+        }
+    };
+    session.command = vec![
+        "/bin/sh".into(),
+        "-c".into(),
+        "eval \"$PYTTY_SI_START\"".into(),
+        "pytty".into(),
+        program,
+        if login { "login" } else { "" }.into(),
+    ];
+    set_env(session, "PYTTY_SI_START", REMOTE_START);
+    set_env(session, "PYTTY_SI_VERSION", &content_hash());
+    set_env(session, "PYTTY_SI_FEATURES", &known_features(features));
+    for (key, name) in REMOTE_FILES {
+        if let Some((_, text)) = FILES.iter().find(|(file, _)| file == name) {
+            set_env(session, key, text);
+        }
+    }
+    // `tyttyy` cannot start a session in a directory that is not there; the script can.
+    if let Some(cwd) = session.cwd.take() {
+        set_env(session, "PYTTY_SI_CWD", &cwd.to_string_lossy());
+    }
+    true
+}
+
+/// The features that the scripts know, as they read them.
+fn known_features(features: &[String]) -> String {
+    let known: Vec<&str> = features
         .iter()
         .map(String::as_str)
         .filter(|f| FEATURES.contains(f))
         .collect();
-    set_env(session, "PYTTY_SHELL_FEATURES", &features.join(","));
-    Some(shell)
+    known.join(",")
 }
 
 impl crate::config::Config {
+    /// [`prepare_remote`] for a new session, when `[shell_integration] enabled`.
+    pub(crate) fn prepare_remote_shell_integration(&self, session: &mut SessionConfig) {
+        if self.shell_integration.enabled {
+            prepare_remote(&self.shell_integration.features, session);
+        }
+    }
+
     /// Rewrite a new session's command and environment for automatic shell integration,
     /// when `[shell_integration] enabled`. Called last before the session spawns.
     pub fn prepare_shell_integration(&self, session: &mut SessionConfig) -> Option<Shell> {
@@ -399,6 +461,37 @@ mod tests {
             assert_eq!(s.command, command);
             assert_eq!(env(&s, "ZDOTDIR"), None);
         }
+    }
+
+    #[test]
+    fn a_shell_of_another_machine_gets_the_scripts_with_it() {
+        let features = ["marks".to_owned(), "unknown".to_owned()];
+        for (command, shell, login) in [
+            (&[][..], "", "login"),
+            (&["zsh"], "zsh", ""),
+            (&["/usr/bin/bash", "-l"], "/usr/bin/bash", "login"),
+        ] {
+            let mut s = session(command);
+            s.cwd = Some("/there".into());
+            assert!(prepare_remote(&features, &mut s));
+            assert_eq!(s.command[..2], ["/bin/sh", "-c"]);
+            assert_eq!(s.command[4..], [shell, login]);
+            assert_eq!(s.cwd, None);
+            assert_eq!(env(&s, "PYTTY_SI_CWD"), Some("/there"));
+            assert_eq!(env(&s, "PYTTY_SI_FEATURES"), Some("marks"));
+            // No path of this computer.
+            assert_eq!(env(&s, "ZDOTDIR"), None);
+            for (key, name) in REMOTE_FILES {
+                let text = FILES.iter().find(|(file, _)| file == name).unwrap().1;
+                assert_eq!(env(&s, key), Some(text));
+                assert!(REMOTE_START.contains(key), "{key} is not used");
+            }
+        }
+        let mut s = session(&["bash", "-c", "make"]);
+        s.cwd = Some("/there".into());
+        assert!(!prepare_remote(&features, &mut s));
+        assert_eq!(s.command, ["bash", "-c", "make"]);
+        assert!(s.cwd.is_some());
     }
 
     #[cfg(target_os = "macos")]

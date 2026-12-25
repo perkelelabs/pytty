@@ -690,7 +690,7 @@ section! {
 section! {
     /// `[shell_integration]`: shells report prompts, commands and directories by themselves.
     pub struct ShellIntegrationConfig {
-        /// Load pytty's integration into zsh, bash 4.4+, fish, nushell and PowerShell automatically (nothing to install).
+        /// Load pytty's integration into zsh, bash 4.4+, fish, nushell and PowerShell automatically (nothing to install). On other machines: zsh and bash.
         enabled: bool = true, "Shell integration";
         /// What shells report: `marks` (prompts and commands), `cwd` (directory), `host` (user@host), `title`.
         features: Vec<String> = crate::shell_integration::FEATURES.iter().map(|f| (*f).to_owned()).collect(), "Features";
