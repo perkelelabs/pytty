@@ -1,4 +1,3 @@
-import PyTTYCore
 import SwiftUI
 
 /// The devices of the user that can use the terminals of the phone.
@@ -34,14 +33,14 @@ struct DevicesView: View {
     }
 
     private func read() {
-        listed = Set(devices.filter { pytty_device_is_listed($0.full_name, $0.id) }.map(\.id))
+        listed = Set(devices.filter(\.isAllowed).map(\.id))
     }
 
     private func binding(_ device: Tailnet.Device) -> Binding<Bool> {
         Binding {
             listed.contains(device.id)
         } set: { isOn in
-            hasFailed = !pytty_device_set_listed(device.full_name, device.id, isOn)
+            hasFailed = !device.allow(isOn)
             read()
         }
     }

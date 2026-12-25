@@ -14,6 +14,8 @@ final class AppModel {
     private(set) var activeSpace: Core.Space?
     /// A new terminal waits for the Linux in the app.
     private(set) var isWaitingForLinux = false
+    enum SettingsPage { case devices }
+    var settingsPath: [SettingsPage] = []
     var showsSettings = debugFlag("PYTTY_SETTINGS") {
         didSet { setKeyboard(!showsSettings) }
     }
@@ -322,6 +324,11 @@ final class AppModel {
                     view?.onSwipe?(distance, 0, true)
                 case "machines": showsMachines = true
                 case "settings": showsSettings = true
+                case "devices":
+                    settingsPath = [.devices]
+                    showsSettings = true
+                case "allow", "forbid":
+                    _ = Tailnet.shared.status.devices.first { $0.name == parts[1] }?.allow(parts[0] == "allow")
                 case "login": Tailnet.shared.login()
                 case "logout": Tailnet.shared.logout()
                 case "vm-stop": VirtualMachine.shared.stop()

@@ -173,7 +173,7 @@ builds read these variables (`SIMCTL_CHILD_` in front, for `simctl launch`):
 
 | Variable | Effect |
 |---|---|
-| `PYTTY_STEPS` | Input, one step a line: `type:<text>`, `enter`, `ctrl:<letter>`, `shift-tab`, `new-tab`, `new-tab:<machine>`, `new-agent`, `new-space:<machine>`, `machine:<name>`, `space:<name>`, `tab:<index>`, `close-tab`, `swipe:<points>`, `machines`, `settings`, `login`, `logout`, `vm-stop`, `vm-start`, `vm-download:<url>`, `wait:<seconds>` |
+| `PYTTY_STEPS` | Input, one step a line: `type:<text>`, `enter`, `ctrl:<letter>`, `shift-tab`, `new-tab`, `new-tab:<machine>`, `new-agent`, `new-space:<machine>`, `machine:<name>`, `space:<name>`, `tab:<index>`, `close-tab`, `swipe:<points>`, `machines`, `settings`, `devices`, `allow:<device>`, `forbid:<device>`, `login`, `logout`, `vm-stop`, `vm-start`, `vm-download:<url>`, `wait:<seconds>` |
 | `PYTTY_SYSTEM` | The address of a system, downloaded when there is none |
 | `PYTTY_SLOW=1` | The interpreter |
 | `PYTTY_SETTINGS=1`, `PYTTY_MACHINES=1` | The settings or the machines are open at the start |

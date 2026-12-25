@@ -10,9 +10,10 @@ struct SettingsView: View {
     @State private var deviceName = Preferences.deviceName
     @State private var asksLogout = false
     private let tailnet = Tailnet.shared
+    @Bindable private var model = AppModel.shared
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $model.settingsPath) {
             Form {
                 tailscale
                 Section {
@@ -53,6 +54,7 @@ struct SettingsView: View {
                 }
             }
             .navigationTitle("Settings")
+            .navigationDestination(for: AppModel.SettingsPage.self) { _ in DevicesView() }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .onChange(of: agent) { _, value in Preferences.agent = value.isEmpty ? "claude" : value }
@@ -78,7 +80,7 @@ struct SettingsView: View {
             if tailnet.isRunning {
                 LabeledContent("Account", value: tailnet.status.login)
                 LabeledContent("Address", value: tailnet.status.address)
-                NavigationLink("Devices That Can Connect") { DevicesView() }
+                NavigationLink("Devices That Can Connect", value: AppModel.SettingsPage.devices)
                 Button("Log Out", role: .destructive) { asksLogout = true }
                     .confirmationDialog("Log out of Tailscale?", isPresented: $asksLogout, titleVisibility: .visible) {
                         Button("Log Out", role: .destructive) { tailnet.logout() }

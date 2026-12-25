@@ -19,6 +19,11 @@ final class Tailnet: NSObject {
         /// Of the same user, without tags.
         var mine: Bool
         var os: String
+
+        /// In the list of devices that can connect (docs/cluster.md). Reads the file.
+        var isAllowed: Bool { pytty_device_is_listed(full_name, id) }
+        /// False when the list could not be saved.
+        func allow(_ isAllowed: Bool) -> Bool { pytty_device_set_listed(full_name, id, isAllowed) }
     }
 
     nonisolated struct Status: Decodable, Equatable {
