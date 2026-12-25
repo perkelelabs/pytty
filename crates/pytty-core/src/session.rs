@@ -12,6 +12,7 @@ use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
@@ -483,6 +484,8 @@ struct Shared {
     wakeup_pending: AtomicBool,
     /// Something visible changed since the last `fill_frame`.
     render_dirty: AtomicBool,
+    /// The same for [`Session::fill_watched`].
+    watch_dirty: AtomicBool,
     /// The frontend was woken for `render_dirty` since the last `fill_frame`: more output
     /// before that frame wakes nobody (one wakeup per frame, not per read).
     dirty_notified: AtomicBool,
@@ -574,6 +577,7 @@ impl Shared {
             wakeup: RwLock::new(wakeup),
             wakeup_pending: AtomicBool::new(false),
             render_dirty: AtomicBool::new(true),
+            watch_dirty: AtomicBool::new(true),
             dirty_notified: AtomicBool::new(false),
             hold_since: Mutex::new(None),
             holding: AtomicBool::new(false),
@@ -872,10 +876,16 @@ impl Shared {
     /// (`fill_frame` clears the flags in the same order before it looks: a change either makes
     /// that frame or wakes the frontend again.)
     fn mark_dirty(&self) {
-        self.render_dirty.store(true, Ordering::SeqCst);
+        self.set_dirty();
         if !self.dirty_notified.swap(true, Ordering::SeqCst) {
             self.fire_wakeup();
         }
+    }
+
+    /// Both readers of the frames have something to draw. Wakes nobody.
+    fn set_dirty(&self) {
+        self.render_dirty.store(true, Ordering::SeqCst);
+        self.watch_dirty.store(true, Ordering::SeqCst);
     }
 
     /// Queue an event that replaces one of its kind the frontend has not picked up yet
@@ -965,6 +975,114 @@ struct RenderSide {
     background_sent: Option<u64>,
     /// Last visible cursor cell, so cursor movement keeps a blinking cursor visible.
     last_cursor: Option<CellPoint>,
+    /// With a second reader of the frames ([`Session::fill_watched`]).
+    watched: Option<SharedFrame>,
+}
+
+impl RenderSide {
+    /// The next frame has everything: it goes to a renderer that has nothing.
+    fn start_again(&mut self) {
+        self.view.forget_images();
+        self.background_sent = None;
+        self.theme_dirty = true;
+    }
+}
+
+/// What one reader of a [`SharedFrame`] has: the last version, and the images.
+#[derive(Default)]
+pub struct FrameReader {
+    version: u64,
+    images: HashSet<u64>,
+}
+
+/// One frame for two readers: rendering takes the changes out of the terminal, so only one of
+/// them can do it, and each one gets here what it does not have.
+#[derive(Default)]
+struct SharedFrame {
+    frame: Frame,
+    version: u64,
+    /// The version that changed each row, and the last one that changed all.
+    rows: Vec<u64>,
+    all: u64,
+    images: HashMap<u64, ImageData>,
+    /// The reader of [`Session::fill_frame`].
+    main: FrameReader,
+}
+
+impl SharedFrame {
+    /// Takes over what the last rendering changed in `frame`.
+    fn changed(&mut self) {
+        self.version += 1;
+        if self.frame.full_redraw {
+            self.all = self.version;
+        }
+        self.rows.resize(self.frame.rows.len(), self.version);
+        for (version, row) in self.rows.iter_mut().zip(&self.frame.rows) {
+            if row.dirty {
+                *version = self.version;
+            }
+        }
+        for image in self.frame.new_images.drain(..) {
+            self.images.insert(image.id, image);
+        }
+        for id in self.frame.dropped_images.drain(..) {
+            self.images.remove(&id);
+        }
+    }
+
+    /// Brings the frame of a reader (`None`: the first one) up to date. Returns whether it
+    /// changed.
+    fn give(&mut self, to: &mut Frame, reader: Option<&mut FrameReader>) -> bool {
+        let reader = reader.unwrap_or(&mut self.main);
+        if to.rows.is_empty() {
+            *reader = FrameReader::default();
+        }
+        if reader.version == self.version {
+            to.full_redraw = false;
+            to.rows.iter_mut().for_each(|row| row.dirty = false);
+            to.new_images.clear();
+            to.dropped_images.clear();
+            return false;
+        }
+        let from = &self.frame;
+        let full = reader.version < self.all || to.rows.len() != from.rows.len();
+        let mut rows = std::mem::take(&mut to.rows);
+        rows.resize_with(from.rows.len(), Default::default);
+        for ((to, from), version) in rows.iter_mut().zip(&from.rows).zip(&self.rows) {
+            let dirty = full || *version > reader.version;
+            if dirty {
+                to.clone_from(from);
+            }
+            to.dirty = dirty;
+        }
+        *to = Frame {
+            rows,
+            cols: from.cols,
+            cursor: from.cursor,
+            background: from.background,
+            background_opacity: from.background_opacity,
+            overlays: from.overlays.clone(),
+            images: from.images.clone(),
+            new_images: (self.images.iter())
+                .filter(|(id, _)| !reader.images.contains(id))
+                .map(|(_, image)| image.clone())
+                .collect(),
+            dropped_images: (reader.images.iter())
+                .filter(|id| !self.images.contains_key(id))
+                .copied()
+                .collect(),
+            full_redraw: full,
+            preedit: from.preedit.clone(),
+            badge: from.badge.clone(),
+            flash: from.flash,
+            background_image: from.background_image,
+            broadcast: from.broadcast,
+            timestamps: from.timestamps.clone(),
+        };
+        reader.version = self.version;
+        reader.images = self.images.keys().copied().collect();
+        true
+    }
 }
 
 /// Pointer and focus state, touched by input calls.
@@ -1335,6 +1453,7 @@ impl Session {
                 hover_drawn: None,
                 badge: None,
                 background_sent: None,
+                watched: None,
                 last_cursor: None,
             }),
             pointer: Mutex::new(InputSide {
@@ -1478,7 +1597,7 @@ impl Session {
                 let mut pe = self.predictive_echo.lock();
                 pe.set_echo_enabled(echo.echo_enabled);
                 pe.on_input(seq, &bytes, Instant::now());
-                self.shared.render_dirty.store(true, Ordering::Release);
+                self.shared.set_dirty();
             }
             self.input.send(bytes);
         }
@@ -1529,7 +1648,7 @@ impl Session {
     /// Override measured RTT (in ms) for predictive echo tests.
     pub fn set_simulated_rtt_ms(&self, rtt_ms: u32) {
         self.predictive_echo.lock().set_rtt_ms(rtt_ms);
-        self.shared.render_dirty.store(true, Ordering::Release);
+        self.shared.set_dirty();
     }
 
     /// Return current predictive echo overlay text, if active.
@@ -2094,7 +2213,7 @@ impl Session {
     /// [`Session::cursor_blinking`] is true.
     pub fn set_cursor_blink_on(&self, on: bool) {
         self.blink_on.store(on, Ordering::Release);
-        self.shared.render_dirty.store(true, Ordering::Release);
+        self.shared.set_dirty();
     }
 
     /// The cursor currently blinks (as of the last frame).
@@ -3223,13 +3342,65 @@ impl Session {
     /// one `Frame` per session at a time. The terminal lock is held only while changes are
     /// captured; building the frame happens without it, and input calls do not wait for it.
     pub fn fill_frame(&self, frame: &mut Frame) -> Result<bool> {
-        let pane = self.shared.pane_id();
-        let _phase = diagnostics::enter_ui_phase(Op::SessionFillFrame, pane);
-        let frame_start = Instant::now();
         // In this order, the same as `mark_dirty`'s (see there). `wakeup_pending` belongs to
         // queued events (`poll_events`), not frame rendering.
         self.shared.render_dirty.store(false, Ordering::SeqCst);
         self.shared.dirty_notified.store(false, Ordering::SeqCst);
+        let mut side = self.render.lock();
+        let side = &mut *side;
+        let Some(mut shared) = side.watched.take() else {
+            return self.render_into(side, frame);
+        };
+        let result = self.render_shared(side, &mut shared);
+        let changed = shared.give(frame, None);
+        side.watched = Some(shared);
+        result.map(|()| changed)
+    }
+
+    /// Something visible changed since the last [`Session::fill_watched`].
+    pub fn watched_needs_render(&self) -> bool {
+        self.shared.watch_dirty.load(Ordering::Acquire)
+    }
+
+    /// [`Session::fill_frame`] for a second reader that draws the same terminal at the same
+    /// time, such as the web page next to the window. `reader` goes with `frame`. The two
+    /// readers then share one frame, until [`Session::unwatch`].
+    pub fn fill_watched(&self, frame: &mut Frame, reader: &mut FrameReader) -> Result<bool> {
+        self.shared.watch_dirty.store(false, Ordering::SeqCst);
+        self.shared.dirty_notified.store(false, Ordering::SeqCst);
+        let mut side = self.render.lock();
+        let side = &mut *side;
+        let mut shared = side.watched.take().unwrap_or_else(|| {
+            side.start_again();
+            SharedFrame::default()
+        });
+        let result = self.render_shared(side, &mut shared);
+        let changed = shared.give(frame, Some(reader));
+        side.watched = Some(shared);
+        result.map(|()| changed)
+    }
+
+    /// Nobody calls [`Session::fill_watched`] any more.
+    pub fn unwatch(&self) {
+        let mut side = self.render.lock();
+        if side.watched.take().is_some() {
+            side.start_again();
+            drop(side);
+            self.shared.mark_dirty();
+        }
+    }
+
+    fn render_shared(&self, side: &mut RenderSide, shared: &mut SharedFrame) -> Result<()> {
+        if self.render_into(side, &mut shared.frame)? {
+            shared.changed();
+        }
+        Ok(())
+    }
+
+    fn render_into(&self, side: &mut RenderSide, frame: &mut Frame) -> Result<bool> {
+        let pane = self.shared.pane_id();
+        let _phase = diagnostics::enter_ui_phase(Op::SessionFillFrame, pane);
+        let frame_start = Instant::now();
         let (focused, hover, ime_preedit) = {
             let input = self.pointer.lock();
             let hover = input.hover.as_ref().map(|hit| (hit.start, hit.end));
@@ -3256,8 +3427,6 @@ impl Session {
             })
         });
         let mut cursor_blink_on = self.blink_on.load(Ordering::Acquire);
-        let mut side = self.render.lock();
-        let side = &mut *side;
         if frame.rows.is_empty() {
             // A new frame, so maybe a new renderer: it has none of the images.
             side.view.forget_images();
@@ -3267,7 +3436,7 @@ impl Session {
             let mut vt = self.shared.lock_vt_timed();
             if self.shared.frame_held(vt.render_held()) {
                 // Try again next refresh; the hold times out.
-                self.shared.render_dirty.store(true, Ordering::Release);
+                self.shared.set_dirty();
                 return Ok(false);
             }
             // The timestamp column comes and goes with timestamps and the alternate screen.
@@ -3321,7 +3490,7 @@ impl Session {
         )?;
         if flash > 0.0 {
             // The next frame flashes less: keep rendering until it is over.
-            self.shared.render_dirty.store(true, Ordering::Release);
+            self.shared.set_dirty();
         }
         let changed = self.fill_background(frame, &mut side.background_sent) || changed;
         side.hover_drawn = hover;
@@ -3516,7 +3685,7 @@ fn start_search_worker(shared: &Arc<Shared>) {
             if let Some(status) = update {
                 worker.push_latest(Event::SearchUpdated(status));
                 // Matches found in the history may be on screen.
-                worker.render_dirty.store(true, Ordering::Release);
+                worker.set_dirty();
             }
             if more && !worker.closed() {
                 continue;

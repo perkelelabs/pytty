@@ -100,6 +100,7 @@ const KEYWORDS: &[(&str, &str)] = &[
     ("theme", "colors colours"),
     // The sidebar holds both the spaces list and the agents list.
     ("sidebar", "spaces agents"),
+    ("web", "browser phone iphone remote server"),
 ];
 
 /// Whether a settings window has a row or a page for `option`.

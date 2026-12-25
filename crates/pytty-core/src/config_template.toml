@@ -164,6 +164,12 @@
 # agent_programs = ["claude", "codex", "agy", "antigravity", "pi", "opencode"]  # foreground program names
 # navigation_follows = false  # navigation mode shows the selected space or pane at once
 
+[web]
+# enabled = false             # this pytty as a web page on 127.0.0.1, for `tailscale serve` (docs/web.md)
+# port = 9090
+# link_ports = "9001-9008"    # links to servers of the machines open through these ports; empty: off
+# agent = "claude"            # the command of the New Agent button of the page; empty: no button
+
 [startup]
 # run = []                    # e.g. ["my-session-tool", "restore"], after the initial windows open
 

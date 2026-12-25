@@ -118,6 +118,13 @@ pub const SETTINGS_PAGES: &[SettingsPageDef] = &[
         sections: &[],
         entries: &[EntryKind::Trigger],
     },
+    SettingsPageDef {
+        id: "web",
+        title: "Web Page",
+        kind: SettingsPageKind::Sections,
+        sections: &["web"],
+        entries: &[],
+    },
 ];
 
 /// The page of the machines. Only a frontend that shows them
