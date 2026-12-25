@@ -29,7 +29,8 @@ if [ -z "$(find "$fonts" -name AdwaitaMono-Regular.ttf 2>/dev/null)" ]; then
   fonts=$target/$name
   if [ ! -d "$fonts" ]; then
     curl -fsSL -o "$target/$name.tar.xz" "https://download.gnome.org/sources/adwaita-fonts/51/$name.tar.xz"
-    echo "fa104ae2c1b96580d322f563ffe8b2dfca5296b0eca4971efd2d8011405123d2  $target/$name.tar.xz" | shasum -a 256 -c - >/dev/null
+    echo "fa104ae2c1b96580d322f563ffe8b2dfca5296b0eca4971efd2d8011405123d2  $target/$name.tar.xz" |
+      { sha256sum -c - 2>/dev/null || shasum -a 256 -c -; } >/dev/null
     tar -xJf "$target/$name.tar.xz" -C "$target"
   fi
 fi

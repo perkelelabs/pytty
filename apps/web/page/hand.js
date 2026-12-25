@@ -46,18 +46,18 @@ let draftOf = null;
 /** A button of the key row: the field for text keeps the focus, so the keyboard stays. */
 function key([text, name, act, extra]) {
   const button = el(`button${extra ? `.${extra}` : ""}`, { ariaLabel: name, tabIndex: -1 }, text);
+  const repeats = /^[↑↓←→]$/.test(text);
   let repeat = 0;
-  button.addEventListener("pointerdown", (event) => {
-    event.preventDefault();
-    if (/^[↑↓←→]$/.test(text)) {
-      act();
-      repeat = setTimeout(() => { repeat = setInterval(act, 70); }, 400);
-    }
+  let repeated = false;
+  // No preventDefault here: WebKit then sends no click.
+  button.addEventListener("pointerdown", () => {
+    repeated = false;
+    if (repeats) repeat = setTimeout(() => { repeated = true; act(); repeat = setInterval(act, 70); }, 400);
   });
   const stop = () => { clearTimeout(repeat); clearInterval(repeat); };
   ["pointerup", "pointercancel", "pointerleave"].forEach((name) => button.addEventListener(name, stop));
   button.addEventListener("mousedown", (event) => event.preventDefault());
-  button.addEventListener("click", () => { if (!/^[↑↓←→]$/.test(text)) act(); });
+  button.addEventListener("click", () => { if (!repeated) act(); });
   return button;
 }
 
