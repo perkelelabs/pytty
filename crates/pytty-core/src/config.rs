@@ -107,6 +107,7 @@ pub struct Config {
     pub images: ImagesConfig,
     pub keys: KeysConfig,
     pub sidebar: SidebarConfig,
+    pub cluster: ClusterConfig,
     pub web: WebConfig,
     pub profiles: BTreeMap<String, Profile>,
     /// `"shortcut" = "action"`, layered over the platform defaults. `"unbind"` removes one.
@@ -732,6 +733,20 @@ section! {
 }
 
 section! {
+    /// `[cluster]`: pyttys that show the same spaces and tabs (ADR 0041).
+    pub struct ClusterConfig {
+        /// Show the same machines, spaces and tabs as pytty on your other computers and your phone. They connect through Tailscale. Each one keeps its own tab on screen. A terminal that runs with no tab gets one, quitting pytty ends no program, and closing a tab ends its programs for all. Needs `tyttyy` on each computer. How to set it up: docs/cluster.md.
+        enabled: bool = false, "Share tabs between computers";
+        /// The name of this computer on the others. Give each one its own name, and keep it: the terminals are known by it. Empty: the host name.
+        name: String = String::new(), "Name of this computer";
+        /// The Tailscale login of the only user who can connect. Empty: the login of this computer.
+        owner: String = String::new(), "Owner";
+        /// Tailscale names of your other computers. One is enough: pytty learns about all others from it.
+        peers: Vec<String> = Vec::new(), "Connect with";
+    }
+}
+
+section! {
     /// `[web]`: this pytty in a browser (ADR 0041).
     pub struct WebConfig {
         /// Show this pytty as a web page, for a phone or another computer. It answers only on this computer, at `127.0.0.1`; `tailscale serve` brings it to your other devices. Only you get in: the page is a shell on this computer.
@@ -1179,6 +1194,7 @@ impl Config {
             images,
             keys,
             sidebar,
+            cluster,
             web,
             profiles: _,
             keybindings: _,
@@ -1261,6 +1277,11 @@ impl Config {
         images.collect_options(&defaults.images, section("images", "Images"), &mut out);
         keys.collect_options(&defaults.keys, section("keys", "Keys"), &mut out);
         sidebar.collect_options(&defaults.sidebar, section("sidebar", "Sidebar"), &mut out);
+        cluster.collect_options(
+            &defaults.cluster,
+            section("cluster", "Shared Tabs"),
+            &mut out,
+        );
         web.collect_options(&defaults.web, section("web", "Web Page"), &mut out);
         out
     }

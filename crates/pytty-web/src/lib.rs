@@ -15,7 +15,6 @@ mod server;
 mod socket;
 mod state;
 mod upload;
-mod views;
 mod wake;
 
 use std::ops::RangeInclusive;
@@ -66,7 +65,8 @@ pub fn page_folder() -> Option<PathBuf> {
 struct Settings {
     port: u16,
     links: Option<RangeInclusive<u16>>,
-    door: Door,
+    /// `[cluster] owner`; `None` lets everybody in.
+    owner: Option<String>,
 }
 
 fn settings(ws: &Workspace, options: &Options) -> Result<Option<Settings>, String> {
@@ -77,11 +77,7 @@ fn settings(ws: &Workspace, options: &Options) -> Result<Option<Settings>, Strin
     Ok(Some(Settings {
         port: options.port.unwrap_or(web.port),
         links: ports(&web.link_ports)?,
-        door: if options.anyone {
-            Door::Anyone
-        } else {
-            Door::Owner(None)
-        },
+        owner: (!options.anyone).then(|| ws.config().cluster.owner.clone()),
     }))
 }
 
@@ -210,7 +206,10 @@ impl Web {
         let (inputs, received) = channel();
         let machines = Arc::new(Machines::default());
         let busy = |port: u16, err: std::io::Error| format!("port {port}: {err}");
-        let door = settings.door.clone();
+        let door = match &settings.owner {
+            Some(_) => Door::owner(ws.config().clone()),
+            None => Door::Anyone,
+        };
         let (links, mut ports) = Links::listen(settings.links.clone(), &door, &machines)
             .map_err(|(port, err)| busy(port, err))?;
         let server = Server::new(page, door, links, machines.clone(), inputs, wake.clone());

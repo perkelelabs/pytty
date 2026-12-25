@@ -2564,6 +2564,7 @@ dependencies = [
  "pytty-render",
  "pytty-text",
  "pytty-version",
+ "pytty-web",
 ]
 
 [[package]]
@@ -2788,6 +2789,7 @@ dependencies = [
  "pytty-core",
  "pytty-ipc",
  "pytty-render",
+ "pytty-web",
  "windows",
  "windows-core",
  "windows-numerics",

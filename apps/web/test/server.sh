@@ -14,6 +14,8 @@ enabled = true
 port = 9090
 link_ports = "9001-9002"
 agent = "claude"
+[theme]
+appearance = "system"
 [sidebar]
 show = "always"
 TOML

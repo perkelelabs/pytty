@@ -296,7 +296,11 @@ mod tests {
         let mut browser = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let (stream, _) = listener.accept().unwrap();
         write!(browser, "GET /a HTTP/1.1\r\n{headers}\r\n").unwrap();
-        let door = owner.map_or(Door::Anyone, |me| Door::Owner(Some(me.into())));
+        let door = owner.map_or(Door::Anyone, |me| {
+            let mut config = pytty_core::Config::default();
+            config.cluster.owner = me.into();
+            Door::owner(config)
+        });
         let target = target.map(|port| (None, port));
         let _ = forward(&stream, target, &door, &Machines::default());
         drop(stream);

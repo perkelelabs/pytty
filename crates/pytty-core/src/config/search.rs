@@ -100,6 +100,7 @@ const KEYWORDS: &[(&str, &str)] = &[
     ("theme", "colors colours"),
     // The sidebar holds both the spaces list and the agents list.
     ("sidebar", "spaces agents"),
+    ("cluster", "sync tailscale computers phone members"),
     ("web", "browser phone iphone remote server"),
 ];
 

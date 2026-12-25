@@ -7,6 +7,7 @@
 pub mod action;
 mod background;
 mod badge;
+pub mod cluster;
 pub mod config;
 pub mod diagnostics;
 pub mod editors;

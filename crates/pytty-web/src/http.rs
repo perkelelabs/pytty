@@ -70,8 +70,12 @@ impl Request {
     /// Whether the request comes from `owner`. `tailscale serve` sets the login header itself
     /// and removes one that a client sends; without it (a tagged device, Funnel) nobody gets in.
     pub fn is_from(&self, owner: &str) -> bool {
-        let login = self.header("tailscale-user-login").unwrap_or("");
-        !owner.is_empty() && login.eq_ignore_ascii_case(owner)
+        let is = |login: &str| login.eq_ignore_ascii_case(owner);
+        !owner.is_empty() && self.login().is_some_and(is)
+    }
+
+    pub fn login(&self) -> Option<&str> {
+        self.header("tailscale-user-login")
     }
 
     /// Whether the page of this server sent the request, not another site in the same browser.

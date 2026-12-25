@@ -3,10 +3,12 @@
 use std::io::{self, BufReader, Write as _};
 use std::net::{Shutdown, TcpStream};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
+
+use pytty_core::Config;
 
 use crate::access::Machines;
 use crate::app::{Input, Output, Place};
@@ -22,18 +24,56 @@ const PING: Duration = Duration::from_secs(20);
 const SILENCE: Duration = Duration::from_secs(50);
 
 /// Who gets in.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone)]
 pub enum Door {
     Anyone,
-    /// The Tailscale login that `tailscale serve` names. `None`: nobody.
-    Owner(Option<String>),
+    /// One Tailscale login, which `tailscale serve` names.
+    Owner(Arc<Owner>),
+}
+
+pub struct Owner {
+    config: Config,
+    /// The login that got in last.
+    known: Mutex<Option<String>>,
 }
 
 impl Door {
+    pub fn owner(config: Config) -> Self {
+        let known = Mutex::new(None);
+        Self::Owner(Arc::new(Owner { config, known }))
+    }
+
     pub fn lets_in(&self, request: &Request) -> bool {
         match self {
             Self::Anyone => true,
-            Self::Owner(owner) => owner.as_deref().is_some_and(|owner| request.is_from(owner)),
+            Self::Owner(owner) => owner.is(request),
+        }
+    }
+}
+
+impl Owner {
+    fn is(&self, request: &Request) -> bool {
+        let known = || self.known.lock().unwrap_or_else(PoisonError::into_inner);
+        if request.login().is_none() {
+            return false;
+        }
+        if known()
+            .as_deref()
+            .is_some_and(|login| request.is_from(login))
+        {
+            return true;
+        }
+        // This device can have a new user since the last time.
+        match pytty_core::cluster::owner(&self.config) {
+            Ok(owner) => {
+                let is = request.is_from(&owner);
+                *known() = Some(owner);
+                is
+            }
+            Err(err) => {
+                log::warn!("web page: nobody gets in: the owner is not known: {err}");
+                false
+            }
         }
     }
 }

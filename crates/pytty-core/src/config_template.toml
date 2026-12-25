@@ -164,6 +164,13 @@
 # agent_programs = ["claude", "codex", "agy", "antigravity", "pi", "opencode"]  # foreground program names
 # navigation_follows = false  # navigation mode shows the selected space or pane at once
 
+[cluster]
+# Your pyttys on several computers show the same spaces and tabs (docs/cluster.md).
+# enabled = false
+# name = "laptop"             # this computer for the others; empty: the host name
+# owner = "me@example.com"    # the only Tailscale login that gets in; empty: that of this computer
+# peers = ["desktop"]         # Tailscale names of other computers: one is enough
+
 [web]
 # enabled = false             # this pytty as a web page on 127.0.0.1, for `tailscale serve` (docs/web.md)
 # port = 9090

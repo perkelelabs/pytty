@@ -10,15 +10,14 @@ use pytty_core::frame_types::wire::{self, Images, Sent};
 use pytty_core::{
     AppUi, Appearance, Axis, CellPoint, ClipboardTarget, CloseRequestId, Event, Frame, FrameReader,
     GridSize, KeyAction, KeyCode, KeyEvent, LayoutRects, Mods, MouseAction, MouseButton,
-    MouseEvent, MouseOutcome, PaneId, PaneRect, PasteOutcome, Rect, Scroll, SELECTION_AUTOSCROLL_INTERVAL,
-    SearchCase, SearchQuery, SearchStatus, SpaceId, SpawnOptions, SplitId, TabId, TabMoveState,
-    WindowId, Workspace, WorkspaceEvent,
+    MouseEvent, MouseOutcome, PaneId, PaneRect, PasteOutcome, Rect, SELECTION_AUTOSCROLL_INTERVAL,
+    Scroll, SearchCase, SearchQuery, SearchStatus, SpaceId, SpawnOptions, SplitId, TabId,
+    TabMoveState, WindowId, Workspace, WorkspaceEvent,
 };
 use serde_json::{Map, Value, json};
 
 use crate::access::Machines;
 use crate::state;
-use crate::views::Views as _;
 use crate::wake::Wake;
 
 pub type ClientId = u64;
@@ -631,7 +630,8 @@ impl App {
                 | "view"
                 | "hover"
                 | "scroll"
-                | "scroll_to" | "glide"
+                | "scroll_to"
+                | "glide"
                 | "actions"
                 | "options"
                 | "palette"

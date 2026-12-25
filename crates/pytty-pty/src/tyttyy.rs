@@ -40,8 +40,6 @@ pub const PROTOCOL_MINOR: u16 = 3;
 pub const MIGRATE_MINOR: u16 = 1;
 /// First minor version supporting `ProcessInfo` and `child_pid` on `Attached`.
 pub const PROCESS_INFO_MINOR: u16 = 2;
-/// First minor version with documents that the clients of a host share.
-pub const DOCUMENTS_MINOR: u16 = 3;
 const MAX_FRAME: usize = 64 << 20;
 /// `SIGHUP` on every system that `tyttyy` runs on (this side can be Windows).
 const SIGHUP: i32 = 1;
@@ -50,20 +48,8 @@ pub const EVENT_CREATED: u32 = 1 << 0;
 pub const EVENT_EXITED: u32 = 1 << 1;
 pub const EVENT_STATUS_CHANGED: u32 = 1 << 2;
 pub const EVENT_ATTACHED_CHANGED: u32 = 1 << 3;
-pub const EVENT_DOCUMENT_CHANGED: u32 = 1 << 4;
-pub const EVENT_ALL: u32 = EVENT_CREATED
-    | EVENT_EXITED
-    | EVENT_STATUS_CHANGED
-    | EVENT_ATTACHED_CHANGED
-    | EVENT_DOCUMENT_CHANGED;
-
-/// What the clients of a host share: the host keeps it and does not read it.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Document {
-    /// 0: the host has no document with the name.
-    pub version: u64,
-    pub data: Vec<u8>,
-}
+pub const EVENT_ALL: u32 =
+    EVENT_CREATED | EVENT_EXITED | EVENT_STATUS_CHANGED | EVENT_ATTACHED_CHANGED;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
@@ -294,12 +280,6 @@ impl<'a> Dec<'a> {
         let signal = self.opt_i32()?;
         Ok(ExitStatus { code, signal })
     }
-    fn document(&mut self) -> io::Result<Document> {
-        Ok(Document {
-            version: self.u64()?,
-            data: self.bytes()?,
-        })
-    }
     fn opt_status_report(&mut self) -> io::Result<Option<StatusReport>> {
         if self.u8()? == 0 {
             return Ok(None);
@@ -458,8 +438,6 @@ enum Reply {
         status: ExitStatus,
     },
     AttachedChanged,
-    Document(Document),
-    DocumentChanged(String, Document),
 }
 
 fn decode_reply(tag: u8, body: &[u8]) -> io::Result<Option<Reply>> {
@@ -512,11 +490,6 @@ fn decode_reply(tag: u8, body: &[u8]) -> io::Result<Option<Reply>> {
                 cwd,
             }
         }
-        10 => {
-            let _name = d.str()?;
-            Reply::Document(d.document()?)
-        }
-        104 => Reply::DocumentChanged(d.str()?, d.document()?),
         100 => Reply::Output {
             session: d.str()?,
             offset: d.u64()?,
@@ -695,7 +668,6 @@ const RECONNECT_WAITS: [Duration; 6] = [
 ];
 
 type LinkCallback = Arc<dyn Fn() + Send + Sync>;
-type DocumentCallback = Arc<dyn Fn(&str, Document) + Send + Sync>;
 
 /// The wait between attempts when no session waits for the connection.
 const IDLE_WAIT: Duration = Duration::from_secs(60);
@@ -723,8 +695,8 @@ pub struct TyttyyConnection {
     failed: AtomicBool,
     /// Runs when the connection comes or goes, on a thread of the connection.
     on_link: Mutex<Option<LinkCallback>>,
-    /// Runs when a client of the host replaced a document, on the reader thread.
-    on_document: Mutex<Option<DocumentCallback>>,
+    /// [`Self::keep_ended`].
+    keeps_ended: AtomicBool,
     /// Runs when [`Self::take_found_sessions`] has something, while somebody follows the
     /// sessions of the host ([`Self::follow_sessions`]).
     on_found: Mutex<Option<LinkCallback>>,
@@ -807,7 +779,7 @@ impl TyttyyConnection {
             always: AtomicBool::new(false),
             failed: AtomicBool::new(false),
             on_link: Mutex::new(None),
-            on_document: Mutex::new(None),
+            keeps_ended: AtomicBool::new(false),
             on_found: Mutex::new(None),
             found: Mutex::new(Vec::new()),
             server_minor: AtomicU16::new(0),
@@ -902,46 +874,10 @@ impl TyttyyConnection {
         self.tell_link();
     }
 
-    /// Whether the host keeps documents. Known while it is connected.
-    pub fn supports_documents(&self) -> bool {
-        self.server_minor.load(Ordering::Relaxed) >= DOCUMENTS_MINOR
-    }
-
-    /// `callback` gets the name and the contents of each document that changes, also after a
-    /// change of this client. It must not wait, and it must not ask the host.
-    pub fn on_document_change(&self, callback: impl Fn(&str, Document) + Send + Sync + 'static) {
-        *self.on_document.lock() = Some(Arc::new(callback));
-    }
-
-    /// The document `name` of the host.
-    pub fn document(self: &Arc<Self>, name: &str) -> io::Result<Document> {
-        let mut e = Enc::new();
-        e.str(name);
-        match self.call(16, &e.0)? {
-            Reply::Document(document) => Ok(document),
-            Reply::Failed(msg) => Err(io::Error::other(msg)),
-            _ => Err(io::Error::other("unexpected document reply")),
-        }
-    }
-
-    /// Replace the version `base` of the document `name`. The result is the new version, or
-    /// the document that another client wrote in the meantime: nothing changed then.
-    pub fn replace_document(
-        self: &Arc<Self>,
-        name: &str,
-        base: u64,
-        data: &[u8],
-    ) -> io::Result<std::result::Result<u64, Document>> {
-        let mut e = Enc::new();
-        e.str(name);
-        e.u64(base);
-        e.bytes(data);
-        match self.call(17, &e.0)? {
-            Reply::Ok => Ok(Ok(base + 1)),
-            Reply::Document(document) => Ok(Err(document)),
-            Reply::Failed(msg) => Err(io::Error::other(msg)),
-            _ => Err(io::Error::other("unexpected document reply")),
-        }
+    /// An attach to a session that the host does not know gives a terminal that says so, as
+    /// after a reconnect, and no error. The caller then starts no program in its place.
+    pub fn keep_ended(&self, keep: bool) {
+        self.keeps_ended.store(keep, Ordering::Release);
     }
 
     fn tell_link(&self) {
@@ -1322,16 +1258,6 @@ impl TyttyyConnection {
     }
 
     fn handle_unsolicited(self: &Arc<Self>, msg: Reply) {
-        let msg = match msg {
-            Reply::DocumentChanged(name, document) => {
-                let callback = self.on_document.lock().clone();
-                if let Some(callback) = callback {
-                    callback(&name, document);
-                }
-                return;
-            }
-            msg => msg,
-        };
         if let Reply::Created(session) = msg {
             self.found_sessions(vec![*session]);
             return;
@@ -1600,9 +1526,10 @@ impl TyttyyConnection {
                     last_input_ack,
                     child_pid,
                 ),
-                // The same as when the answer comes after a reconnect. The clients of the
-                // machine share its tabs: this one does not start a program for the tab.
-                Reply::Failed(msg) if self.reconnects() && self.supports_documents() => {
+                // The same as when the answer comes after a reconnect.
+                Reply::Failed(msg)
+                    if self.reconnects() && self.keeps_ended.load(Ordering::Acquire) =>
+                {
                     let bridge = self.empty_bridge(session_id, role);
                     Self::session_is_gone(&bridge, &msg);
                     return Ok(Self::pty(bridge));

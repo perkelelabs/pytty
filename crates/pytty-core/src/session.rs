@@ -28,8 +28,8 @@ use pytty_pty::{Child, ExitStatus, ProcessInfo, PtyMaster, PtyReader, PtySize, P
 use pytty_vt::{
     AccessibilityText, CellPoint, ClipboardTarget, CopyModeKey, CursorStyle, GridSize, KeyAction,
     KeyCode, KeyEvent, MatchPreview, Modes, Mods, MouseAction, MouseButton, MouseEvent, MouseShape,
-    OptionAsAlt, ProgramStatusReport, Progress, RenderView, ScreenPoint, Scroll, Scrollbar, SearchCover,
-    SearchQuery, SearchStatus, SemanticMark, Stop, TermColors, Vt, VtEvent,
+    OptionAsAlt, ProgramStatusReport, Progress, RenderView, ScreenPoint, Scroll, Scrollbar,
+    SearchCover, SearchQuery, SearchStatus, SemanticMark, Stop, TermColors, Vt, VtEvent,
 };
 use pytty_vt::{BlockedKind, ProgramState};
 
@@ -2184,6 +2184,11 @@ impl Session {
         self.shared.vt.lock().encode_focus(focused, &mut bytes);
         self.reply(&bytes);
         self.shared.mark_dirty();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_focused(&self) -> bool {
+        self.shared.focused.load(Ordering::Acquire)
     }
 
     /// Show the text an input method is composing at the cursor (underlined, over the

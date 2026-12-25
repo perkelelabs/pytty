@@ -1021,9 +1021,16 @@ fn two_readers_get_every_change() {
     };
     let lines = |frame: &Frame| -> Vec<String> {
         let text = |row: &pytty_core::frame_types::Row| {
-            row.cells.iter().map(|c| c.text.as_str()).collect::<String>()
+            row.cells
+                .iter()
+                .map(|c| c.text.as_str())
+                .collect::<String>()
         };
-        frame.rows.iter().map(|r| text(r).trim_end().to_owned()).collect()
+        frame
+            .rows
+            .iter()
+            .map(|r| text(r).trim_end().to_owned())
+            .collect()
     };
     let (mut other, mut reader) = (Frame::default(), pytty_core::FrameReader::default());
     assert!(h.session.fill_watched(&mut other, &mut reader).unwrap());
