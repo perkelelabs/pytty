@@ -9,6 +9,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
+use pytty_pty::devices::Devices;
 use serde_json::Value;
 
 const WAIT: Duration = Duration::from_secs(5);
@@ -39,6 +40,8 @@ pub struct Tailscale {
     pub socket: Option<PathBuf>,
     /// The name and the stable id of the devices that got in.
     guests: Mutex<HashMap<IpAddr, (String, String)>>,
+    /// The devices that can get in.
+    devices: Devices,
 }
 
 const SOCKETS: [&str; 3] = [
@@ -116,14 +119,14 @@ impl Tailscale {
     /// Whether the device with the address `ip` can use this computer: its user is `owner`, and
     /// it is in the list of the devices. The error is for the log.
     pub fn admit_address(&self, ip: IpAddr, owner: &str) -> io::Result<()> {
-        listed(&self.check(&ip.to_string(), owner)?)
+        self.listed(&self.check(&ip.to_string(), owner)?)
     }
-}
 
-/// Whether the device of `whois` is in the list of this computer.
-fn listed(whois: &Value) -> io::Result<()> {
-    let (name, id) = name_and_id(whois);
-    pytty_pty::devices::check(&name, &id)
+    /// Whether the device of `whois` is in the list of this computer.
+    fn listed(&self, whois: &Value) -> io::Result<()> {
+        let (name, id) = name_and_id(whois);
+        self.devices.check(&name, &id)
+    }
 }
 
 fn name_and_id(whois: &Value) -> (String, String) {
@@ -193,7 +196,7 @@ impl Gate for Tailscale {
         check_sender(stream, self.socket())?;
         let address = read_header(&mut Deadline(stream, Instant::now() + WAIT))?;
         let whois = self.check(&address.to_string(), owner)?;
-        listed(&whois)?;
+        self.listed(&whois)?;
         self.guests.lock().insert(address.ip(), name_and_id(&whois));
         Ok(address)
     }
@@ -201,7 +204,7 @@ impl Gate for Tailscale {
     fn stays(&self, address: IpAddr) -> io::Result<()> {
         let guest = self.guests.lock().get(&address).cloned();
         let (name, id) = guest.unwrap_or_default();
-        pytty_pty::devices::check_again(&name, &id)
+        self.devices.check_again(&name, &id)
     }
 
     fn trusts(&self, address: SocketAddr, owner: &str) -> io::Result<()> {
@@ -418,7 +421,8 @@ mod tests {
                 let answer = if ["100.64.0.7:12345", "100.64.0.7"].iter().any(|address| {
                     asked.starts_with(&format!("GET /localapi/v0/whois?addr={address} "))
                 }) {
-                    json!({"Node": {}, "UserProfile": {"LoginName": "Me@example.com"}})
+                    json!({"Node": {"Name": "phone.tail1.ts.net.", "StableID": "n7CNTRL"},
+                        "UserProfile": {"LoginName": "Me@example.com"}})
                 } else if asked.starts_with("GET /localapi/v0/status") {
                     json!({"Self": {"UserID": 5, "TailscaleIPs": ["100.64.0.1"]},
                         "User": {"5": {"LoginName": "me@example.com"}}})
@@ -431,6 +435,7 @@ mod tests {
         });
         let gate = Tailscale {
             socket: Some(socket),
+            devices: Devices::at(dir.join("devices")),
             ..Tailscale::default()
         };
         assert_eq!(gate.login().unwrap(), "me@example.com");
@@ -444,7 +449,18 @@ mod tests {
             client.write_all(&header(0x21, 0x11, &v4)).unwrap();
             gate.admit(&listener.accept().unwrap().0, owner)
         };
+        let why = admit(7, "me@example.com").unwrap_err().to_string();
+        assert!(
+            why.ends_with("add the line: n7CNTRL    # phone.tail1.ts.net"),
+            "{why}"
+        );
+        assert!(
+            gate.admit_address([100, 64, 0, 7].into(), "me@example.com")
+                .is_err()
+        );
+        std::fs::write(dir.join("devices"), "phone\n").unwrap();
         assert!(admit(7, "me@example.com").is_ok());
+        assert!(gate.stays([100, 64, 0, 7].into()).is_ok());
         assert!(admit(7, "you@example.com").is_err());
         assert!(admit(8, "me@example.com").is_err());
         let admit = |ip: &str, owner| gate.admit_address(ip.parse().unwrap(), owner);
