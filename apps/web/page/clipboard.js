@@ -6,8 +6,30 @@ import { sendFiles } from "./files.js";
 import { sendLater } from "./link.js";
 import { isHand, S } from "./main.js";
 
-export async function copy(text) {
+let coming = null;
+
+/** From a tap or a key, for a text that the server sends after it: the clipboard waits for it. */
+export function copyNext() {
+  if (!navigator.clipboard?.write || !window.ClipboardItem) return;
+  coming?.reject();
+  const next = {};
+  const text = new Promise((resolve, reject) => { Object.assign(next, { resolve, reject }); });
+  coming = next;
+  setTimeout(() => { if (coming === next) coming = null; next.reject(); }, 3000);
+  const blob = text.then((text) => new Blob([text], { type: "text/plain" }));
+  blob.catch(() => {});
   try {
+    next.written = navigator.clipboard.write([new ClipboardItem({ "text/plain": blob })]);
+    next.written.catch(() => {});
+  } catch { coming = null; }
+}
+
+export async function copy(text) {
+  const next = coming;
+  coming = null;
+  next?.resolve(text);
+  try {
+    if (next && await next.written.then(() => true, () => false)) return;
     await navigator.clipboard.writeText(text);
   } catch {
     // A browser lets a page write only soon after a click or a key.

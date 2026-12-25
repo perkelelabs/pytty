@@ -7,7 +7,7 @@ import { focusInput, startInput } from "./input.js";
 import { keepDraft, paintTitle, showHand, startHand } from "./hand.js";
 import { showScroll } from "./scroll.js";
 import { update } from "./keep.js";
-import { copy, paste, readClipboard } from "./clipboard.js";
+import { copy, copyNext, paste, readClipboard } from "./clipboard.js";
 import { agentOf, readAgain, readNews, reads, showReading, toggleReading } from "./reading.js";
 
 /** The state of the server's window. */
@@ -16,8 +16,13 @@ export const S = {};
 const phone = matchMedia("(pointer: coarse) and (max-width: 760px), (pointer: coarse) and (max-height: 500px)");
 export const isHand = () => phone.matches;
 
-/** Paste stays here: after a way to the server the browser would not give the clipboard. */
-export const run = (id, pane = S.focus) => (id === "paste" ? paste(pane) : send("do", { id, pane }));
+/** Paste stays here, and Copy starts here: after a way to the server the browser would not give the
+ * clipboard. */
+export function run(id, pane = S.focus) {
+  if (id === "paste") return paste(pane);
+  if (id.startsWith("copy")) copyNext();
+  send("do", { id, pane });
+}
 export const go = (pane) => { send("go", { pane }); closeDrawer(); focusInput(); };
 
 /** What the next visit can start with, before the server says anything. */
