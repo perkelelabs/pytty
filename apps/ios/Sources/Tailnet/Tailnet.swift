@@ -11,12 +11,14 @@ final class Tailnet: NSObject {
 
     nonisolated struct Device: Decodable, Equatable, Identifiable {
         var name: String
+        var full_name: String
+        /// The stable id: it stays when the name changes.
+        var id: String
         var address: String
         var online: Bool
         /// Of the same user, without tags.
         var mine: Bool
         var os: String
-        var id: String { address }
     }
 
     nonisolated struct Status: Decodable, Equatable {

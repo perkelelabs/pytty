@@ -17,8 +17,8 @@ typedef void (*tailnet_accept_fn)(int fd, const char *address, const char *name,
 /// server of Tailscale, `log` is a file or empty. Returns at once; later calls do nothing.
 void tailnet_start(const char *dir, const char *name, const char *control, const char *log,
                    tailnet_changed_fn changed);
-/// JSON: {"state", "login_url", "error", "name", "address", "login", "devices": [{"name", "address",
-/// "online", "mine", "os"}]}. `state` is that of Tailscale ("NeedsLogin", "Running", ...).
+/// JSON: {"state", "login_url", "error", "name", "address", "login", "devices": [{"name", "full_name",
+/// "id", "address", "online", "mine", "os"}]}, `id` is the stable one. `state` is that of Tailscale ("NeedsLogin", "Running", ...).
 char *tailnet_status(void);
 /// Asks for a `login_url`.
 void tailnet_login(void);

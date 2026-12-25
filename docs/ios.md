@@ -54,8 +54,10 @@ settings is the name of the device.
 - Outgoing: the core asks the app for each `["tcp", "host:port"]` connection
   (`pytty_set_dialer`), and gets one end of a socket pair. The names of the tailnet work as hosts.
 - Incoming: the library accepts only devices of the same user, without tags, and then the
-  [list of devices](cluster.md#the-list-of-devices) decides, if there is one. Here it is
-  `Library/Application Support/tyttyy/devices` in the container of the app. Port 9091 is for the other
+  [list of devices](cluster.md#the-list-of-devices) decides. At first nobody is in it: *Devices That Can
+  Connect* in the settings has a switch for each device. The file is
+  `Library/Application Support/tyttyy/devices` in the container of the app. Without a device in the list the tabs are
+  shared all the same, because the app connects to the others, but nobody can use the terminals of the phone. Port 9091 is for the other
   pyttys. Port 9092 is `tyttyy` in the Linux, as on the other machines, and answers only while the
   Linux runs.
 - `URLSession` goes through a SOCKS5 server on `127.0.0.1` with a password of each start.
@@ -171,7 +173,7 @@ builds read these variables (`SIMCTL_CHILD_` in front, for `simctl launch`):
 
 | Variable | Effect |
 |---|---|
-| `PYTTY_STEPS` | Input, one step a line: `type:<text>`, `enter`, `ctrl:<letter>`, `shift-tab`, `new-tab`, `new-tab:<machine>`, `new-agent`, `new-space:<machine>`, `machine:<name>`, `space:<name>`, `tab:<index>`, `swipe:<points>`, `machines`, `settings`, `login`, `logout`, `vm-stop`, `vm-start`, `vm-download:<url>`, `wait:<seconds>` |
+| `PYTTY_STEPS` | Input, one step a line: `type:<text>`, `enter`, `ctrl:<letter>`, `shift-tab`, `new-tab`, `new-tab:<machine>`, `new-agent`, `new-space:<machine>`, `machine:<name>`, `space:<name>`, `tab:<index>`, `close-tab`, `swipe:<points>`, `machines`, `settings`, `login`, `logout`, `vm-stop`, `vm-start`, `vm-download:<url>`, `wait:<seconds>` |
 | `PYTTY_SYSTEM` | The address of a system, downloaded when there is none |
 | `PYTTY_SLOW=1` | The interpreter |
 | `PYTTY_SETTINGS=1`, `PYTTY_MACHINES=1` | The settings or the machines are open at the start |

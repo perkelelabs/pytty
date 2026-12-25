@@ -161,6 +161,40 @@ pub unsafe extern "C" fn pytty_app_cluster_accept(
         .cluster_accept(stream, address.to_owned());
 }
 
+/// Whether the list of devices (docs/cluster.md) has this device, for a switch. `name` and `id`
+/// as in `pytty_device_allowed`.
+///
+/// # Safety
+/// The strings are valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pytty_device_is_listed(name: *const c_char, id: *const c_char) -> bool {
+    let (Some(name), Some(id)) = (unsafe { (read_str(name), read_str(id)) }) else {
+        return false;
+    };
+    pytty_pty::devices::is_listed(name, id)
+}
+
+/// Puts a device into the list, or takes it out. `false`: the list could not be written, and the
+/// log has the reason.
+///
+/// # Safety
+/// The strings are valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pytty_device_set_listed(
+    name: *const c_char,
+    id: *const c_char,
+    listed: bool,
+) -> bool {
+    let (Some(name), Some(id)) = (unsafe { (read_str(name), read_str(id)) }) else {
+        return false;
+    };
+    crate::log_err(
+        "list of devices",
+        pytty_pty::devices::set_listed(name, id, listed),
+    )
+    .is_some()
+}
+
 /// Whether the device of an incoming connection is in the list of devices (docs/cluster.md): 1
 /// or 0, and the log has the reason. The app has checked the user before. `name` is the full
 /// name in the tailnet and `id` the stable id, both from Tailscale. `again` is not 0 for a

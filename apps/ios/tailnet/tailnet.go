@@ -47,11 +47,13 @@ import (
 func main() {}
 
 type device struct {
-	Name    string `json:"name"`
-	Address string `json:"address"`
-	Online  bool   `json:"online"`
-	Mine    bool   `json:"mine"`
-	OS      string `json:"os"`
+	Name     string `json:"name"`
+	FullName string `json:"full_name"`
+	ID       string `json:"id"`
+	Address  string `json:"address"`
+	Online   bool   `json:"online"`
+	Mine     bool   `json:"mine"`
+	OS       string `json:"os"`
 }
 
 type status struct {
@@ -176,7 +178,8 @@ func (s *status) show(st *ipnstate.Status) {
 	for _, key := range st.Peers() {
 		peer := st.Peer[key]
 		s.Devices = append(s.Devices, device{
-			Name: short(peer), Address: first(peer), Online: peer.Online, OS: peer.OS,
+			Name: short(peer), FullName: peer.DNSName, ID: string(peer.ID),
+			Address: first(peer), Online: peer.Online, OS: peer.OS,
 			Mine: peer.UserID == st.Self.UserID && !peer.IsTagged(),
 		})
 	}

@@ -78,6 +78,7 @@ struct SettingsView: View {
             if tailnet.isRunning {
                 LabeledContent("Account", value: tailnet.status.login)
                 LabeledContent("Address", value: tailnet.status.address)
+                NavigationLink("Devices That Can Connect") { DevicesView() }
                 Button("Log Out", role: .destructive) { asksLogout = true }
                     .confirmationDialog("Log out of Tailscale?", isPresented: $asksLogout, titleVisibility: .visible) {
                         Button("Log Out", role: .destructive) { tailnet.logout() }

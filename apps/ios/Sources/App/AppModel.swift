@@ -312,6 +312,7 @@ final class AppModel {
                 case "machine": machines.first { $0.name == parts[1] }.map(select)
                 case "space": spaces.first { $0.name == parts[1] }.map(select)
                 case "tab": Int(parts[1]).map { tabs[$0] }.map { select($0, in: activeSpace!) }
+                case "close-tab": activeTab.map(close)
                 case "swipe":
                     let distance = Double(parts[1]) ?? 0
                     for step in 1...10 {
