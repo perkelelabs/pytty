@@ -78,10 +78,10 @@ While the agent works, the chat shows its own words for that (`Transmuting…`) 
 message that the agent has not read yet has the mark "Queued": Claude Code writes in its file what
 waits, and for the other agents these are the messages that you sent from the chat.
 
-Above the text field are the limits of the account (5 hours, 7 days) and when they reset. Those of
-Codex are in its file. Claude Code and Antigravity CLI have them only on the screen, when their status
-line shows them as `5h 12% resets in 3h31m`. In a terminal that is too narrow for that, the chat has
-the last ones that it saw since the page was opened, or none.
+Above the text field are the limits of the account (5 hours, 7 days) and the time until they reset.
+Those of Codex are in its file. Claude Code and Antigravity CLI have them only on the screen, when
+their status line shows them as `5h 12% ↻3h31m` or `5h 12% resets in 3h31m`. In a terminal that is
+too narrow for that, the chat has the last ones that it saw since the page was opened, or none.
 
 `pytty-web` reads the conversation from the file that the agent writes, so nothing in the agent
 changes. A long conversation starts at its last part. A question of the agent, such as one about a

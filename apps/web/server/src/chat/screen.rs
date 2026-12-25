@@ -85,7 +85,8 @@ fn without_hint(about: &str) -> String {
     kept.join(" · ")
 }
 
-/// The limits in a status line that shows them as `5h ▉░░░ 12% resets in 3h31m`, with the name
+/// The limits in a status line that shows them as `5h ▉░░░ 12% ↻3h31m` or `5h 12% resets in
+/// 3h31m`, with the name
 /// of a group of models before the window for some agents: `gemini:7d`.
 pub fn limits(screen: &str) -> Vec<Value> {
     let mut rows: Vec<&str> = screen.trim_end().lines().rev().take(STATUS_ROWS).collect();
@@ -105,7 +106,7 @@ pub fn limits(screen: &str) -> Vec<Value> {
         let Some((at, used)) = used else { continue };
         let reset = match words.get(at + 1..at + 4) {
             Some(["resets", "in", time]) => Some(*time),
-            _ => None,
+            _ => words.get(at + 1).and_then(|word| word.strip_prefix('↻')),
         };
         found.push(json!({ "name": name, "used": used, "reset": reset }));
     }
@@ -173,6 +174,13 @@ mod tests {
             [
                 json!({ "name": "3p:5h", "used": 0.0, "reset": null }),
                 json!({ "name": "gemini:7d", "used": 60.0, "reset": "3d8h" }),
+            ]
+        );
+        assert_eq!(
+            limits("Opus │ 77% 307k/1M\n5h 12% ↻3h11m · 7d 40%"),
+            [
+                json!({ "name": "5h", "used": 12.0, "reset": "3h11m" }),
+                json!({ "name": "7d", "used": 40.0, "reset": null }),
             ]
         );
         assert!(limits("in 5h we meet").is_empty());

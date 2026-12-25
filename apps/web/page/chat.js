@@ -243,7 +243,7 @@ function showLimits() {
     const bar = el("i");
     bar.style.setProperty("--used", `${Math.min(100, percent)}%`);
     return el(`span.limit${percent >= 80 ? ".high" : ""}`, {}, el("b", {}, each.name), bar, `${percent}%`,
-      reset ? el("small", {}, `resets in ${reset}`) : null);
+      reset ? el("small", { title: `Resets in ${reset}` }, `↻ ${reset}`) : null);
   }));
 }
 
