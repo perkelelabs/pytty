@@ -69,12 +69,14 @@ final class AppModel {
     /// A new terminal in `space`, else in a space of `machine`. With `agent` it runs the agent.
     func newTab(on machine: String, in space: Core.Space? = nil, agent: Bool = false) {
         // The one before can wait for Linux, which can take long.
+        stopWaiting()
+        opening = Task { await openTab(on: machine, in: space, agent: agent) }
+    }
+
+    /// The user goes to another terminal. Linux starts all the same.
+    private func stopWaiting() {
         opening?.cancel()
         isWaitingForLinux = false
-        opening = Task {
-            await openTab(on: machine, in: space, agent: agent)
-            if !Task.isCancelled { isWaitingForLinux = false }
-        }
     }
 
     private func openTab(on machine: String, in space: Core.Space?, agent: Bool) async {
@@ -82,6 +84,7 @@ final class AppModel {
             isWaitingForLinux = true
             VirtualMachine.shared.start()
             while VirtualMachine.shared.state != .running {
+                // The start screen stays, with the reason.
                 if VirtualMachine.shared.hasFailed || Task.isCancelled { return }
                 try? await Task.sleep(for: .milliseconds(100))
             }
@@ -94,12 +97,14 @@ final class AppModel {
         for _ in 0..<(machine == Core.machine ? 150 : 1) {
             if Task.isCancelled { return }
             if open(on: machine, in: space) {
+                isWaitingForLinux = false
                 if agent, let pane = activeTab?.pane { core?.run(Preferences.agent, pane: pane) }
                 requestNotifications()
                 return
             }
             try? await Task.sleep(for: .milliseconds(200))
         }
+        isWaitingForLinux = false
         problem = "\(machines.first { $0.id == machine }?.name ?? machine) does not answer"
     }
 
@@ -129,6 +134,7 @@ final class AppModel {
     func select(_ machine: Core.Machine) {
         guard let core else { return }
         guard spaces.contains(where: { $0.machine == machine.id }) else { return newTab(on: machine.id) }
+        stopWaiting()
         _ = pytty_app_select_machine(core.handle, window, machine.id)
         core.poll()
         refresh()
@@ -136,6 +142,7 @@ final class AppModel {
 
     func select(_ space: Core.Space) {
         guard let core else { return }
+        stopWaiting()
         _ = pytty_app_select_space(core.handle, space.id)
         core.poll()
         refresh()
@@ -143,6 +150,7 @@ final class AppModel {
 
     func select(_ tab: Core.Tab, in space: Core.Space) {
         guard let core else { return }
+        stopWaiting()
         if space.id != activeSpace?.id { _ = pytty_app_select_space(core.handle, space.id) }
         _ = pytty_app_select_tab(core.handle, window, tab.id)
         core.poll()

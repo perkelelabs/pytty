@@ -58,7 +58,9 @@ struct MainView: View {
     }
 
     @ViewBuilder private var screen: some View {
-        if let tab = model.activeTab, let space = model.activeSpace {
+        if model.isWaitingForLinux {
+            StartView(machine: machine)
+        } else if let tab = model.activeTab, let space = model.activeSpace {
             VStack(spacing: 0) {
                 TabBar(model: model, space: space)
                 if space.machine == Core.machine, machine.state != .running {
@@ -68,7 +70,7 @@ struct MainView: View {
                         .overlay(alignment: .top) { OfflineNote(machine: model.activeMachine) }
                 }
             }
-        } else if model.isWaitingForLinux || machine.hasFailed {
+        } else if machine.hasFailed {
             StartView(machine: machine)
         } else {
             MachinesView(model: model, isSheet: false)
