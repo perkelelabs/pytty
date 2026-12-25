@@ -44,17 +44,21 @@ laptop
 - An entry is the stable id of the device, its MagicDNS name (`laptop.<tailnet>.ts.net`) or the first part
   of that name. They come from the whois answer (`Node.StableID`, `Node.Name`), never from the host name
   that the device reports. The id is the safest: another device of the owner can get a name that became free.
-- Each server reads the file again for each new connection (the web page for each request). An open
-  connection stays when its device leaves the list.
+- Each server reads the file again for each new connection (the web page for each request), and for each
+  open one at least every 20 s, with the ping. A device that leaves the list loses its open connections,
+  also a WebSocket. Only the connection ends: the sessions and what runs in them go on.
 - No file: all devices of the owner get in, and the log says so at the start. An empty file, one that cannot be
-  read, or one that goes away while the server runs: nobody gets in.
+  read, or one that goes away while the server runs: nobody gets in, and open
+  connections end. A file that is gone for less than a second does nothing: some editors write it that way.
+- A Flatpak needs `--filesystem=xdg-config/tyttyy:ro`. When it cannot see the folder, nobody gets in,
+  because there can be a list. Create the folder when there is none.
 - It is only about devices that connect to this computer. A connection that pytty itself makes needs an address
   in the tailnet and the same owner, not the list: a laptop can use a server that gets no shell on the
   laptop. Then the laptop must connect to that server, because the server cannot connect to the laptop.
 - A refusal closes the connection without a reason. The log has the name and the id of the device.
 
-In the code it is `pytty_pty::devices::check(name, id)`, after the check of the owner and the tags, and
-`describe()` for the log at the start.
+In the code it is `pytty_pty::devices::check(name, id)`, after the check of the owner and the tags, `check_again(name, id)`
+at each ping of an open connection (it can wait a second, so not on a UI thread), and `describe()` for the log at the start.
 
 ## The sessions (9092)
 
