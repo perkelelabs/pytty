@@ -64,7 +64,10 @@ fn node_of(owner: &str, name: &str, port: u16, dir: &Dir, peers: &[u16]) -> Node
     let settings = Settings {
         name: name.to_owned(),
         owner: owner.to_owned(),
-        peers: peers.iter().map(|port| format!("127.0.0.1:{port}")).collect(),
+        peers: peers
+            .iter()
+            .map(|port| format!("127.0.0.1:{port}"))
+            .collect(),
         address: Some(format!("127.0.0.1:{port}")),
     };
     Node::start(setup, settings, || ())
@@ -117,7 +120,10 @@ fn wait(what: &str, limit: Duration, done: impl Fn() -> bool) {
 const LONG: Duration = Duration::from_secs(20);
 
 fn connected(node: &Node) -> usize {
-    node.members().iter().filter(|(_, connected)| *connected).count()
+    node.members()
+        .iter()
+        .filter(|(_, connected)| *connected)
+        .count()
 }
 
 #[test]
@@ -128,17 +134,23 @@ fn a_third_member_is_learnt_through_the_second() {
     let x = node("x", ports[1], &dirs[1], &[ports[0]]);
     let phone = node("phone", ports[2], &dirs[2], &[ports[0]]);
     let all = [&main, &x, &phone];
-    wait("all three are connected", LONG, || all.iter().all(|node| connected(node) == 2));
+    wait("all three are connected", LONG, || {
+        all.iter().all(|node| connected(node) == 2)
+    });
 
     add_tab(&x, "x/1");
-    wait("a change is there within a second", Duration::from_secs(1), || {
-        sessions(&phone) == ["x/1"] && phone.take_news()
-    });
+    wait(
+        "a change is there within a second",
+        Duration::from_secs(1),
+        || sessions(&phone) == ["x/1"] && phone.take_news(),
+    );
 
     // Without the member that they learnt it from.
     drop(main);
     add_tab(&phone, "x/2");
-    wait("a change without main", Duration::from_secs(1), || sessions(&x) == ["x/1", "x/2"]);
+    wait("a change without main", Duration::from_secs(1), || {
+        sessions(&x) == ["x/1", "x/2"]
+    });
     let names: Vec<String> = phone.members().into_iter().map(|(m, _)| m.name).collect();
     assert!(names.contains(&"x".to_owned()) && names.contains(&"main".to_owned()));
 
@@ -170,7 +182,9 @@ fn a_pair_has_one_connection() {
         assert_eq!((link(&a), link(&b)), before, "no new connection");
         add_tab(&a, "x/1");
         add_tab(&b, "x/2");
-        wait("both ways", LONG, || sessions(&a) == ["x/1", "x/2"] && sessions(&b) == sessions(&a));
+        wait("both ways", LONG, || {
+            sessions(&a) == ["x/1", "x/2"] && sessions(&b) == sessions(&a)
+        });
     }
 }
 
@@ -236,7 +250,9 @@ fn a_connection_of_the_app() {
         dir: None,
     };
     let phone = Node::start(setup, Settings::default(), || ());
-    wait("the port", LONG, || TcpStream::connect(("127.0.0.1", port)).is_ok());
+    wait("the port", LONG, || {
+        TcpStream::connect(("127.0.0.1", port)).is_ok()
+    });
     let stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     phone.accept(stream, "main".to_owned());
     wait("the state", LONG, || sessions(&phone) == ["x/1"]);

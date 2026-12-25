@@ -282,6 +282,12 @@ impl Node {
         self.shared.inner.lock().problem.clone()
     }
 
+    /// The network goes away for a moment.
+    #[cfg(test)]
+    pub fn cut(&self) {
+        self.shared.inner.lock().close_links();
+    }
+
     /// Take a connection that is accepted and checked.
     pub fn accept(&self, stream: TcpStream, address: String) {
         let shared = self.shared.clone();
@@ -364,7 +370,11 @@ impl Inner {
         let own = Member {
             id: self.clock.member.clone(),
             name: self.settings.name.clone(),
-            address: self.settings.address.clone().or_else(|| self.own_address.clone()),
+            address: self
+                .settings
+                .address
+                .clone()
+                .or_else(|| self.own_address.clone()),
             seen: now(),
         };
         let mut members = vec![own];
@@ -609,7 +619,10 @@ impl Shared {
         stream.set_read_timeout(Some(HELLO))?;
         let hello = self.inner.lock().hello();
         send(stream, &hello)?;
-        let Message::Hello { id, name, members, .. } = receive(stream)? else {
+        let Message::Hello {
+            id, name, members, ..
+        } = receive(stream)?
+        else {
             return Err(io::Error::other("no hello"));
         };
         stream.set_read_timeout(Some(SILENCE))?;
@@ -629,7 +642,11 @@ impl Shared {
         let ended = self.read(stream, &id, number);
         out.close();
         let mut inner = self.inner.lock();
-        if inner.links.get(&id).is_some_and(|link| link.number == number) {
+        if inner
+            .links
+            .get(&id)
+            .is_some_and(|link| link.number == number)
+        {
             inner.links.remove(&id);
             if let Some(member) = inner.members.get_mut(&id) {
                 member.seen = now();
@@ -684,7 +701,10 @@ impl Shared {
             address: own.or(Some(address)),
             seen: now().max(seen),
         };
-        let twins = inner.members.values().filter(|other| other.name == member.name);
+        let twins = inner
+            .members
+            .values()
+            .filter(|other| other.name == member.name);
         if member.name == inner.settings.name || twins.clone().any(|other| other.id != *id) {
             log::warn!("cluster: two members have the name {}", member.name);
         }
@@ -811,7 +831,9 @@ fn connect(target: &str, gate: &dyn Gate, owner: &str) -> io::Result<TcpStream> 
 
 fn send(mut stream: &TcpStream, message: &Message) -> io::Result<()> {
     let text = serde_json::to_vec(message)?;
-    let len = u32::try_from(text.len()).ok().filter(|&len| len <= MAX_FRAME);
+    let len = u32::try_from(text.len())
+        .ok()
+        .filter(|&len| len <= MAX_FRAME);
     let len = len.ok_or_else(|| io::Error::other("the state is too large"))?;
     let mut frame = Vec::with_capacity(text.len() + 4);
     frame.extend(len.to_le_bytes());

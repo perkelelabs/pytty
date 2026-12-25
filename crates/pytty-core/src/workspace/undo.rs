@@ -347,6 +347,7 @@ impl Workspace {
 
     /// Park a pane out of the live workspace without closing its session.
     fn park_pane(&mut self, pane: PaneId) -> Option<ClosedPane> {
+        self.note_closed(pane);
         self.auto_profiles.forget(pane);
         let prompt = self.prompt_panes.remove(&pane);
         self.withdraw_notifications(pane);

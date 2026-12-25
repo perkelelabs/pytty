@@ -66,7 +66,10 @@ impl Workspace {
     /// acts there, and its terminals get its sizes. Call it before the input.
     pub fn use_view(&mut self, view: WindowId) {
         let used = self.used_count + 1;
-        if let Some(w) = self.window_mut(view).filter(|w| w.used < used - 1 || used == 1) {
+        if let Some(w) = self
+            .window_mut(view)
+            .filter(|w| w.used < used - 1 || used == 1)
+        {
             w.used = used;
             self.used_count = used;
             self.fit_sessions();
@@ -183,10 +186,10 @@ impl Workspace {
 
     /// The layout of `window` changed: the others of its set follow.
     pub(super) fn share_layout(&mut self, window: WindowId) {
+        self.shared_layout_changed();
         if !self.shares(window) {
             return;
         }
-        self.shared_layout_changed();
         let Some(layout) = self.window(window).map(|w| w.layout.clone()) else {
             return;
         };
@@ -298,7 +301,9 @@ impl Workspace {
     pub(super) fn close_empty_window(&mut self, window: WindowId) {
         let gone: Vec<Window> = if self.shares(window) {
             let hotkey = self.hotkey_window;
-            self.windows.extract_if(.., |w| Some(w.id) != hotkey).collect()
+            self.windows
+                .extract_if(.., |w| Some(w.id) != hotkey)
+                .collect()
         } else {
             self.windows.extract_if(.., |w| w.id == window).collect()
         };
@@ -328,8 +333,7 @@ impl Workspace {
         let shows = |w: &&Window| {
             w.kind != ViewKind::Hidden && {
                 let layout = &w.layout;
-                !layout.is_empty()
-                    && (layout.active_tab().contains(pane) || layout.is_pinned(pane))
+                !layout.is_empty() && (layout.active_tab().contains(pane) || layout.is_pinned(pane))
             }
         };
         let by_use = |w: &&Window| (w.used, w.focused);
@@ -362,7 +366,9 @@ impl Workspace {
     pub(super) fn ends_with_window(&self, window: WindowId) -> bool {
         !self.is_clustered()
             && self.sharing().all(|w| w.id == window)
-            && self.window(window).is_some_and(|w| w.kind == ViewKind::Window)
+            && self
+                .window(window)
+                .is_some_and(|w| w.kind == ViewKind::Window)
     }
 
     /// A tab of the shared set is dragged from `source` to another window, which shows it
@@ -463,7 +469,8 @@ mod tests {
         assert_eq!(ws.panes_in_order().len(), 3);
 
         // The split and its divider too, but not the zoom.
-        ws.split_pane(first, Direction::Right, &SpawnOptions::default()).unwrap();
+        ws.split_pane(first, Direction::Right, &SpawnOptions::default())
+            .unwrap();
         ws.perform(Action::ToggleZoom, first).unwrap();
         let zoomed = |ws: &Workspace, window| tabs(ws, window)[0].zoomed;
         assert!(zoomed(&ws, view) && !zoomed(&ws, window));
@@ -471,7 +478,10 @@ mod tests {
         // The end of a view ends nothing, and its window goes on.
         ws.close_view(view);
         assert!(ws.current_view() == Some(window) && ws.session(first).is_some());
-        assert!(!ws.poll_events().contains(&WorkspaceEvent::WindowClosed(view)));
+        assert!(
+            !ws.poll_events()
+                .contains(&WorkspaceEvent::WindowClosed(view))
+        );
     }
 
     #[test]
@@ -556,7 +566,11 @@ mod tests {
         let (in_a, in_b, in_hotkey) = (of(&ws, a), of(&ws, b), of(&ws, hotkey));
         ws.set_shows_spaces(true);
         let view = ws.open_view().unwrap();
-        assert_eq!((of(&ws, a), of(&ws, b)), (in_a, in_b), "nothing moves on the screen");
+        assert_eq!(
+            (of(&ws, a), of(&ws, b)),
+            (in_a, in_b),
+            "nothing moves on the screen"
+        );
         assert_eq!(of(&ws, view), in_b);
         let panes = |window| ws.window(window).unwrap().layout.panes();
         assert_eq!(panes(view).len(), 2);

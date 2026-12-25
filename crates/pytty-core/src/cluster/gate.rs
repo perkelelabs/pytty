@@ -132,7 +132,8 @@ fn has_tags(node: &Value) -> bool {
 /// A device with tags has no user.
 fn login_of(whois: &Value) -> Option<&str> {
     let login = whois["UserProfile"]["LoginName"].as_str();
-    login.filter(|login| !login.is_empty() && whois["Node"].is_object())
+    login
+        .filter(|login| !login.is_empty() && whois["Node"].is_object())
         .filter(|_| !has_tags(&whois["Node"]))
 }
 
@@ -388,7 +389,8 @@ mod tests {
         };
         assert_eq!(gate.login().unwrap(), "me@example.com");
         assert_eq!(gate.address().unwrap(), "100.64.0.1");
-        gate.trusts("100.64.0.7:12345".parse().unwrap(), "me@example.com").unwrap();
+        gate.trusts("100.64.0.7:12345".parse().unwrap(), "me@example.com")
+            .unwrap();
         let admit = |ip: u8, owner: &str| {
             let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
             let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();

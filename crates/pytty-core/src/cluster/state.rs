@@ -262,10 +262,7 @@ impl Clock {
 }
 
 /// Takes the later one into `mine`: what of `theirs` was new.
-fn join<T: Ord + Clone>(
-    mine: &mut Option<Field<T>>,
-    theirs: Option<Field<T>>,
-) -> Option<Field<T>> {
+fn join<T: Ord + Clone>(mine: &mut Option<Field<T>>, theirs: Option<Field<T>>) -> Option<Field<T>> {
     if theirs <= *mine {
         return None;
     }
@@ -429,14 +426,12 @@ impl State {
     pub fn edit(&mut self, edit: &Edit<'_>, clock: &mut Clock) -> Self {
         let stamp = std::cell::OnceCell::new();
         let clock = std::cell::RefCell::new(clock);
-        let at = || {
-            stamp
-                .get_or_init(|| clock.borrow_mut().stamp())
-                .clone()
-        };
+        let at = || stamp.get_or_init(|| clock.borrow_mut().stamp()).clone();
         let mut new = Self::default();
 
-        let base = &edit.base.with_sessions(|session| !edit.pinned.contains(session));
+        let base = &edit
+            .base
+            .with_sessions(|session| !edit.pinned.contains(session));
         let mine = edit.mine;
         let before: HashSet<&str> = edit.base.sessions().collect();
         let here: HashSet<&str> = mine.sessions().collect();
@@ -469,9 +464,13 @@ impl State {
             }
             if old.is_none_or(|old| old.nodes != tab.nodes) {
                 let own: HashSet<&str> = old.into_iter().flat_map(|old| old.sessions()).collect();
-                let all = shown.get(id).into_iter().flat_map(|(_, tab)| tab.sessions());
+                let all = shown
+                    .get(id)
+                    .into_iter()
+                    .flat_map(|(_, tab)| tab.sessions());
                 // What this member does not show now stays in the tab.
-                let hidden = all.filter(|session| !own.contains(session) && !here.contains(session));
+                let hidden =
+                    all.filter(|session| !own.contains(session) && !here.contains(session));
                 let nodes = hidden.fold(tab.nodes.clone(), |nodes, session| {
                     let split = SharedNode::Split {
                         horizontal: true,
@@ -483,7 +482,10 @@ impl State {
                     let all = std::iter::once(split).chain(nodes);
                     all.chain([session]).collect()
                 });
-                record.nodes = Some(Field { at: at(), is: nodes });
+                record.nodes = Some(Field {
+                    at: at(),
+                    is: nodes,
+                });
             }
             if record != TabRecord::default() {
                 new.tabs.insert(id.to_owned(), record);
@@ -492,9 +494,10 @@ impl State {
 
         for space in &mine.0 {
             let old = base.space(&space.id);
-            if old.map_or(space.name.is_some() || !self.spaces.contains_key(&space.id), |old| {
-                old.name != space.name
-            }) {
+            if old.map_or(
+                space.name.is_some() || !self.spaces.contains_key(&space.id),
+                |old| old.name != space.name,
+            ) {
                 let is = space.name.clone();
                 let record = new.spaces.entry(space.id.clone()).or_default();
                 record.name = Some(Field { at: at(), is });
@@ -545,7 +548,12 @@ impl State {
         });
         let id = numbers.into_iter().find(is).expect("a free id");
         let mut new = Self::default();
-        let found = |is| Some(Field { at: Stamp::default(), is });
+        let found = |is| {
+            Some(Field {
+                at: Stamp::default(),
+                is,
+            })
+        };
         let spaces = self.spaces();
         let space = spaces.0.iter().find(|space| space.machine == machine);
         let space = space.map_or_else(
@@ -583,7 +591,11 @@ impl State {
 
     /// Put `now` in the place of `was` in the tab that has it: a program that started again.
     pub fn replace_session(&mut self, was: &str, now: &str, clock: &mut Clock) -> Self {
-        let Some(tab) = self.owners().get(was).map(|tab| (*tab).to_owned()) else {
+        let has = |tab: &&(&String, &TabRecord)| sessions(tab.1.nodes()).any(|s| s == was);
+        let tabs = self.tabs.iter().collect::<Vec<_>>();
+        let last =
+            (tabs.iter().filter(has)).max_by_key(|(_, tab)| tab.nodes.as_ref().map(|n| &n.at));
+        let Some(tab) = last.map(|(id, _)| (*id).clone()) else {
             return Self::default();
         };
         let mut nodes = self.tabs[&tab].nodes().to_vec();
@@ -617,13 +629,6 @@ impl State {
         let record = SessionRecord { fate };
         new.sessions.insert(session.to_owned(), record);
         self.merge(new)
-    }
-
-    /// The time of the last change of the tab with `session`, in milliseconds since 1970.
-    pub fn tab_changed(&self, session: &str) -> u64 {
-        let owners = self.owners();
-        let tab = owners.get(session).and_then(|tab| self.tabs.get(*tab));
-        tab.map_or(0, TabRecord::newest)
     }
 
     /// Drop the records of what is gone for longer than [`KEPT`].
@@ -692,12 +697,19 @@ fn between(after: &str, before: Option<&str>) -> String {
 
 /// The new keys that put the ids of a list in the order `now`. `before` is the order that the
 /// member had, `keys` all keys of the list, also of ids that the member does not see.
-fn arrange(before: &[String], now: &[String], keys: Vec<(String, String)>) -> Vec<(String, String)> {
+fn arrange(
+    before: &[String],
+    now: &[String],
+    keys: Vec<(String, String)>,
+) -> Vec<(String, String)> {
     let old: HashMap<&str, &str> = keys.iter().map(|(id, key)| (&**id, &**key)).collect();
     let common = |of: &[String], with: &[String]| -> Vec<String> {
         of.iter().filter(|id| with.contains(id)).cloned().collect()
     };
     let has_key = |id: &String| old.contains_key(&**id);
+    // Another member took it out of the list since.
+    let left = |id: &&String| before.contains(id) && !has_key(id);
+    let now: &Vec<String> = &now.iter().filter(|id| !left(id)).cloned().collect();
     let mut stays: HashSet<&str> = HashSet::new();
     if common(before, now) == common(now, before) {
         let (mut last, mut full) = ("", true);
