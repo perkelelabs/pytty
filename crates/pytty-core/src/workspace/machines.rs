@@ -21,6 +21,8 @@ pub enum MachineLink {
     Connecting,
     /// The machine does not answer. pytty tries again until it does.
     Offline,
+    /// The machine is there, but refuses the connection. pytty tries again until it does not.
+    Refused,
 }
 
 /// A row of the machines list ([`Workspace::machines`]).
@@ -73,6 +75,7 @@ impl Workspace {
     /// The network is there (again): connect to the machines now, not at the next attempt.
     pub fn reconnect_machines(&mut self) {
         self.connect_machines();
+        self.redial_members();
     }
 
     /// Whether the frontend shows machines ([`Workspace::set_shows_machines`]).

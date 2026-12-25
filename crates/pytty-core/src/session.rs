@@ -1148,6 +1148,10 @@ pub struct Session {
     double_click: Duration,
     /// Input went to the program (typing, a paste, [`Session::write`]).
     input_sent: AtomicBool,
+    /// When that was last, in milliseconds since `epoch`.
+    last_input: AtomicU64,
+    /// The last size that [`Session::resize_pty`] gave to the PTY.
+    sent_size: Mutex<Option<GridSize>>,
     /// Predictive echo overlay tracker for `tyttyy` sessions (Phase 3).
     predictive_echo: Mutex<PredictiveEcho>,
     /// Next input sequence number for predictive echo tracking.
@@ -1487,6 +1491,8 @@ impl Session {
             epoch: Instant::now(),
             double_click: config.double_click,
             input_sent: AtomicBool::new(false),
+            last_input: AtomicU64::new(0),
+            sent_size: Mutex::new(None),
             predictive_echo: Mutex::new(PredictiveEcho::new(config.predictive_echo_ms)),
             echo_seq: AtomicU64::new(1),
         })
@@ -1523,11 +1529,38 @@ impl Session {
         self.shared.mark_dirty();
     }
 
+    /// Another program can show the same tyttyy session, in its own size: the program has the
+    /// size of the one that the user uses.
+    fn take_size(&self, size: GridSize) {
+        if self.tyttyy_running_identity().is_some()
+            && let Err(err) = self.resize_pty(Some(size))
+        {
+            log::debug!("the size of the session: {err}");
+        }
+    }
+
+    /// Before input of the user goes to the program. The server does not tell when another
+    /// client changes the size. The user cannot be at two devices at once, so the first input
+    /// after a pause takes the size back; the size it has already changes nothing there.
+    fn user_input(&self) {
+        const PAUSE: u64 = 1000;
+        self.input_sent.store(true, Ordering::Release);
+        let now = self.epoch.elapsed().as_millis() as u64;
+        let last = self.last_input.swap(now, Ordering::Relaxed);
+        if now.saturating_sub(last) >= PAUSE && self.is_focused() {
+            // Not `size`: callers can hold the lock of the terminal.
+            let size = *self.sent_size.lock();
+            if let Some(size) = size {
+                self.take_size(size);
+            }
+        }
+    }
+
     /// Send raw bytes to the child. Not while it runs tmux control mode, where input is
     /// tmux commands.
     pub fn write(&self, bytes: &[u8]) {
         if !bytes.is_empty() {
-            self.input_sent.store(true, Ordering::Release);
+            self.user_input();
             self.send(bytes.to_vec(), InputSource::User);
         }
     }
@@ -1565,7 +1598,7 @@ impl Session {
             if normalized.is_empty() {
                 self.scroll_glide_stop();
             }
-            self.input_sent.store(true, Ordering::Release);
+            self.user_input();
             if bracketed && !normalized.is_empty() {
                 if self.shared.tmux.lock().is_none() {
                     self.input
@@ -1612,6 +1645,15 @@ impl Session {
             return None;
         };
         master.tyttyy_identity()
+    }
+
+    /// The connection to the `tyttyy` that has the session, and its id there: for requests about
+    /// the session, which wait and so are not for the UI thread.
+    pub fn tyttyy_connection(&self) -> Option<(Arc<pytty_pty::tyttyy::TyttyyConnection>, String)> {
+        let Program::Pty { master, .. } = &self.program else {
+            return None;
+        };
+        master.tyttyy_connection()
     }
 
     /// If backed by a live (not yet exited) `tyttyy` session, return `(host, session_id)`.
@@ -1710,7 +1752,7 @@ impl Session {
             scrolled || deselected
         };
         self.scroll_glide_stop();
-        self.input_sent.store(true, Ordering::Release);
+        self.user_input();
         // Before the bytes: the program can answer them at once, and that result is new.
         self.end_seen(StatusTracker::seen);
         self.send(bytes.to_vec(), InputSource::User);
@@ -1727,7 +1769,7 @@ impl Session {
         // In tmux control mode the pane takes no typing; Escape detaches, as in iTerm2.
         if let Some(gateway) = self.tmux_gateway() {
             if event.code == KeyCode::Escape && event.action == KeyAction::Press {
-                self.input_sent.store(true, Ordering::Release);
+                self.user_input();
                 gateway.send("detach-client", crate::tmux::Request::Ignore);
             }
             return Ok(true);
@@ -1752,7 +1794,7 @@ impl Session {
                 self.reset_cursor_blink();
             }
         }
-        self.input_sent.store(true, Ordering::Release);
+        self.user_input();
         // Before the bytes: the program can answer them at once, and that result is new.
         self.end_seen(StatusTracker::seen);
         self.send(bytes, InputSource::User);
@@ -2179,14 +2221,7 @@ impl Session {
         self.shared.focused.store(focused, Ordering::Release);
         if focused {
             self.reset_cursor_blink();
-            // Another program can show the same tyttyy session, in its own size: the program
-            // has the size of the one that the user uses.
-            if self.tyttyy_running_identity().is_some() {
-                let size = self.size();
-                if let Err(err) = self.resize_pty(Some(size)) {
-                    log::debug!("the size of the session: {err}");
-                }
-            }
+            self.take_size(self.size());
         }
         let mut bytes = Vec::new();
         self.shared.vt.lock().encode_focus(focused, &mut bytes);
@@ -2194,7 +2229,6 @@ impl Session {
         self.shared.mark_dirty();
     }
 
-    #[cfg(test)]
     pub(crate) fn is_focused(&self) -> bool {
         self.shared.focused.load(Ordering::Acquire)
     }
@@ -2379,6 +2413,7 @@ impl Session {
     /// The PTY follows a grid that [`Session::fit`] changed.
     fn resize_pty(&self, grid: Option<GridSize>) -> Result<()> {
         if let (Some(grid), Program::Pty { master, .. }) = (grid, &self.program) {
+            *self.sent_size.lock() = Some(grid);
             master.resize(pty_size(grid))?;
         }
         Ok(())

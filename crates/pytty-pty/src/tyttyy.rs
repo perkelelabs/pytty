@@ -21,12 +21,14 @@ use crate::{ExitStatus, InputSource, ProcessInfo, Pty, PtyMaster, PtyReader, Pty
 
 #[cfg(unix)]
 mod migrate;
+mod port_forward;
 mod put_file;
 mod streams;
 #[cfg(unix)]
 pub use migrate::{TyttyyAdoptRequest, TyttyyHandedOff, adopt_into_tyttyy, handoff_from_tyttyy};
+pub use port_forward::PortForward;
 use streams::StreamEvent;
-pub use streams::{RemoteStream, STREAMS_MINOR};
+pub use streams::{AgentLog, LOGS_MINOR, LogCertainty, RemoteStream, STREAMS_MINOR};
 
 #[cfg_attr(unix, path = "tyttyy/transport_unix.rs")]
 #[cfg_attr(windows, path = "tyttyy/transport_windows.rs")]
@@ -34,7 +36,7 @@ mod transport;
 use transport::{Input, Process};
 
 pub const PROTOCOL_MAJOR: u16 = 1;
-pub const PROTOCOL_MINOR: u16 = 4;
+pub const PROTOCOL_MINOR: u16 = 5;
 /// First minor version supporting live session migration (`adopt` / `handoff`).
 pub const MIGRATE_MINOR: u16 = 1;
 /// First minor version supporting `ProcessInfo` and `child_pid` on `Attached`.
@@ -447,6 +449,7 @@ enum Reply {
         status: ExitStatus,
     },
     AttachedChanged,
+    AgentLog(AgentLog),
     Opened {
         window: u32,
     },
@@ -505,6 +508,14 @@ fn decode_reply(tag: u8, body: &[u8]) -> io::Result<Option<Reply>> {
             }
         }
         20 => Reply::Opened { window: d.u32()? },
+        22 => Reply::AgentLog(AgentLog {
+            certainty: LogCertainty::from_u8(d.u8()?),
+            agent: d.str()?,
+            conversation: d.str()?,
+            file: d.str()?,
+            size: d.u64()?,
+            status: d.str()?,
+        }),
         110 => Reply::Stream(d.u32()?, StreamEvent::Data(d.bytes()?)),
         111 => Reply::Stream(d.u32()?, StreamEvent::Credit(d.u32()?)),
         112 => Reply::Stream(d.u32()?, StreamEvent::End(d.opt_str()?)),
@@ -719,6 +730,8 @@ pub struct TyttyyConnection {
     always: AtomicBool,
     /// The last attempt to connect failed.
     failed: AtomicBool,
+    /// It failed because the host is there and does not take the connection.
+    refused: AtomicBool,
     /// Runs when the connection comes or goes, on a thread of the connection.
     on_link: Mutex<Option<LinkCallback>>,
     /// [`Self::keep_ended`].
@@ -806,6 +819,7 @@ impl TyttyyConnection {
             reconnect_thread: Mutex::new(None),
             always: AtomicBool::new(false),
             failed: AtomicBool::new(false),
+            refused: AtomicBool::new(false),
             on_link: Mutex::new(None),
             keeps_ended: AtomicBool::new(false),
             on_found: Mutex::new(None),
@@ -895,6 +909,12 @@ impl TyttyyConnection {
     /// Whether the last attempt to connect failed.
     pub fn failed(&self) -> bool {
         !self.is_connected() && self.failed.load(Ordering::Acquire)
+    }
+
+    /// Whether the host is there, but refused the last attempt: nothing listens, or it closed
+    /// the connection at once. Only the transport "tcp" can tell.
+    pub fn refused(&self) -> bool {
+        self.failed() && self.refused.load(Ordering::Acquire)
     }
 
     /// `callback` runs each time the connection comes, goes or fails. It must not wait.
@@ -1007,7 +1027,9 @@ impl TyttyyConnection {
                     }
                     Err(err) => {
                         log::debug!("tyttyy host {}: {err}", conn.host);
-                        if !conn.failed.swap(true, Ordering::AcqRel) {
+                        let refused = err.kind() == io::ErrorKind::ConnectionRefused;
+                        let changed = conn.refused.swap(refused, Ordering::AcqRel) != refused;
+                        if !conn.failed.swap(true, Ordering::AcqRel) || changed {
                             conn.tell_link();
                         }
                     }
@@ -1085,6 +1107,10 @@ impl TyttyyConnection {
             // Ends the command too: the reader thread would keep it and this connection.
             let failed = self.proc.lock().take();
             let said = failed.and_then(|proc| proc.process.lock().error_output());
+            if err.kind() == io::ErrorKind::BrokenPipe && self.transport[0] == "tcp" {
+                let why = "the host closed the connection at once";
+                return Err(io::Error::new(io::ErrorKind::ConnectionRefused, why));
+            }
             return Err(match said {
                 Some(said) => io::Error::new(err.kind(), format!("{said} ({err})")),
                 None => err,
@@ -1827,6 +1853,10 @@ pub(crate) struct TyttyyMaster {
 }
 
 impl TyttyyMaster {
+    pub(crate) fn connection(&self) -> (Arc<TyttyyConnection>, String) {
+        (self.bridge.conn.clone(), self.bridge.id.clone())
+    }
+
     pub(crate) fn resize(&self, size: PtySize) -> io::Result<()> {
         let seq = self.bridge.next_seq.fetch_add(1, Ordering::Relaxed);
         self.bridge.state.lock().size = size;

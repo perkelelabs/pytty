@@ -1,0 +1,495 @@
+//! The conversation of a coding agent as items to read, for a view next to its terminal. The
+//! agent writes the conversation to a log while it works; the machine that it runs on says which
+//! file that is ([`TyttyyConnection::agent_log`]). When that is not sure, the view gets the text
+//! of the terminal, and the user learns why.
+//!
+//! A [`Reader`] sends JSON messages for `apps/web/page/read.js`, and has no window and no web
+//! server, so each frontend can have the view (see `docs/read.md`).
+
+mod items;
+mod log;
+mod screen;
+
+use std::collections::VecDeque;
+use std::io::{self, Read as _};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use pytty_pty::tyttyy::{AgentLog, LogCertainty, TyttyyConnection};
+use serde_json::{Value, json};
+
+use crate::log::{Log, Older};
+use crate::screen::Question;
+
+/// How long one question to the machine waits for news.
+const WAIT: Duration = Duration::from_secs(15);
+/// The same while the screen can change the answer.
+const SHORT_WAIT: Duration = Duration::from_millis(700);
+/// The machine does not answer.
+const OFFLINE: Duration = Duration::from_secs(3);
+/// The longest wait for the agent to take one key.
+const KEY_WAIT: Duration = Duration::from_secs(3);
+
+/// An agent whose conversations can be read.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Agent {
+    #[default]
+    Claude,
+    Codex,
+    Antigravity,
+}
+
+impl Agent {
+    pub fn named(name: &str) -> Option<Self> {
+        match name {
+            "claude" => Some(Self::Claude),
+            "codex" => Some(Self::Codex),
+            "agy" | "antigravity" => Some(Self::Antigravity),
+            _ => None,
+        }
+    }
+}
+
+/// Where the log of a session comes from.
+pub trait Source: Send + Sync {
+    /// The log now; waits until it is not `known` any more, for `wait` at most.
+    fn log(&self, hint: &str, known: &AgentLog, wait: Duration) -> io::Result<AgentLog>;
+    /// Up to `len` bytes of the `file` of the last [`Self::log`].
+    fn read(&self, file: &str, from: u64, len: u64) -> io::Result<Vec<u8>>;
+}
+
+/// A session of `tyttyy`, on this machine or on another one.
+pub struct Session {
+    pub connection: Arc<TyttyyConnection>,
+    pub id: String,
+}
+
+impl Source for Session {
+    fn log(&self, hint: &str, known: &AgentLog, wait: Duration) -> io::Result<AgentLog> {
+        self.connection.agent_log(&self.id, hint, known, wait)
+    }
+
+    fn read(&self, file: &str, from: u64, len: u64) -> io::Result<Vec<u8>> {
+        let stream = self.connection.read_log(&self.id, file, from, len)?;
+        stream.set_read_timeout(Some(Duration::from_secs(20)));
+        let mut data = Vec::new();
+        stream.take(len).read_to_end(&mut data)?;
+        Ok(data)
+    }
+}
+
+/// A key for the terminal of the agent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Key {
+    Up,
+    Down,
+    Enter,
+}
+
+/// What the user chose, on its way to the agent. Each key waits until the screen shows what the
+/// one before it did, so an answer never goes to another question.
+struct Answer {
+    question: Question,
+    to: usize,
+    /// The mark goes there, and the user writes the rest.
+    writes: bool,
+    /// The place of the mark when the last key went out.
+    pressed: Option<usize>,
+    since: Instant,
+}
+
+#[derive(Default)]
+struct Screen {
+    text: String,
+    columns: usize,
+    blocked: bool,
+    status: Value,
+    shown_text: String,
+    answer: Option<Answer>,
+}
+
+type Sink = Box<dyn Fn(Value) + Send + Sync>;
+
+struct Shared {
+    pane: u64,
+    agent: Agent,
+    source: Box<dyn Source>,
+    send: Sink,
+    ended: AtomicBool,
+    screen: Mutex<Screen>,
+    /// The page shows the text of the terminal.
+    text: AtomicBool,
+    /// What Claude Code says of itself.
+    waits: AtomicBool,
+    /// The part of the log before the one that the page has.
+    older: Mutex<Option<Older>>,
+    /// The page asks for it.
+    asked: Mutex<VecDeque<()>>,
+    changed: Condvar,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Sends the conversation of the agent in a session until it is dropped.
+pub struct Reader(Arc<Shared>);
+
+impl Drop for Reader {
+    fn drop(&mut self) {
+        self.0.ended.store(true, Ordering::Relaxed);
+        self.0.changed.notify_all();
+    }
+}
+
+impl Reader {
+    /// `send` gets the messages, on other threads too. `source`: `None` for a terminal that is
+    /// not in `tyttyy`.
+    pub fn open(
+        pane: u64,
+        agent: Agent,
+        source: Option<Box<dyn Source>>,
+        send: impl Fn(Value) + Send + Sync + 'static,
+    ) -> Self {
+        let has_source = source.is_some();
+        let shared = Arc::new(Shared {
+            pane,
+            agent,
+            source: source.unwrap_or_else(|| Box::new(Nothing)),
+            send: Box::new(send),
+            ended: AtomicBool::new(false),
+            screen: Mutex::default(),
+            text: AtomicBool::new(false),
+            waits: AtomicBool::new(false),
+            older: Mutex::default(),
+            asked: Mutex::default(),
+            changed: Condvar::new(),
+        });
+        if has_source {
+            let follow = shared.clone();
+            std::thread::spawn(move || follow.follow());
+            let older = shared.clone();
+            std::thread::spawn(move || older.send_older());
+        } else {
+            shared.show_text("old");
+        }
+        Self(shared)
+    }
+
+    /// The page shows the text of the terminal: [`Self::screen`] needs all of it then.
+    pub fn wants_text(&self) -> bool {
+        self.0.text.load(Ordering::Relaxed)
+    }
+
+    /// The text of the terminal changed. `text` is what shows, `all` also what was before it,
+    /// for [`Self::wants_text`]. `blocked`: the agent says that it waits for the user. The answer
+    /// is a key that the terminal gets now.
+    pub fn screen(
+        &self,
+        text: &str,
+        all: Option<&str>,
+        columns: usize,
+        blocked: bool,
+    ) -> Option<Key> {
+        let mut screen = lock(&self.0.screen);
+        text.clone_into(&mut screen.text);
+        screen.columns = columns;
+        screen.blocked = blocked;
+        let question = screen::question(text, columns);
+        let key = step(&mut screen.answer, question.as_ref());
+        self.0.send_status(&mut screen, question.as_ref());
+        if let Some(all) = all.filter(|_| self.wants_text()) {
+            let text = screen::reflow(last_part(all), columns);
+            if text != screen.shown_text {
+                (self.0.send)(json!({ "t": "read_text", "pane": self.0.pane, "text": text }));
+                screen.shown_text = text;
+            }
+        }
+        key
+    }
+
+    /// The user chose an answer of the question that the page shows. `texts` are all its answers:
+    /// when the terminal has another question now, nothing happens.
+    pub fn answer(&self, texts: &[&str], to: usize) -> Option<Key> {
+        let mut screen = lock(&self.0.screen);
+        let question = screen::question(&screen.text, screen.columns)?;
+        let same = question
+            .choices
+            .iter()
+            .map(|c| c.text.as_str())
+            .eq(texts.iter().copied());
+        if !same || to >= texts.len() {
+            return None;
+        }
+        let writes = question.json()["choices"][to]["writes"] == true;
+        screen.answer = Some(Answer {
+            question: question.clone(),
+            to,
+            writes,
+            pressed: None,
+            since: Instant::now(),
+        });
+        step(&mut screen.answer, Some(&question))
+    }
+
+    /// The page wants what was before the messages that it has.
+    pub fn older(&self) {
+        let mut asked = lock(&self.0.asked);
+        if asked.is_empty() {
+            asked.push_back(());
+        }
+        self.0.changed.notify_all();
+    }
+}
+
+/// The next key for an answer, when the last one did its work.
+fn step(answer: &mut Option<Answer>, question: Option<&Question>) -> Option<Key> {
+    let now = answer.as_mut()?;
+    let late = now.since.elapsed() > KEY_WAIT;
+    let same = question.filter(|question| question.same(&now.question) && !late);
+    let Some(question) = same else {
+        *answer = None;
+        return None;
+    };
+    if now.pressed == Some(question.marked) {
+        return None;
+    }
+    if question.marked == now.to {
+        let writes = now.writes;
+        *answer = None;
+        return (!writes).then_some(Key::Enter);
+    }
+    now.pressed = Some(question.marked);
+    now.since = Instant::now();
+    Some(if question.marked < now.to {
+        Key::Down
+    } else {
+        Key::Up
+    })
+}
+
+/// The end of a long text, from the start of a line.
+fn last_part(text: &str) -> &str {
+    const MOST: usize = 200_000;
+    let Some(from) = text.len().checked_sub(MOST) else {
+        return text;
+    };
+    let rest = (from..text.len()).find(|at| text.is_char_boundary(*at));
+    let rest = rest.map_or("", |at| &text[at..]);
+    rest.split_once('\n').map_or(rest, |(_, rest)| rest)
+}
+
+struct Nothing;
+
+impl Source for Nothing {
+    fn log(&self, _: &str, _: &AgentLog, _: Duration) -> io::Result<AgentLog> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    fn read(&self, _: &str, _: u64, _: u64) -> io::Result<Vec<u8>> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
+impl Shared {
+    fn ended(&self) -> bool {
+        self.ended.load(Ordering::Relaxed)
+    }
+
+    /// Waits, but not after the end.
+    fn rest(&self, time: Duration) {
+        let until = Instant::now() + time;
+        while !self.ended() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn send_status(&self, screen: &mut Screen, question: Option<&Question>) {
+        let text = &screen.text;
+        let work = screen::work(self.agent, text);
+        // The status line of Codex has what is left of its limits; its log has what is used.
+        let limits = match self.agent {
+            Agent::Codex => Vec::new(),
+            Agent::Claude | Agent::Antigravity => screen::limits(text),
+        };
+        let waits = screen.blocked || self.waits.load(Ordering::Relaxed);
+        // The user never answers blind: whatever this does not understand shows as it is.
+        let unclear = waits || (work.is_none() && !screen::has_prompt(self.agent, text));
+        let tail =
+            (question.is_none() && unclear && !text.trim().is_empty()).then(|| screen::tail(text));
+        let status = json!({
+            "t": "read_status", "pane": self.pane, "limits": limits, "tail": tail, "waits": waits,
+            "question": question.map(Question::json),
+            "work": work.map(|(text, about)| json!({ "text": text, "about": about })),
+        });
+        if screen.status != status {
+            (self.send)(status.clone());
+            screen.status = status;
+        }
+    }
+
+    /// The page shows the text of the terminal, and says why.
+    fn show_text(&self, why: &str) {
+        self.text.store(true, Ordering::Relaxed);
+        *lock(&self.older) = None;
+        lock(&self.screen).shown_text.clear();
+        (self.send)(json!({
+            "t": "read", "pane": self.pane, "state": why, "fresh": true, "items": [], "more": false,
+        }));
+    }
+
+    fn show(&self, state: &str, items: Vec<Value>, fresh: bool, more: bool) {
+        self.text.store(false, Ordering::Relaxed);
+        (self.send)(json!({
+            "t": "read", "pane": self.pane, "state": state, "fresh": fresh, "items": items,
+            "more": more,
+        }));
+    }
+
+    /// The screen shows a text of the conversation.
+    fn is_on_screen(&self, items: &[Value]) -> bool {
+        let screen = screen::squash(&lock(&self.screen).text);
+        let said = items
+            .iter()
+            .rev()
+            .filter(|i| i["is"] == "me" || i["is"] == "agent");
+        said.take(4).any(|item| {
+            let text = screen::squash(item["text"].as_str().unwrap_or(""));
+            let chars: Vec<char> = text.chars().collect();
+            let part = |chars: &[char]| chars.iter().collect::<String>();
+            chars.len() >= 8
+                && (screen.contains(&part(&chars[..chars.len().min(30)]))
+                    || screen.contains(&part(&chars[chars.len().saturating_sub(30)..])))
+        })
+    }
+
+    fn follow(&self) {
+        let mut known = AgentLog::default();
+        let mut log = Log::new(self.agent);
+        // What the page shows now.
+        let mut shows = "";
+        let mut first = true;
+        while !self.ended() {
+            let hint = match self.agent {
+                Agent::Codex => screen::codex_conversation(&lock(&self.screen).text),
+                Agent::Claude | Agent::Antigravity => None,
+            };
+            let wait = match (first, shows, self.agent) {
+                (true, ..) => Duration::ZERO,
+                (_, "log", Agent::Claude | Agent::Antigravity) => WAIT,
+                _ => SHORT_WAIT,
+            };
+            first = false;
+            let now = match self.source.log(&hint.unwrap_or_default(), &known, wait) {
+                Ok(now) => now,
+                Err(err) => {
+                    // What the page has stays while the machine is away.
+                    let old = err.kind() == io::ErrorKind::Unsupported;
+                    if shows.is_empty() || (old && shows != "old") {
+                        shows = if old { "old" } else { "offline" };
+                        self.show_text(shows);
+                    }
+                    ::log::debug!("the log of an agent: {err}");
+                    self.rest(OFFLINE);
+                    continue;
+                }
+            };
+            if self.waits.swap(now.status == "waiting", Ordering::Relaxed)
+                != (now.status == "waiting")
+            {
+                let mut screen = lock(&self.screen);
+                let question = screen::question(&screen.text, screen.columns);
+                self.send_status(&mut screen, question.as_ref());
+            }
+            // `None`: the same as before.
+            let state = match now.certainty {
+                LogCertainty::Sure | LogCertainty::Likely => None,
+                LogCertainty::Empty => Some("empty"),
+                LogCertainty::NoAgent => Some("none"),
+                LogCertainty::Unknown => Some("unknown"),
+            };
+            known = now;
+            if let Some(state) = state {
+                log = Log::new(self.agent);
+                if shows != state {
+                    match state {
+                        "empty" => self.show(state, Vec::new(), true, false),
+                        _ => self.show_text(state),
+                    }
+                    shows = state;
+                } else {
+                    // `NoAgent` and others have no news to wait for.
+                    self.rest(Duration::from_millis(200));
+                }
+                continue;
+            }
+            match log.news(&*self.source, &known) {
+                Ok(Some(news)) => {
+                    if news.fresh
+                        && known.certainty == LogCertainty::Likely
+                        && !self.is_on_screen(&news.items)
+                    {
+                        log = Log::new(self.agent);
+                        if shows != "unknown" {
+                            shows = "unknown";
+                            self.show_text(shows);
+                        }
+                        self.rest(SHORT_WAIT);
+                        continue;
+                    }
+                    let more = news.older.is_some();
+                    if news.fresh {
+                        *lock(&self.older) = news.older;
+                    }
+                    self.show("log", news.items, news.fresh || shows != "log", more);
+                    shows = "log";
+                }
+                Ok(None) => {}
+                // It is another file already, or the machine is away.
+                Err(err) => {
+                    ::log::debug!("the log of an agent: {err}");
+                    known = AgentLog::default();
+                    self.rest(Duration::from_millis(300));
+                }
+            }
+        }
+    }
+
+    fn send_older(&self) {
+        loop {
+            let mut asked = lock(&self.asked);
+            while asked.pop_front().is_none() {
+                if self.ended() {
+                    return;
+                }
+                asked = (self.changed.wait(asked)).unwrap_or_else(PoisonError::into_inner);
+            }
+            drop(asked);
+            let Some(older) = lock(&self.older).clone() else {
+                continue;
+            };
+            let Ok((items, before)) = older.read(&*self.source, self.agent) else {
+                // The page asks again.
+                (self.send)(json!({
+                    "t": "read_older", "pane": self.pane, "items": [], "more": true, "failed": true,
+                }));
+                continue;
+            };
+            let mut now = lock(&self.older);
+            // The page got another conversation meanwhile.
+            if now.as_ref() != Some(&older) {
+                continue;
+            }
+            let more = before.is_some();
+            *now = before;
+            drop(now);
+            (self.send)(json!({
+                "t": "read_older", "pane": self.pane, "items": items, "more": more,
+            }));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

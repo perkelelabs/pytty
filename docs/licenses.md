@@ -56,7 +56,7 @@ The web page ([web.md](web.md)) has these files, unmodified:
   Müllner.
 - `icons/`: symbolic icons of the Adwaita icon theme of the GNOME Project
   (https://gitlab.gnome.org/GNOME/adwaita-icon-theme), used under CC BY-SA 3.0
-  (https://creativecommons.org/licenses/by-sa/3.0/).
+  (https://creativecommons.org/licenses/by-sa/3.0/). `chat.svg` is a part of pytty.
 
 ## QEMU and Linux in the iPhone app
 

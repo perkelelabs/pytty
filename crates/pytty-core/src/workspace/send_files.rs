@@ -35,24 +35,28 @@ type Sent = (PaneId, Result<Vec<String>, String>);
 pub(super) struct Sending(Arc<Mutex<Vec<Sent>>>);
 
 impl Workspace {
+    /// The connection to the machine of `pane`; `None`: the pane is on this computer.
+    pub fn machine_connection(
+        &mut self,
+        pane: PaneId,
+    ) -> Option<Result<Arc<TyttyyConnection>, String>> {
+        let (host, _) = self.session(pane)?.tyttyy_identity()?;
+        (host != "local").then(|| {
+            self.remote_connection(&host)
+                .map_err(|err| format!("{host}: {err}"))
+        })
+    }
+
     /// Puts `files` where the program in `pane` can read them: on the machine of the pane, or,
     /// for bytes in a pane of this computer, in the state directory. The answer is an event.
     /// `false` when there is nothing to do, because `pane` is on this computer and all files
     /// are paths: type [`Workspace::dropped_paths`] at once.
     pub fn send_files(&mut self, pane: PaneId, files: Vec<FileToSend>) -> bool {
-        let host = self
-            .session(pane)
-            .and_then(|session| session.tyttyy_identity())
-            .map(|(host, _)| host)
-            .filter(|host| host != "local");
+        let connection = self.machine_connection(pane);
         let paths_only = files.iter().all(|file| matches!(file, FileToSend::Path(_)));
-        if host.is_none() && paths_only {
+        if connection.is_none() && paths_only {
             return false;
         }
-        let connection = host.map(|host| {
-            self.remote_connection(&host)
-                .map_err(|err| format!("{host}: {err}"))
-        });
         let done = self.sending.0.clone();
         let (notifier, pending) = (self.notifier.clone(), self.notify_pending.clone());
         std::thread::spawn(move || {

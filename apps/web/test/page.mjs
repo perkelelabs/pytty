@@ -258,6 +258,7 @@ const drag = (page, points, done = true) => page.evaluate(async ({ points, done 
 }, { points, done });
 const offset = (page) => page.evaluate(() => new DOMMatrix(getComputedStyle(document.querySelector("#panes")).transform).e);
 await phone.waitForTimeout(600);
+await check("the row rests", async () => await offset(phone) === 0);
 await drag(phone, [60, 80, 100, 140, 180, 220, 260, 280], false);
 await check("the row follows the finger", async () => Math.abs(await offset(phone) - 200) < 3);
 await check("the pane beside it has its text", async () => phone.evaluate((pane) => {
@@ -333,6 +334,7 @@ await phone.evaluate(async () => { (await use("main.js")).closeDrawer(); });
 // An agent.
 await phone.getByRole("button", { name: "New Agent" }).tap();
 await check("the agent runs", async () => await state(phone, "S.layout.panes.find((p) => p.id === S.focus)?.agent") === "claude");
+await phone.getByRole("button", { name: "Show the Terminal" }).tap();
 await shot(phone, "phone-agent");
 await type(phone, "Thank you, and the beans?");
 await check("the agent answers", async () => (await text(phone)).includes("60. Water"));
@@ -348,6 +350,10 @@ await phone.getByRole("button", { name: "Next message of mine" }).tap();
 await check("and back", async () => (await text(phone)).startsWith("❯ And the peas?"));
 await phone.getByRole("button", { name: "Next message of mine" }).tap();
 await check("and to the end", async () => await state(phone, "S.scroll") === null);
+// Without tyttyy there is no log of the agent: its text shows then.
+await phone.getByRole("button", { name: "Show the Conversation" }).tap();
+await check("the text of a terminal without a log", async () => (await phone.locator(".read .screen").textContent()).includes("60. Water"));
+await phone.getByRole("button", { name: "Show the Terminal" }).tap();
 await phone.emulateMedia({ colorScheme: "light" });
 await type(phone, "In light colours?");
 await shot(phone, "phone-agent-light");

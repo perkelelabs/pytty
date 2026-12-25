@@ -23,6 +23,11 @@ build target="sim":
 test:
     apps/ios/scripts/build-tailnet.sh test
 
+# Use the app in the simulator with touches and the keyboard of iOS, with a machine of a test tailnet (docs/ios.md)
+[macos]
+ui-test *tests:
+    apps/ios/scripts/ui-test.sh "$@"
+
 # Install the signed build on a phone (name or identifier from `xcrun devicectl list devices`)
 [macos]
 install phone: (build "device")

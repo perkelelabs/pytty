@@ -99,6 +99,7 @@ pub fn window(ws: &Workspace, window: WindowId) -> Map<String, Value> {
                     MachineLink::Connected => "connected",
                     MachineLink::Connecting => "connecting",
                     MachineLink::Offline => "offline",
+                    MachineLink::Refused => "refused",
                 },
             })
         })
@@ -271,6 +272,8 @@ pub fn pane(ws: &Workspace, pane: PaneId, frame: Option<&Frame>) -> Value {
         // Another view can give the pane its size.
         let size = session.size();
         out["machine"] = json!(machine_of(ws, pane));
+        // The same after a restart, unlike the id of the pane.
+        out["session"] = json!(session.tyttyy_connection().map(|(_, id)| id));
         out["grid"] = json!([size.cols, size.rows]);
         if let Some(frame) = frame {
             out["links"] = links(session, frame);

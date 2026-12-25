@@ -22,7 +22,19 @@ final class AppModel {
     var showsMachines = debugFlag("PYTTY_MACHINES") {
         didSet { setKeyboard(!showsMachines) }
     }
-    var unsafePaste: String?
+    /// Text that waits for a yes, and the terminal that it is for.
+    struct UnsafePaste {
+        let pane: UInt64
+        let text: String
+    }
+    var unsafePaste: UnsafePaste?
+    var page: Page? {
+        didSet { if page == nil, let core { pytty_app_close_ports(core.handle) } }
+    }
+    var picksPhotos = false
+    var picksFiles = false
+    /// Files on their way to the machine of a terminal.
+    private(set) var sending = 0
     var problem: String?
 
     @ObservationIgnored private var core: Core?
@@ -107,7 +119,9 @@ final class AppModel {
             try? await Task.sleep(for: .milliseconds(200))
         }
         isWaitingForLinux = false
-        problem = "\(machines.first { $0.id == machine }?.name ?? machine) does not answer"
+        let row = machines.first { $0.id == machine }
+        let refuses = row?.link == PY_TTY_MACHINE_LINK_REFUSED
+        problem = "\(row?.name ?? machine) \(refuses ? "refused the connection" : "does not answer")"
     }
 
     private func open(on machine: String, in space: Core.Space?) -> Bool {
@@ -159,12 +173,6 @@ final class AppModel {
         refresh()
     }
 
-    /// The tab next to the active one in its space.
-    func neighbour(_ step: Int) -> Core.Tab? {
-        guard let space = activeSpace, space.tabs.indices.contains(space.activeTab + step) else { return nil }
-        return space.tabs[space.activeTab + step]
-    }
-
     func close(_ tab: Core.Tab) {
         guard let core else { return }
         for pane in tab.panes { pytty_app_close_pane(core.handle, pane) }
@@ -207,9 +215,43 @@ final class AppModel {
         _ = shows ? view?.becomeFirstResponder() : view?.resignFirstResponder()
     }
 
-    func pasteUnchecked(_ text: String) {
-        guard let core, let pane = activeTab?.pane else { return }
-        _ = core.paste(text, pane: pane, checked: false)
+    func pasteUnchecked(_ paste: UnsafePaste) {
+        _ = core?.paste(paste.text, pane: paste.pane, checked: false)
+        core?.poll()
+    }
+
+    func paste(_ text: String, pane: UInt64) {
+        guard let core else { return }
+        views[pane]?.forgetText()
+        if !core.paste(text, pane: pane) { unsafePaste = UnsafePaste(pane: pane, text: text) }
+        core.poll()
+    }
+
+    /// Text goes to the terminal, and a file to its machine: then its path comes as an event.
+    func paste(_ pasted: Pasted, pane: UInt64) {
+        guard let core else { return }
+        switch pasted {
+        case .text(let text): paste(text, pane: pane)
+        case .file(let name, let data):
+            sending += 1
+            data.withUnsafeBytes { pytty_app_send_data(core.handle, pane, name, $0.baseAddress?.assumingMemoryBound(to: UInt8.self), $0.count) }
+        }
+    }
+
+    /// The items of a paste. The terminal can change while they load: it is that of the start.
+    func paste(_ providers: [NSItemProvider], pane: UInt64) {
+        attach(to: pane) { send in for provider in providers { send(try await Pasted.load(provider)) } }
+    }
+
+    func attach(to pane: UInt64? = nil, _ load: @escaping @MainActor (@MainActor (Pasted) -> Void) async throws -> Void) {
+        guard let pane = pane ?? activeTab?.pane else { return }
+        Task {
+            do {
+                try await load { self.paste($0, pane: pane) }
+            } catch {
+                problem = "This cannot be pasted: \(error.localizedDescription)"
+            }
+        }
     }
 
     func appearanceChanged(dark: Bool) {
@@ -230,9 +272,30 @@ final class AppModel {
         guard let core else { return nil }
         if let view = views[pane] { return view }
         let view = TerminalView(pane: pane, core: core)
-        view.onUnsafePaste = { [weak self] in self?.unsafePaste = $0 }
         views[pane] = view
         return view
+    }
+
+    /// The view is far from the screen: its memory goes, and the terminal runs on.
+    func release(_ view: TerminalView) {
+        view.teardown()
+        views[view.pane] = nil
+    }
+
+    /// The loopback in a link is that of the machine where the program runs.
+    private func open(_ url: URL, from pane: UInt64) {
+        guard let core, let host = url.host(), Page.isLoopback(host), ["http", "https"].contains(url.scheme?.lowercased()),
+              let space = spaces.first(where: { $0.tabs.contains { $0.panes.contains(pane) } }), space.machine != Core.machine else {
+            return UIApplication.shared.open(url)
+        }
+        let port = url.port ?? (url.scheme?.lowercased() == "https" ? 443 : 80)
+        let machine = machines.first { $0.id == space.machine }?.name ?? space.machine
+        let here = pytty_app_open_port(core.handle, pane, UInt16(clamping: port))
+        guard here > 0, let local = Page.local(url, port: Int(here)) else {
+            problem = "Port \(port) of \(machine) cannot be opened."
+            return
+        }
+        page = Page(url: local, machine: machine, link: url)
     }
 
     private func refreshIfChanged() {
@@ -277,9 +340,19 @@ final class AppModel {
             if !event.text.isEmpty { UIPasteboard.general.string = event.text }
         case PY_TTY_EVENT_KIND_PASTE_REQUESTED:
             views[event.pane]?.pasteFromClipboard()
+        case PY_TTY_EVENT_KIND_FILES_READY:
+            sending = max(0, sending - 1)
+            if event.code != 0 {
+                unsafePaste = UnsafePaste(pane: event.pane, text: event.text)
+            } else {
+                paste(event.text, pane: event.pane)
+            }
+        case PY_TTY_EVENT_KIND_FILES_FAILED:
+            sending = max(0, sending - 1)
+            problem = "The file was not sent: \(event.text)"
         case PY_TTY_EVENT_KIND_OPEN_URL:
             if let url = URL(string: event.text), ["http", "https", "mailto"].contains(url.scheme?.lowercased()) {
-                UIApplication.shared.open(url)
+                open(url, from: event.pane)
             }
         case PY_TTY_EVENT_KIND_BELL:
             UINotificationFeedbackGenerator().notificationOccurred(.warning)
@@ -315,13 +388,11 @@ final class AppModel {
                 case "space": spaces.first { $0.name == parts[1] }.map(select)
                 case "tab": Int(parts[1]).map { tabs[$0] }.map { select($0, in: activeSpace!) }
                 case "close-tab": activeTab.map(close)
-                case "swipe":
-                    let distance = Double(parts[1]) ?? 0
-                    for step in 1...10 {
-                        view?.onSwipe?(distance * Double(step) / 10, 0, false)
-                        try? await Task.sleep(for: .milliseconds(16))
-                    }
-                    view?.onSwipe?(distance, 0, true)
+                case "keyboard":
+                    _ = parts[1] == "on" ? view?.becomeFirstResponder() : view?.resignFirstResponder()
+                case "rotate":
+                    view?.window?.windowScene?.requestGeometryUpdate(
+                        .iOS(interfaceOrientations: parts[1] == "landscape" ? .landscapeRight : .portrait))
                 case "machines": showsMachines = true
                 case "settings": showsSettings = true
                 case "devices":

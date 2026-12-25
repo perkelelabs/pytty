@@ -33,6 +33,8 @@ void tailnet_listen(uint16_t port, tailnet_allowed_fn allowed, tailnet_accept_fn
 /// The app is in the foreground again: iOS can have ended the sockets while it slept. After a long
 /// sleep it also ends all connections, so that their owners make new ones.
 void tailnet_wake(int slept_long);
+/// The network changed; `interface` is the one that has it now ("en0"). iOS does not tell the library.
+void tailnet_network(const char *interface);
 /// The port on 127.0.0.1 of a SOCKS5 server that connects through the tailnet, with the user "pytty"
 /// and `password`. 0 before the login.
 int tailnet_proxy(char **password);

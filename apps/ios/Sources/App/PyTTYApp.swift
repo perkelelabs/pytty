@@ -45,12 +45,15 @@ struct MainView: View {
             .background(Color(uiColor: .systemBackground))
             .onChange(of: scheme) { _, scheme in model.appearanceChanged(dark: scheme == .dark) }
             .sheet(isPresented: $model.showsMachines) { MachinesView(model: model, isSheet: true) }
+            .sheet(item: $model.page) { PageView(page: $0).interactiveDismissDisabled() }
             .sheet(isPresented: $model.showsSettings) { SettingsView() }
-            .alert("Paste this text?", isPresented: .constant(model.unsafePaste != nil), presenting: model.unsafePaste) { text in
-                Button("Paste") { model.pasteUnchecked(text); model.unsafePaste = nil }
-                Button("Cancel", role: .cancel) { model.unsafePaste = nil }
-            } message: { text in
-                Text("It can run commands:\n\(text.prefix(300))")
+            .modifier(Attachments(model: model))
+            .alert("Paste this text?", isPresented: .init { model.unsafePaste != nil } set: { if !$0 { model.unsafePaste = nil } },
+                   presenting: model.unsafePaste) { paste in
+                Button("Paste") { model.pasteUnchecked(paste) }
+                Button("Cancel", role: .cancel) {}
+            } message: { paste in
+                Text("It can run commands:\n\(paste.text.prefix(300))")
             }
             .alert("PyTTY", isPresented: .constant(model.problem != nil), presenting: model.problem) { _ in
                 Button("OK") { model.problem = nil }
@@ -60,16 +63,18 @@ struct MainView: View {
     @ViewBuilder private var screen: some View {
         if model.isWaitingForLinux {
             StartView(machine: machine)
-        } else if let tab = model.activeTab, let space = model.activeSpace {
+        } else if model.activeTab != nil, let space = model.activeSpace {
             VStack(spacing: 0) {
                 TabBar(model: model, space: space)
                 if space.machine == Core.machine, machine.state != .running {
                     StartView(machine: machine)
                 } else {
-                    TerminalPane(pane: tab.pane)
+                    TerminalPager(space: space)
                         .overlay(alignment: .top) { OfflineNote(machine: model.activeMachine) }
                 }
             }
+            // The host of the terminal follows the keyboard itself.
+            .ignoresSafeArea(.keyboard)
         } else if machine.hasFailed {
             StartView(machine: machine)
         } else {
@@ -78,76 +83,21 @@ struct MainView: View {
     }
 }
 
-/// Hosts the view of the active terminal. The views stay alive in the model.
-private struct TerminalPane: UIViewRepresentable {
-    let pane: UInt64
-
-    func makeUIView(context: Context) -> TerminalHost { TerminalHost() }
-
-    func updateUIView(_ host: TerminalHost, context: Context) {
-        if let view = AppModel.shared.view(for: pane) { host.show(view) }
-    }
-}
-
-/// Follows a finger that moves the terminal sideways to the next tab.
-private final class TerminalHost: UIView {
-    private weak var current: TerminalView?
-    /// 1 when the next terminal comes from the right, -1 from the left, 0 without a swipe.
-    private var direction: CGFloat = 0
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        clipsToBounds = true
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("not supported") }
-
-    func show(_ view: TerminalView) {
-        guard view.superview !== self else { return }
-        let hadKeyboard = current?.isFirstResponder ?? true
-        subviews.forEach { $0.removeFromSuperview() }
-        view.transform = .identity
-        view.frame = bounds
-        view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        addSubview(view)
-        current = view
-        view.onSwipe = { [weak self] in self?.swiped($0, $1, $2) }
-        if direction != 0 {
-            view.transform = CGAffineTransform(translationX: direction * bounds.width, y: 0)
-            direction = 0
-            UIView.animate(withDuration: 0.18, delay: 0, options: .curveEaseOut) { view.transform = .identity }
-        }
-        if hadKeyboard { DispatchQueue.main.async { _ = view.becomeFirstResponder() } }
-    }
-
-    private func swiped(_ distance: CGFloat, _ speed: CGFloat, _ ended: Bool) {
-        guard let view = current, let space = AppModel.shared.activeSpace else { return }
-        let next = AppModel.shared.neighbour(distance < 0 ? 1 : -1)
-        guard ended else {
-            view.transform = CGAffineTransform(translationX: next == nil ? distance / 4 : distance, y: 0)
-            return
-        }
-        let flicks = abs(speed) > 500 && speed.sign == distance.sign
-        guard let next, flicks || abs(distance) > bounds.width / 3 else {
-            UIView.animate(withDuration: 0.2) { view.transform = .identity }
-            return
-        }
-        direction = distance < 0 ? 1 : -1
-        let away = CGAffineTransform(translationX: -direction * bounds.width, y: 0)
-        UIView.animate(withDuration: 0.12, delay: 0, options: .curveEaseIn) { view.transform = away } completion: { _ in
-            AppModel.shared.select(next, in: space)
-        }
-    }
-}
-
-/// The machine of the terminal does not answer. The core connects again by itself.
+/// The machine of the terminal does not answer. The core connects again by itself, but with long
+/// waits: somebody looks at this one.
 private struct OfflineNote: View {
     let machine: Core.Machine?
 
     var body: some View {
-        if let machine, machine.link == PY_TTY_MACHINE_LINK_OFFLINE, !machine.isOwn {
-            Label("\(machine.name) is offline", systemImage: "wifi.slash")
+        if let machine, machine.isUnreachable {
+            let refuses = machine.link == PY_TTY_MACHINE_LINK_REFUSED
+            Label(
+                refuses ? "\(machine.name) refused the connection" : "\(machine.name) is offline",
+                systemImage: refuses ? "xmark.circle" : "wifi.slash"
+            )
+                .task {
+                    while (try? await Task.sleep(for: .seconds(5))) != nil { AppModel.shared.reconnect() }
+                }
                 .font(.footnote.weight(.medium))
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
@@ -178,6 +128,7 @@ private struct TabBar: View {
     let model: AppModel
     let space: Core.Space
     @State private var closing: Core.Tab?
+    @State private var frames: [UInt64: CGRect] = [:]
 
     var body: some View {
         HStack(spacing: 4) {
@@ -208,6 +159,8 @@ private struct TabBar: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
+        // A bar does not grow without a limit, as those of iOS.
+        .dynamicTypeSize(...DynamicTypeSize.xLarge)
         .closesTab($closing, model: model)
     }
 
@@ -216,16 +169,16 @@ private struct TabBar: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 4) {
                     ForEach(Array(space.tabs.enumerated()), id: \.element.id) { index, tab in
-                        let isActive = index == space.activeTab
+                        let isActive = index == PagerPosition.shared.nearest
                         Button { model.select(tab, in: space) } label: {
+                            // One weight: another width would move the highlight.
                             Text(tab.title.isEmpty ? "Terminal" : tab.title)
-                                .font(.subheadline.weight(isActive ? .semibold : .regular))
+                                .font(.subheadline.weight(.medium))
                                 .lineLimit(1)
                                 .truncationMode(.middle)
                                 .frame(maxWidth: 160)
                                 .padding(.horizontal, 12)
                                 .frame(height: 32)
-                                .background(isActive ? Color(uiColor: .secondarySystemFill) : .clear, in: .rect(cornerRadius: 8))
                                 .contentShape(.rect)
                         }
                         .buttonStyle(.plain)
@@ -234,11 +187,39 @@ private struct TabBar: View {
                         .contextMenu {
                             Button("Close Tab", systemImage: "xmark", role: .destructive) { closing = tab }
                         }
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("tabs")) } action: { frames[tab.id] = $0 }
                         .id(tab.id)
                     }
                 }
+                .background(alignment: .topLeading) { TabHighlight(frames: space.tabs.map { frames[$0.id] ?? .zero }) }
+                .coordinateSpace(.named("tabs"))
             }
-            .onChange(of: model.activeTab?.id, initial: true) { _, id in withAnimation { reader.scrollTo(id) } }
+            .onChange(of: nearestTab, initial: true) { _, id in withAnimation { reader.scrollTo(id) } }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { _ in reader.scrollTo(nearestTab) }
+            // A new title can move the tab out of the bar.
+            .onChange(of: nearestTab.flatMap { frames[$0] }) { withAnimation { reader.scrollTo(nearestTab) } }
+        }
+    }
+
+    private var nearestTab: UInt64? {
+        let nearest = PagerPosition.shared.nearest
+        return space.tabs.indices.contains(nearest) ? space.tabs[nearest].id : nil
+    }
+}
+
+/// Moves with the finger between two tabs.
+private struct TabHighlight: View {
+    let frames: [CGRect]
+
+    var body: some View {
+        let at = max(0, min(PagerPosition.shared.page, Double(frames.count - 1)))
+        if let from = frames.indices.contains(Int(at)) ? frames[Int(at)] : nil {
+            let to = frames.indices.contains(Int(at) + 1) ? frames[Int(at) + 1] : from
+            let part = at - at.rounded(.down)
+            RoundedRectangle(cornerRadius: 8)
+                .fill(Color(uiColor: .secondarySystemFill))
+                .frame(width: from.width + (to.width - from.width) * part, height: from.height)
+                .offset(x: from.minX + (to.minX - from.minX) * part, y: from.minY)
         }
     }
 }
