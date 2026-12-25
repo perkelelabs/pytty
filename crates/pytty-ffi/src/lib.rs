@@ -35,6 +35,7 @@ mod shortcuts;
 mod snapshot;
 mod spaces;
 mod surface;
+mod tailnet;
 mod update;
 
 use std::ffi::{CStr, CString, c_char};

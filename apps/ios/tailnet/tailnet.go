@@ -19,6 +19,7 @@ import "C"
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -37,6 +38,7 @@ import (
 	"tailscale.com/envknob"
 	"tailscale.com/ipn"
 	"tailscale.com/ipn/ipnstate"
+	"tailscale.com/net/socks5"
 	"tailscale.com/tailcfg"
 	"tailscale.com/tsnet"
 )
@@ -233,7 +235,15 @@ func tailnet_set_name(name *C.text) {
 }
 
 //export tailnet_wake
-func tailnet_wake() {
+func tailnet_wake(sleptLong C.int) {
+	if sleptLong != 0 {
+		// The other side gave them up. Nothing else tells that before a long timeout.
+		openConns.Range(func(end, _ any) bool {
+			(*end.(*func()))()
+			return true
+		})
+	}
+	proxy.reopen()
 	with(func(context.Context) error {
 		server.Sys().NetMon.Get().InjectEvent()
 		magic := server.Sys().MagicSock.Get()
@@ -276,6 +286,9 @@ func dial(address string, timeout time.Duration) (int, error) {
 	return bridge(conn)
 }
 
+// openConns has a pointer to the function that ends each connection of bridge.
+var openConns sync.Map
+
 // bridge gives the C side a socket for conn. The end of one side ends the other.
 func bridge(conn net.Conn) (int, error) {
 	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
@@ -293,10 +306,13 @@ func bridge(conn net.Conn) (int, error) {
 		return -1, err
 	}
 	local := os.NewFile(uintptr(fds[1]), "tailnet")
-	end := sync.OnceFunc(func() {
+	var end func()
+	end = sync.OnceFunc(func() {
+		openConns.Delete(&end)
 		conn.Close()
 		local.Close()
 	})
+	openConns.Store(&end, nil)
 	pipe := func(to io.Writer, from io.Reader) {
 		defer end()
 		buffer := make([]byte, 32<<10)
@@ -367,4 +383,61 @@ func serve(conn net.Conn, accept C.tailnet_accept_fn) {
 func allowed(who *apitype.WhoIsResponse, self *ipnstate.PeerStatus) bool {
 	return who != nil && who.Node != nil && self != nil && !who.Node.IsTagged() && !self.IsTagged() &&
 		who.Node.User != tailcfg.UserID(0) && who.Node.User == self.UserID
+}
+
+// proxyServer is a SOCKS5 server on the phone for the parts of iOS that cannot use a socket of ours.
+// Every app can reach the port, so it has a password.
+type proxyServer struct {
+	mu       sync.Mutex
+	listener net.Listener
+	port     int
+	password string
+}
+
+var proxy proxyServer
+
+func (p *proxyServer) open() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.listener != nil {
+		return nil
+	}
+	if p.password == "" {
+		p.password = rand.Text()
+	}
+	listener, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", p.port))
+	if err != nil {
+		return err
+	}
+	p.listener, p.port = listener, listener.Addr().(*net.TCPAddr).Port
+	socks := &socks5.Server{Logf: server.Logf, Dialer: server.Dial, Username: "pytty", Password: p.password}
+	go socks.Serve(listener)
+	return nil
+}
+
+// reopen: iOS ends the listener of an app that sleeps.
+func (p *proxyServer) reopen() {
+	p.mu.Lock()
+	listener := p.listener
+	p.listener = nil
+	p.mu.Unlock()
+	if listener != nil {
+		listener.Close()
+		fail(p.open())
+	}
+}
+
+//export tailnet_proxy
+func tailnet_proxy(password **C.char) C.int {
+	select {
+	case <-started:
+	default:
+		return 0
+	}
+	if err := proxy.open(); err != nil {
+		fail(err)
+		return 0
+	}
+	*password = C.CString(proxy.password)
+	return C.int(proxy.port)
 }

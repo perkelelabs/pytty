@@ -9,8 +9,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use pytty_core::{
-    Action, Config, Direction, FileToSend, GridSize, HostConfig, MachineLink, Notify, ProgramState,
-    Session, SessionConfig, SpawnOptions, TabMoveState, Unavailable, Workspace, WorkspaceEvent,
+    Action, Config, Direction, FileToSend, GridSize, HostConfig, MachineLink, Notify, OwnMachine,
+    ProgramState, Session, SessionConfig, SpawnOptions, TabMoveState, Unavailable, Workspace,
+    WorkspaceEvent,
 };
 use pytty_pty::PtySize;
 use pytty_pty::tyttyy::{Role, TyttyyConnection};
@@ -1139,6 +1140,42 @@ fn wait_for_link(ws: &mut Workspace, window: pytty_core::WindowId, link: Machine
         thread::sleep(Duration::from_millis(20));
         ws.poll_events();
     }
+}
+
+/// An app that cannot start programs has a virtual machine in place of this computer.
+#[test]
+fn a_machine_of_the_config_takes_the_place_of_this_computer() {
+    let Ok(bin) = find_tyttyy_bin() else {
+        eprintln!("skipping: tyttyy binary not present");
+        return;
+    };
+    let state = TempState::new("own");
+    let network = Network::new(&state);
+    network.connect();
+    let config = network.config(&bin);
+    let (mut ws, _) = Workspace::new(config, Arc::new(|_: Notify| {}));
+    ws.set_shows_spaces(true);
+    ws.set_own_machine(Some(OwnMachine {
+        host: "far".to_owned(),
+        name: "phone".to_owned(),
+    }));
+    ws.set_shows_machines(true);
+    let rows = |ws: &Workspace, window| -> Vec<(Option<String>, String, bool)> {
+        let rows = ws.machines(window).into_iter();
+        rows.map(|row| (row.machine, row.name, row.active))
+            .collect()
+    };
+    let far = Some("far".to_owned());
+    // Also without a window: the user picks a machine first.
+    let none = pytty_core::WindowId::from_raw(0);
+    let phone = |active| vec![(far.clone(), "phone".to_owned(), active)];
+    assert_eq!(rows(&ws, none), phone(false));
+    let spawn = SpawnOptions {
+        host: far.clone(),
+        ..SpawnOptions::default()
+    };
+    let window = ws.open_window_with(None, &spawn).unwrap();
+    assert_eq!(rows(&ws, window), phone(true));
 }
 
 #[test]

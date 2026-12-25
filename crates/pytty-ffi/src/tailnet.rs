@@ -1,0 +1,65 @@
+//! An app that is a device of the tailnet itself (the iPhone app) and has a virtual machine
+//! for its terminals: the core gets its connections and its machine from the app.
+
+use std::ffi::{c_char, c_int};
+use std::io;
+use std::os::fd::{FromRawFd as _, OwnedFd};
+use std::sync::OnceLock;
+use std::time::Duration;
+
+use pytty_core::OwnMachine;
+
+use crate::app::{PyTTYApp, app};
+use crate::read_str;
+
+/// Connects to `address` ("host:port", valid during the call) and returns a socket that the
+/// core closes, or -1. Blocks for `timeout_ms` at most. Runs on any thread.
+pub type PyTTYDialer =
+    Option<unsafe extern "C" fn(address: *const c_char, timeout_ms: c_int) -> c_int>;
+
+static DIALER: OnceLock<unsafe extern "C" fn(*const c_char, c_int) -> c_int> = OnceLock::new();
+
+/// Makes all connections to other machines (the transport "tcp" of `[[hosts]]`, the other
+/// pyttys) with `dialer`. Call it one time, before `pytty_app_new`.
+#[unsafe(no_mangle)]
+pub extern "C" fn pytty_set_dialer(dialer: PyTTYDialer) {
+    if let Some(dialer) = dialer
+        && DIALER.set(dialer).is_ok()
+    {
+        pytty_pty::dial::set_dialer(dial);
+    }
+}
+
+fn dial(address: &str, timeout: Duration) -> io::Result<OwnedFd> {
+    let dialer = DIALER.get().ok_or(io::ErrorKind::NotConnected)?;
+    let address = crate::c_string(address);
+    let timeout = c_int::try_from(timeout.as_millis()).unwrap_or(c_int::MAX);
+    // SAFETY: a function of the app that takes these, and gives a descriptor that it leaves.
+    let fd = unsafe { dialer(address.as_ptr(), timeout) };
+    if fd < 0 {
+        return Err(io::ErrorKind::NotConnected.into());
+    }
+    // SAFETY: the dialer gave it to us.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+/// The app cannot start programs: its terminals are those of the `[[hosts]]` entry `host`,
+/// which the lists show as `name` in place of this computer (`Workspace::set_own_machine`).
+/// Call it before `pytty_app_set_shows_machines`, and again when the name changes.
+/// `pytty_app_machines` then gives this machine also when no window is open (window 0).
+///
+/// # Safety
+/// `app` is a live `PyTTYApp` (main thread); the strings are valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pytty_app_set_own_machine(
+    app: *mut PyTTYApp,
+    host: *const c_char,
+    name: *const c_char,
+) {
+    let (host, name) = unsafe { (read_str(host), read_str(name)) };
+    let own = host.zip(name).map(|(host, name)| OwnMachine {
+        host: host.to_owned(),
+        name: name.to_owned(),
+    });
+    unsafe { self::app(app) }.ws.set_own_machine(own);
+}

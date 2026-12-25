@@ -37,6 +37,15 @@ pub struct MachineRow {
     pub state: Option<AgentPaneState>,
 }
 
+/// The machine of a computer that cannot start terminals itself ([`Workspace::set_own_machine`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwnMachine {
+    /// Its `[[hosts]]` entry.
+    pub host: String,
+    /// The name for people and for the other pyttys.
+    pub name: String,
+}
+
 /// `host` as the machine of a space: `None` for this computer.
 pub(super) fn machine_of_host(host: &str) -> Option<String> {
     let host = host.trim();
@@ -52,6 +61,15 @@ impl Workspace {
         self.connect_machines();
     }
 
+    /// An iPhone app cannot start programs: its terminals are those of a virtual machine, a
+    /// `[[hosts]]` entry, which takes the place of this computer. Call it before
+    /// [`Workspace::set_shows_machines`], and again when the name changes. The list then has
+    /// this machine also when it is the only one, and when there is no window yet.
+    pub fn set_own_machine(&mut self, own: Option<OwnMachine>) {
+        self.own_machine = own;
+        self.spaces_revision += 1;
+    }
+
     /// Whether the frontend shows machines ([`Workspace::set_shows_machines`]).
     pub fn shows_machines(&self) -> bool {
         self.shows_machines
@@ -65,7 +83,8 @@ impl Workspace {
     /// The machines of the config and of the open spaces, this computer first.
     fn known_machines(&self) -> Vec<Option<String>> {
         let hosts = self.config.hosts.iter();
-        let mut known = vec![None];
+        let own = self.own_machine.as_ref();
+        let mut known = vec![own.map(|own| own.host.clone())];
         let spaces = self.windows.iter().flat_map(|w| w.layout.spaces());
         let spaces = spaces.map(|space| space.machine().map(str::to_owned));
         for machine in hosts.map(|host| machine_of_host(&host.name)).chain(spaces) {
@@ -77,25 +96,29 @@ impl Workspace {
     }
 
     /// The machines list of `window`. Empty when there is only this computer, and in a window
-    /// that has no spaces. Read it again when [`Workspace::spaces_revision`] or
+    /// that has no spaces (but see [`Workspace::set_own_machine`]). Read it again when [`Workspace::spaces_revision`] or
     /// [`Workspace::agent_panes_revision`] changes.
     pub fn machines(&self, window: WindowId) -> Vec<MachineRow> {
-        let Some(layout) = self.window(window).map(|w| &w.layout) else {
-            return Vec::new();
-        };
+        let layout = self.window(window).map(|w| &w.layout);
         let known = self.known_machines();
-        if known.len() < 2 || !self.has_machines(window) {
+        let shows = match (layout, &self.own_machine) {
+            (Some(_), own) => (known.len() > 1 || own.is_some()) && self.has_machines(window),
+            (None, own) => own.is_some() && self.shows_machines,
+        };
+        if !shows {
             return Vec::new();
         }
-        let shown = layout.active_space().machine();
+        let shown = layout.map(|layout| layout.active_space().machine());
         let row = |machine: Option<String>| {
-            let spaces = layout.spaces_of_machine(machine.as_deref());
-            let states = spaces
-                .into_iter()
-                .filter_map(|at| self.space_state(window, layout.spaces()[at].id()));
+            let states = layout.into_iter().flat_map(|layout| {
+                let spaces = layout.spaces_of_machine(machine.as_deref());
+                spaces
+                    .into_iter()
+                    .filter_map(|at| self.space_state(window, layout.spaces()[at].id()))
+            });
             MachineRow {
                 name: self.machine_name(machine.as_deref()),
-                active: shown == machine.as_deref(),
+                active: shown == Some(machine.as_deref()),
                 link: self.machine_link(machine.as_deref()),
                 state: states.min(),
                 machine,
@@ -107,7 +130,8 @@ impl Workspace {
     /// The name of a machine for people: for this computer its host name with no domain.
     pub fn machine_name(&self, machine: Option<&str>) -> String {
         if let Some(name) = machine {
-            return name.to_owned();
+            let own = self.own_machine.as_ref().filter(|own| own.host == name);
+            return own.map_or(name, |own| &own.name).to_owned();
         }
         let host = pytty_pty::hostname().unwrap_or_default();
         match host.split('.').next() {

@@ -255,7 +255,7 @@ pub use broadcast::Broadcast;
 pub use insert_path::{
     InsertPath, MAX_PATH_ITEMS, PathCompletion, PathItem, PathItemKind, PathList,
 };
-pub use machines::{MachineLink, MachineRow};
+pub use machines::{MachineLink, MachineRow, OwnMachine};
 pub use move_machine::TabMoveState;
 pub use navigation::{SidebarItem, SidebarNavigation};
 pub use processes::{MigrationReport, SessionBackend};
@@ -785,6 +785,7 @@ pub struct Workspace {
     shows_spaces: bool,
     /// The frontend shows machines ([`Workspace::set_shows_machines`]).
     shows_machines: bool,
+    own_machine: Option<machines::OwnMachine>,
     /// The connection to each other machine at the last look, for `spaces_revision`.
     machine_links: Vec<(String, MachineLink)>,
     /// The tabs on their way to another machine.
@@ -892,6 +893,7 @@ impl Workspace {
             repository_names: Default::default(),
             shows_spaces: false,
             shows_machines: false,
+            own_machine: None,
             machine_links: Vec::new(),
             moves: Default::default(),
             agent_panes: Default::default(),

@@ -25,5 +25,9 @@ int tailnet_dial(const char *address, int timeout_ms, char **error);
 /// Accepts connections to `port` from the other devices of the same user, also after a new login.
 /// An error goes to the status.
 void tailnet_listen(uint16_t port, tailnet_accept_fn accept);
-/// The app is in the foreground again: iOS can have ended the sockets while it slept.
-void tailnet_wake(void);
+/// The app is in the foreground again: iOS can have ended the sockets while it slept. After a long
+/// sleep it also ends all connections, so that their owners make new ones.
+void tailnet_wake(int slept_long);
+/// The port on 127.0.0.1 of a SOCKS5 server that connects through the tailnet, with the user "pytty"
+/// and `password`. 0 before the login.
+int tailnet_proxy(char **password);
