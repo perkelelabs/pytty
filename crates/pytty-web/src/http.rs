@@ -107,8 +107,10 @@ fn decode(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// `wasm-unsafe-eval` lets the page compile WebAssembly, not JavaScript from text.
-const POLICY: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; \
+/// `wasm-unsafe-eval` lets the page compile WebAssembly, not JavaScript from text. The hash is that
+/// of the script in index.html.
+const POLICY: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' \
+                      'sha256-a7+0WWGZtdqhVlHdT6f5drLmX7NRn0wg0sVhfTDyY6A='; \
                       style-src 'self' 'unsafe-inline'; img-src 'self' data:; \
                       frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 

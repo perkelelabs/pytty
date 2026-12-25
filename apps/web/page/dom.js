@@ -18,7 +18,7 @@ export const $ = (id) => document.getElementById(id);
 
 export function icon(name, extra = "") {
   const element = el(`span.icon${extra}`, { ariaHidden: "true" });
-  element.style.setProperty("--icon", `url(icons/${name}.svg)`);
+  element.style.setProperty("--icon", `url(${new URL(`./icons/${name}.svg`, import.meta.url).pathname})`);
   return element;
 }
 

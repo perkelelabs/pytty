@@ -11,8 +11,21 @@
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon.svg">
 <link rel="apple-touch-icon" href="icon-180.png">
-<link rel="stylesheet" href="style.css">
-<script type="module" src="main.js"></script>
+<link rel="stylesheet" href="./page/style.css">
+<link data-early href="./client/pytty_web_client_bg.wasm">
+<link data-early href="./fonts/AdwaitaMono-Regular.ttf">
+<!-- WebKit loads a file of a preload again. The policy in http.rs has the hash of this script. -->
+<script>early = [...document.querySelectorAll("[data-early]")].map((link) => fetch(link.href));</script>
+<link rel="modulepreload" href="./client/pytty_web_client.js">
+<link rel="modulepreload" href="./page/dom.js">
+<link rel="modulepreload" href="./page/link.js">
+<link rel="modulepreload" href="./page/panes.js">
+<link rel="modulepreload" href="./page/input.js">
+<link rel="modulepreload" href="./page/hand.js">
+<link rel="modulepreload" href="./page/scroll.js">
+<link rel="modulepreload" href="./page/clipboard.js">
+<link rel="modulepreload" href="./page/files.js">
+<script type="module" src="./page/main.js"></script>
 </head>
 <body>
 <div id="app">

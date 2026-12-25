@@ -49,7 +49,7 @@ MIT License, Copyright (c) Microsoft Corporation.
 
 The web page ([web.md](web.md)) has these files, unmodified:
 
-- `fonts/`: Adwaita Mono and Adwaita Sans of GNOME
+- `fonts/`: Symbols Nerd Font (above), and Adwaita Mono of GNOME
   (https://gitlab.gnome.org/GNOME/adwaita-fonts), SIL OFL 1.1 (the text below), Copyright (c)
   2016 The Inter Project Authors (https://github.com/rsms/inter); 2015-2025 Renzhi Li (aka.
   Belleve Invis, belleve@typeof.net); 2025 Jamie Gravendeel (https://jamie.garden); 2025 Florian

@@ -30,6 +30,14 @@ debug = false
 lto = "thin"
 codegen-units = 1
 
+# The renderer of the web page (`apps/web/build.sh`): a phone downloads it.
+[profile.web]
+inherits = "release"
+opt-level = "s"
+lto = "fat"
+panic = "abort"
+strip = true
+
 # Release-speed build for the developer's own machine (`apps/macos/scripts/install.sh`):
 # parallel codegen, no LTO, incremental, so a rebuild after a change takes seconds, not the
 # minutes `release` (one codegen unit, thin LTO) needs.

@@ -140,6 +140,23 @@ A browser does not give a page Ctrl+T, Ctrl+N and Ctrl+W. In a window of its own
 an app) or in full screen in Chrome it gives them. Ctrl+Shift+V, Shift+Insert and Super+V paste, and
 in an agent also Ctrl+V.
 
+## How the page loads
+
+On a mobile network (80 ms for a round trip, 1.5 MB/s) a first visit shows a terminal after about 2 s,
+and a later one after about 0.6 s. What keeps it that way:
+
+- `apps/web/build.sh` ends with `pytty-web-bindgen pack`: the folders `client`, `fonts` and `page` get
+  a hash of their contents in their name, and a browser keeps their files forever. A file of `page` names
+  the others relative to itself (`../fonts/`, `import.meta.url`), and a module can `import()` another one
+  later. Each file has a Brotli copy and, for a browser without HTTPS, a gzip copy.
+- `index.html` asks for the renderer and the regular font before any module runs, and names all modules
+  that `main.js` imports. Add a new one there.
+- The connection starts at the same time, so the tabs show before the renderer is there. The other
+  styles of the font come after the first picture, and Symbols Nerd Font when a text needs it.
+- `sw.js` keeps the page in the browser. A later visit starts from there, with the look and the size of
+  the last one, and only then connects. The browser asks for a new `sw.js` at each visit. When there is
+  one, the page loads itself again after all new files are there.
+
 ## Tests
 
 `just web test` opens the page of a real pytty in a browser in Docker, as a phone and as a computer,
