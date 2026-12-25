@@ -20,7 +20,7 @@ use crate::layout::{
     ClosedPinned, ClosedSpace, PaneId, PromotedPinned, SpaceId, SplitAnchor, Tab, TabHome, TabId,
     TabPlace, WindowId, WindowLayout, ZoomRoot,
 };
-use crate::session::Event;
+use crate::session::{Event, Session};
 
 /// Maximum number of undoable closes kept at once; older entries are closed immediately.
 const MAX_UNDO_ENTRIES: usize = 16;
@@ -209,6 +209,22 @@ pub(super) struct UndoClose {
 }
 
 impl UndoClose {
+    /// The sessions of the closed panes that can still come back.
+    pub(super) fn sessions(&self) -> impl Iterator<Item = &Session> {
+        self.entries.iter().flat_map(|entry| {
+            let (one, many) = match &entry.kind {
+                UndoKind::Pane { pane, .. } | UndoKind::PinnedPane { pane, .. } => {
+                    (Some(pane), &[][..])
+                }
+                UndoKind::Tab { panes, .. }
+                | UndoKind::Space { panes, .. }
+                | UndoKind::Window { panes, .. } => (None, &panes[..]),
+            };
+            let panes = one.into_iter().chain(many.iter().map(|(_, pane)| pane));
+            panes.map(|closed| &*closed.pane.session)
+        })
+    }
+
     fn push(&mut self, entry: UndoEntry, notifier: &Notifier) {
         while self.entries.len() >= MAX_UNDO_ENTRIES {
             self.entries.remove(0).close_sessions();

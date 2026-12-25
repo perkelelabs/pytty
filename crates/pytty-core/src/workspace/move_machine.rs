@@ -410,6 +410,11 @@ impl Workspace {
         true
     }
 
+    /// Whether a tab waits for its move command.
+    pub(super) fn moves_tabs(&self) -> bool {
+        !self.moves.moves.is_empty()
+    }
+
     /// In `poll_events`: open the tabs whose move command answered.
     pub(super) fn take_tab_moves(&mut self) {
         let finished = std::mem::take(&mut *self.moves.finished.lock());

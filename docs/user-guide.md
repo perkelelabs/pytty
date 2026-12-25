@@ -1409,6 +1409,18 @@ palette) to quit and end everything; to always end programs with the app, set
 on macOS. On Linux (the Flatpak included) they survive a logout when your user's systemd
 manager keeps running: run `loginctl enable-linger` once if you want that.
 
+### Terminals opened elsewhere
+
+With **Show terminals opened elsewhere** (`restore.show_new_sessions`, off by default) a terminal
+that starts in the [web version](web.md) or in pytty on another computer gets a tab here too. This
+is for the `tyttyy` sessions of this computer and of the `[[hosts]]`, also for those that run when
+pytty starts. The tab opens in the background, with the other terminals of its machine.
+
+- Both places show one terminal. To close the tab, or to select **Quit and End Programs**, ends
+  its program in both. A normal quit does not.
+- A terminal has one size: that of the place where it was used last.
+- It works only when programs keep running after a quit (`restore.processes`).
+
 ### Relaunch to Update
 
 When a package update, the Flatpak or an installer replaces pytty while it runs (Linux;
