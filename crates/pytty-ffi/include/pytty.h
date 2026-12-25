@@ -380,6 +380,7 @@ typedef enum {
    * the reason.
    */
   PYTTY_EVENT_KIND_FILES_FAILED,
+  /**
    * A new terminal in `window` could not start, because the machine `text` does not
    * answer: tell the user.
    */
@@ -1985,16 +1986,6 @@ uint64_t pytty_app_open_window(PyTTYApp *app);
  * `app` is a live `PyTTYApp` (main thread); `host` is a NUL-terminated UTF-8 string.
  */
 uint64_t pytty_app_open_window_on(PyTTYApp *app, const char *host);
-
-/**
- * The windows can have spaces of the machines of the config (`[[hosts]]`), and the
- * connections to them start now. Call it one time, before the first window and after
- * `pytty_app_set_shows_spaces`.
- *
- * # Safety
- * `app` is a live `PyTTYApp` (main thread).
- */
-void pytty_app_set_shows_machines(PyTTYApp *app, bool shows);
 
 /**
  * # Safety

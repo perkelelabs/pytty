@@ -228,17 +228,6 @@ pub unsafe extern "C" fn pytty_app_open_window_on(app: *mut PyTTYApp, host: *con
     log_err("open window", app.ws.open_window_with(None, &spawn)).map_or(0, WindowId::get)
 }
 
-/// The windows can have spaces of the machines of the config (`[[hosts]]`), and the
-/// connections to them start now. Call it one time, before the first window and after
-/// `pytty_app_set_shows_spaces`.
-///
-/// # Safety
-/// `app` is a live `PyTTYApp` (main thread).
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn pytty_app_set_shows_machines(app: *mut PyTTYApp, shows: bool) {
-    unsafe { self::app(app) }.ws.set_shows_machines(shows);
-}
-
 /// # Safety
 /// `app` is a live `PyTTYApp` (main thread).
 #[unsafe(no_mangle)]
