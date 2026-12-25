@@ -99,7 +99,7 @@ final class PageTests: Driver {
         button("Previous message of mine").tap(); sleep(1); shot("agent-previous")
         button("Next message of mine, or the end").tap(); sleep(1); shot("agent-next")
         up(3); shot("agent-scrolled-back")
-        button("To the End").tap(); sleep(1); shot("agent-end")
+        button("To the Newest").tap(); sleep(1); shot("agent-end")
     }
 
     func testPrograms() {
@@ -120,12 +120,17 @@ final class PageTests: Driver {
         submit("clear; echo alpha beta gamma delta; echo https://example.com/page")
         shot("lines")
         app.buttons["Done"].firstMatch.tap(); sleep(1)
-        at(0.35, 0.146).press(forDuration: 0.8, thenDragTo: at(0.5, 0.146), withVelocity: 200, thenHoldForDuration: 0.2)
+        at(0.35, 0.138).press(forDuration: 0.8, thenDragTo: at(0.5, 0.138), withVelocity: 200, thenHoldForDuration: 0.2)
         sleep(1); shot("selected")
         button("Copy").tap(); sleep(1); shot("copied")
-        note("copied: \(UIPasteboard.general.string ?? "nothing")")
+        XCTAssertFalse(page.staticTexts["The program copied text"].exists, "one tap copies")
         at(0.5, 0.5).tap(); sleep(1); shot("selection-gone")
-        page.links["https://example.com/page"].firstMatch.tap(); sleep(4); shot("link-opened")
+        button("Paste").tap(); allowPaste(); sleep(1); shot("copied-text-pasted")
+        button("Control C").tap(); submit("clear; echo; echo https://example.com/page")
+        app.buttons["Done"].firstMatch.tap(); sleep(1)
+        at(0.2, 0.159).press(forDuration: 0.8); sleep(1); shot("link-menu")
+        at(0.9, 0.95).tap(); sleep(1)
+        at(0.2, 0.159).tap(); sleep(4); shot("link-opened")
     }
 
     func testLife() {
@@ -142,8 +147,23 @@ final class PageTests: Driver {
         page.menuItems["Close Tab"].firstMatch.tap(); sleep(2); shot("closed")
         button("Machines, spaces and agents").tap(); sleep(1)
         page.staticTexts["main"].firstMatch.tap(); sleep(4); shot("other-machine")
-        button("Machines, spaces and agents").tap(); sleep(1)
+        // The drawer stays: the spaces of the machine are in it.
         page.staticTexts["away"].firstMatch.tap(); sleep(2); shot("machine-away")
+    }
+
+    /// Whoever runs this pauses the relay when the first note comes, and lets it go on after the second.
+    func testNetwork() {
+        open()
+        submit("clear; echo before the pause"); sleep(1)
+        note("pause now")
+        let lost = page.staticTexts.containing(NSPredicate(format: "label CONTAINS 'onnecting'")).firstMatch
+        XCTAssert(lost.waitForExistence(timeout: 90), "the page says that it has no connection")
+        shot("no-network")
+        focus(); app.typeText("written without a network"); sleep(1); shot("draft")
+        note("go on now")
+        XCTAssert(lost.waitForNonExistence(timeout: 60), "the page connects again by itself")
+        sleep(2); shot("network-back")
+        button("Send").tap(); sleep(2); shot("sent")
     }
 
     /// The page on the home screen: the keyboard opens and closes, and the field stays at the bottom.

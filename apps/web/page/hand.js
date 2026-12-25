@@ -310,6 +310,8 @@ function startTouch() {
   strip.addEventListener("pointerdown", (event) => {
     if (event.pointerType !== "touch" || !event.isPrimary || !isHand()) return;
     if (event.target.closest(".bar")) return;
+    // Safari gives a long press to the nearest link, also from the line above it.
+    strip.classList.toggle("apart", !event.target.closest("a"));
     // In a conversation only the way to the side is of this page: it scrolls and selects itself.
     const reading = !!event.target.closest(".read");
     if (reading && pans(event.target)) return;
@@ -371,6 +373,7 @@ function startTouch() {
     }
   });
   const end = (event) => {
+    strip.classList.remove("apart");
     if (!touch || event.pointerId !== touch.id) return;
     const { way, at, press: timer, speed, time, ways, reading } = touch;
     clearTimeout(timer);
