@@ -1,0 +1,29 @@
+// The app as a device of a tailnet, without the VPN of iOS (tailnet.go, docs/ios.md).
+// Strings are UTF-8. The caller frees each `char *` that a function returns.
+#pragma once
+#include <stdint.h>
+
+/// Runs on any thread: something in `tailnet_status` changed.
+typedef void (*tailnet_changed_fn)(void);
+/// Runs on any thread for each connection that a device of the same user opened. Takes `fd`.
+/// `address` (ip:port), `device` and `login` are valid during the call.
+typedef void (*tailnet_accept_fn)(int fd, const char *address, const char *device, const char *login);
+
+/// Joins with the state in the folder `dir`, which the function makes. `control` is empty for the
+/// server of Tailscale, `log` is a file or empty. Returns at once; later calls do nothing.
+void tailnet_start(const char *dir, const char *name, const char *control, const char *log,
+                   tailnet_changed_fn changed);
+/// JSON: {"state", "login_url", "error", "name", "address", "login", "devices": [{"name", "address",
+/// "online", "mine", "os"}]}. `state` is that of Tailscale ("NeedsLogin", "Running", ...).
+char *tailnet_status(void);
+/// Asks for a `login_url`.
+void tailnet_login(void);
+void tailnet_logout(void);
+void tailnet_set_name(const char *name);
+/// Connects to "host:port" and returns a socket, or -1 and the reason in `error` (can be NULL). Blocks.
+int tailnet_dial(const char *address, int timeout_ms, char **error);
+/// Accepts connections to `port` from the other devices of the same user, also after a new login.
+/// An error goes to the status.
+void tailnet_listen(uint16_t port, tailnet_accept_fn accept);
+/// The app is in the foreground again: iOS can have ended the sockets while it slept.
+void tailnet_wake(void);

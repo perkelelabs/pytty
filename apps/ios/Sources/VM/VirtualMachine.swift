@@ -218,6 +218,11 @@ enum Preferences {
         get { store.object(forKey: "jit") as? Bool ?? true }
         set { store.set(newValue, forKey: "jit") }
     }
+    /// The name of the phone in the tailnet and for the other pyttys.
+    static var deviceName: String {
+        get { store.string(forKey: "deviceName") ?? "iphone" }
+        set { store.set(newValue, forKey: "deviceName") }
+    }
     static var background: Bool {
         get { store.object(forKey: "background") as? Bool ?? true }
         set { store.set(newValue, forKey: "background") }

@@ -12,10 +12,12 @@ terminals of another computer from a phone, use [the web version](web.md).
 | `Sources/VM/Qemu.c` | Loads QEMU from a framework and runs its main loop on a thread. An iPhone app cannot start processes |
 | `Sources/VM/VirtualMachine.swift` | Disks, the arguments of QEMU, StikDebug |
 | `Sources/VM/KeepAlive.swift` | Plays silence, so that iOS lets the app run in the background |
+| `tailnet/` | Tailscale as a library in Go (`tsnet`), with the C functions of `tailnet.h` |
+| `Sources/Tailnet` | The app as a device of the tailnet: login, devices, connections |
 | `Sources/Terminal` | The view of a terminal, keys, touches, the key bar |
 | `Sources/App` | Tabs, settings, the start screen |
 | `guest/` | The Linux: a Dockerfile, process 1 and the two disks |
-| `scripts/` | `fetch-qemu.sh` (QEMU from a pinned release of UTM), `build.sh` |
+| `scripts/` | `fetch-qemu.sh` (QEMU from a pinned release of UTM), `build-tailnet.sh` (with a pinned Go, which it downloads), `build.sh` |
 
 The Linux is a machine like any other to the core ([config.md](config.md#other-machines)), with
 `transport = ["unix", "tmp/pytty.sock"]`. QEMU connects that socket to a virtio serial port, where
@@ -78,6 +80,7 @@ Needs a Mac with Xcode 26, XcodeGen, cbindgen, Docker on arm64 and the sources o
 rustup target add aarch64-apple-ios aarch64-apple-ios-sim
 just ios guest ~/dev/tyttyy      # the Linux, once
 just ios build                   # for the simulator
+just ios build check             # for a phone, not signed: only to see that it builds
 just ios install <phone>         # signed, on a phone
 ```
 
@@ -101,8 +104,13 @@ builds read these variables (`SIMCTL_CHILD_` in front, for `simctl launch`):
 | `PYTTY_SLOW=1` | The interpreter |
 | `PYTTY_SETTINGS=1` | The settings are open at the start |
 | `PYTTY_KERNEL`, `PYTTY_CPU`, `PYTTY_ACCEL` | Replace these arguments of QEMU |
+| `PYTTY_TAILNET_SERVER` | The control server instead of that of Tailscale, such as a Headscale for tests |
+| `PYTTY_TAILNET_PROBE` | `<host>:<port>` of an echo server: `probe.log` gets the time, the memory and the speed |
 
-`console.log` (Linux) and `qemu.log` (QEMU and the core) are in the caches directory of the app.
+The library sends to the control server from the physical network of the Mac. A server that the Mac reaches
+through its own VPN needs a tunnel to `127.0.0.1`.
+
+`tailnet.log` (Debug builds), `console.log` (Linux) and `qemu.log` (QEMU and the core) are in the caches directory of the app.
 
 The simulator maps the compiled code once (`split-wx=off`), because Linux does not start there with
 two mappings. A phone needs two, so test each change of QEMU on a phone too.

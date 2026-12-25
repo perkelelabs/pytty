@@ -61,6 +61,9 @@ pub fn in_flatpak_sandbox() -> bool {
 pub mod daemon;
 pub use daemon::{AdoptSession, Attached, Daemon, HandedOff, Upgrade};
 
+#[cfg(unix)]
+pub mod dial;
+
 /// Client for the standalone `tyttyy` backend daemon (local and remote transports).
 pub mod tyttyy;
 

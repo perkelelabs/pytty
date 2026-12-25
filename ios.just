@@ -9,7 +9,7 @@ set positional-arguments
 guest tyttyy:
     apps/ios/guest/build.sh "$@"
 
-# Build the app for the simulator, or signed for a phone (`just ios build device`)
+# Build the app for the simulator, signed for a phone (`just ios build device`) or without a signature (`check`)
 [macos]
 build target="sim":
     apps/ios/scripts/build.sh "$@"

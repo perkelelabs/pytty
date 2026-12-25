@@ -4,12 +4,19 @@ import SwiftUI
 struct PyTTYApp: App {
     @Environment(\.scenePhase) private var phase
 
+    #if DEBUG
+    init() {
+        if let address = ProcessInfo.processInfo.environment["PYTTY_TAILNET_PROBE"] { Tailnet.probe(address) }
+    }
+    #endif
+
     var body: some Scene {
         WindowGroup {
             MainView()
         }
         .onChange(of: phase, initial: true) { _, phase in
             if phase == .active {
+                Tailnet.shared.resume()
                 VirtualMachine.shared.start()
                 if !Preferences.background { Ports.shared.reopen() }
             }

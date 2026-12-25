@@ -4,7 +4,6 @@ use std::ffi::{CString, OsStr};
 use std::fs::File;
 use std::io;
 use std::mem::MaybeUninit;
-use std::net::{TcpStream, ToSocketAddrs as _};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
@@ -13,6 +12,8 @@ use std::time::Duration;
 
 use rustix::io::FdFlags;
 use rustix::process::{Pid, Signal, WaitOptions};
+
+use crate::dial::dial;
 
 /// How long the serial port of a virtual machine stays closed before the next connection.
 const PORT_PAUSE: Duration = Duration::from_millis(500);
@@ -41,22 +42,7 @@ impl<'a> Socket<'a> {
     fn connect(&self) -> io::Result<OwnedFd> {
         let socket: OwnedFd = match self {
             Self::Unix(path) => UnixStream::connect(path)?.into(),
-            Self::Tcp(address) => {
-                let mut last = io::Error::from(io::ErrorKind::NotFound);
-                let mut open = None;
-                for address in address.to_socket_addrs()? {
-                    match TcpStream::connect_timeout(&address, CONNECT_WAIT) {
-                        Ok(stream) => {
-                            open = Some(stream);
-                            break;
-                        }
-                        Err(err) => last = err,
-                    }
-                }
-                let stream = open.ok_or(last)?;
-                stream.set_nodelay(true)?;
-                stream.into()
-            }
+            Self::Tcp(address) => dial(address, CONNECT_WAIT)?,
         };
         // An answer that does not come must not stop the process with a signal.
         #[cfg(target_vendor = "apple")]
