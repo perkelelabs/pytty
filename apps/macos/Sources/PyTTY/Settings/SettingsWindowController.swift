@@ -36,6 +36,7 @@ final class SettingsWindowController: NSWindowController {
         "links": "link.circle",
         "triggers": "bolt",
         "machines": "desktopcomputer",
+        "web": "globe",
         "problems": "exclamationmark.triangle",
     ]
 

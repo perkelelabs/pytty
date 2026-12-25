@@ -27,6 +27,7 @@ pytty-core = { version = "0.1.0", path = "../../crates/pytty-core" }
 pytty-ipc = { version = "0.1.0", path = "../../crates/pytty-ipc" }
 
 [target.'cfg(windows)'.dependencies]
+pytty-web = { version = "0.1.0", path = "../../crates/pytty-web" }
 pytty-render = { version = "0.1.0", path = "../../crates/pytty-render" }
 png = "0.18.1"
 windows-numerics = "0.3.1"

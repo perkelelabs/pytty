@@ -25,6 +25,8 @@ pub struct PyTTYApp {
     pub(crate) startup_warnings: Vec<String>,
     /// The scripting socket (`pytty` CLI), once started.
     pub(crate) ipc: Option<pytty_ipc::Server>,
+    /// The web page of `[web]` (docs/web.md); its files are in the resources of the app.
+    pub(crate) web: pytty_web::Web,
     /// Close confirmations waiting for an answer, by the number Swift sees.
     pub(crate) close_requests: Vec<(u64, pytty_core::workspace::CloseRequestId)>,
     pub(crate) next_close_request: u64,
@@ -105,6 +107,7 @@ pub unsafe extern "C" fn pytty_app_new(
         ws,
         startup_warnings,
         ipc: None,
+        web: pytty_web::Web::new(pytty_web::Options::default()),
         close_requests: Vec::new(),
         next_close_request: 1,
         import_plan: None,

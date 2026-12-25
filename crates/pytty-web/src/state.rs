@@ -167,6 +167,12 @@ pub fn window(ws: &Workspace, window: WindowId) -> Map<String, Value> {
             "navigation": choice,
         },
         "focus": ws.focused_pane(window).map(|p| p.get()),
+        // Only while the view is not at the end.
+        "scroll": ws.focused_pane(window).and_then(|pane| ws.session(pane)).and_then(|session| {
+            let bar = session.scrollbar();
+            (bar.offset + bar.visible < bar.total)
+                .then(|| json!([bar.offset, bar.total, bar.visible]))
+        }),
         "sequence": ws.pending_sequence_label().filter(|_| ws.prefix_pending()),
         "look": look(ws, window),
     }))

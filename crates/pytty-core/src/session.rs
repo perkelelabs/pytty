@@ -28,7 +28,7 @@ use pytty_pty::{Child, ExitStatus, ProcessInfo, PtyMaster, PtyReader, PtySize, P
 use pytty_vt::{
     AccessibilityText, CellPoint, ClipboardTarget, CopyModeKey, CursorStyle, GridSize, KeyAction,
     KeyCode, KeyEvent, MatchPreview, Modes, Mods, MouseAction, MouseButton, MouseEvent, MouseShape,
-    OptionAsAlt, ProgramStatusReport, Progress, RenderView, ScreenPoint, Scroll, SearchCover,
+    OptionAsAlt, ProgramStatusReport, Progress, RenderView, ScreenPoint, Scroll, Scrollbar, SearchCover,
     SearchQuery, SearchStatus, SemanticMark, Stop, TermColors, Vt, VtEvent,
 };
 use pytty_vt::{BlockedKind, ProgramState};
@@ -36,7 +36,7 @@ use pytty_vt::{BlockedKind, ProgramState};
 use crate::config::Osc52Read;
 use crate::frame::{self, FrameInputs, HoverSpan};
 use crate::links::{self, Hit, LinkRules, LinkTarget};
-use crate::message_jump::{MessageJump, Step};
+use crate::message_jump::{MessageJump, Step, is_message};
 use crate::predictive_echo::PredictiveEcho;
 use crate::scroll_glide::ScrollGlide;
 use crate::status::{PaneStatus, StatusTracker};
@@ -2377,11 +2377,64 @@ impl Session {
         self.shared.mark_dirty();
     }
 
+    /// Where the view is in the scrollback.
+    pub fn scrollbar(&self) -> Scrollbar {
+        self.shared.vt.lock().scrollbar()
+    }
+
+    /// [`Session::jump_to_message`] for an agent that prints its conversation as a shell does.
+    fn jump_in_scrollback(&self, up: bool) -> bool {
+        /// Enough for a long day, and the user does not wait for it.
+        const FAR: u64 = 50_000;
+        const PART: u64 = 500;
+        let vt = self.shared.vt.lock();
+        if vt.alt_screen() {
+            return false;
+        }
+        let Scrollbar { total, offset, .. } = vt.scrollbar();
+        let find = |up: bool| {
+            let mut at = if up { offset } else { offset + 1 };
+            let end = if up {
+                offset.saturating_sub(FAR)
+            } else {
+                total.min(offset + FAR)
+            };
+            while at != end {
+                let part = if up {
+                    at.saturating_sub(PART).max(end)..at
+                } else {
+                    at..(at + PART).min(end)
+                };
+                let rows = vt.row_texts(part.clone());
+                let mut found = rows.iter().enumerate().filter(|(_, row)| is_message(row));
+                let found = if up { found.next_back() } else { found.next() };
+                if let Some((index, _)) = found {
+                    return Some(part.start + index as u64);
+                }
+                at = if up { part.start } else { part.end };
+            }
+            None
+        };
+        let to = match find(up) {
+            Some(row) => Scroll::Lines(row as isize - offset as isize),
+            // After the last message: the end of the answer.
+            None if !up && find(true).is_some() => Scroll::Bottom,
+            None => return false,
+        };
+        drop(vt);
+        self.scroll(to);
+        true
+    }
+
     /// Scroll to the message of the user above the view (`up`) or below its top, in the
-    /// conversation of an agent that draws on the whole screen ([`crate::message_jump`]). It goes
-    /// on in a thread, until it is there or the user scrolls, clicks or types. Returns `false`
-    /// when the program does not take the mouse wheel.
+    /// conversation of an agent. When the agent draws on the whole screen
+    /// ([`crate::message_jump`]) it goes on in a thread, until it is there or the user scrolls,
+    /// clicks or types. Returns `false` when there is no message, or when the program does not
+    /// take the mouse wheel.
     pub(crate) fn jump_to_message(self: &Arc<Self>, up: bool) -> bool {
+        if self.jump_in_scrollback(up) {
+            return true;
+        }
         const POLL: Duration = Duration::from_millis(12);
         let screen = |session: &Self| -> Option<Vec<String>> {
             let vt = session.shared.vt.lock();

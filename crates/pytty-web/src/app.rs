@@ -10,7 +10,7 @@ use pytty_core::frame_types::wire::{self, Images, Sent};
 use pytty_core::{
     AppUi, Appearance, Axis, CellPoint, ClipboardTarget, CloseRequestId, Event, Frame, FrameReader,
     GridSize, KeyAction, KeyCode, KeyEvent, LayoutRects, Mods, MouseAction, MouseButton,
-    MouseEvent, MouseOutcome, PaneId, PaneRect, PasteOutcome, Rect, SELECTION_AUTOSCROLL_INTERVAL,
+    MouseEvent, MouseOutcome, PaneId, PaneRect, PasteOutcome, Rect, Scroll, SELECTION_AUTOSCROLL_INTERVAL,
     SearchCase, SearchQuery, SearchStatus, SpaceId, SpawnOptions, SplitId, TabId, TabMoveState,
     WindowId, Workspace, WorkspaceEvent,
 };
@@ -400,6 +400,15 @@ impl App {
                     self.check(client, result);
                 }
             }
+            "scroll_to" => {
+                if let (Some(session), Some(row)) = (
+                    pane.and_then(|pane| ws.session(pane)),
+                    message["row"].as_i64(),
+                ) {
+                    let offset = session.scrollbar().offset as isize;
+                    session.scroll(Scroll::Lines(row as isize - offset));
+                }
+            }
             "glide" => {
                 if let Some(pane) = pane
                     && ws.scroll_glide_start(pane, f64::from(number(message, "speed")))
@@ -622,7 +631,7 @@ impl App {
                 | "view"
                 | "hover"
                 | "scroll"
-                | "glide"
+                | "scroll_to" | "glide"
                 | "actions"
                 | "options"
                 | "palette"

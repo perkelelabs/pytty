@@ -5,6 +5,7 @@ import { connect, get, send } from "./link.js";
 import * as panes from "./panes.js";
 import { focusInput, startInput } from "./input.js";
 import { showHand, startHand } from "./hand.js";
+import { showScroll } from "./scroll.js";
 
 /** The state of the server's window. */
 export const S = {};
@@ -522,6 +523,7 @@ function draw(changes) {
     sessionStorage.setItem("server", S.server);
     sessionStorage.setItem("pane", S.focus);
   }
+  if (has("scroll")) showScroll();
   if (has("sequence")) {
     $("sequence").hidden = !S.sequence;
     $("sequence").textContent = `${S.sequence} …`;
