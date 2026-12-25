@@ -166,7 +166,6 @@ private struct PortsMenu: View {
 private struct TabBar: View {
     let model: AppModel
     let space: Core.Space
-    @State private var closing: Core.Tab?
     @State private var frames: [UInt64: CGRect] = [:]
 
     var body: some View {
@@ -215,7 +214,6 @@ private struct TabBar: View {
         .padding(.vertical, 4)
         // A bar does not grow without a limit, as those of iOS.
         .dynamicTypeSize(...DynamicTypeSize.xLarge)
-        .closesTab($closing, model: model)
     }
 
     private var tabs: some View {
@@ -239,7 +237,7 @@ private struct TabBar: View {
                         .foregroundStyle(isActive ? .primary : .secondary)
                         .accessibilityAddTraits(isActive ? .isSelected : [])
                         .contextMenu {
-                            Button("Close Tab", systemImage: "xmark", role: .destructive) { closing = tab }
+                            Button("Close Tab", systemImage: "xmark", role: .destructive) { model.close(tab) }
                         }
                         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("tabs")) } action: { frames[tab.id] = $0 }
                         .id(tab.id)
