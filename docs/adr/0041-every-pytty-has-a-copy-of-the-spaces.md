@@ -37,9 +37,9 @@ and there is no server in the middle.
 - Two devices that are never awake at the same time need a third that is. One member that always
   runs, such as one on a server, is enough.
 - A device that gets in can do everything: a program on it can reach the sessions of the machine. One
-  login often has many servers, so each machine can have a list of the devices that get in. It is one file
+  login often has many servers, so each machine has a list of the devices that get in. It is one file
   that `tyttyy listen` and pytty both read (`~/.config/tyttyy/devices`), not a key of `[cluster]`: a machine
   without pytty needs it too, and a copy that pytty writes for `tyttyy` could be old. Without the file
-  each device of the owner gets in.
+  nobody gets in: a machine that the user forgot must not be open to all his servers.
 - The list is of the machine and is not sent to the members: else one of them could let a device in
   everywhere.

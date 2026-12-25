@@ -1434,11 +1434,19 @@ its tabs stay in the list, and what you change meanwhile gets there when it is b
    tailscale serve --bg --tcp=9091 --proxy-protocol=2 tcp://127.0.0.1:9091
    tailscale serve --bg --tcp=9092 --proxy-protocol=2 tcp://127.0.0.1:9092
    ```
-3. Turn it on in Settings > Shared Tabs, and write the name of one other computer in **Connect with**. The
+3. On each one, list the devices that can use its terminals, one name in each line of
+   `~/.config/tyttyy/devices` ([the list](cluster.md#the-list-of-devices)). **Without the list no device can
+   connect.** The names are those of `tailscale status`:
+
+   ```
+   laptop
+   phone
+   ```
+4. Turn it on in Settings > Shared Tabs, and write the name of one other computer in **Connect with**. The
    computers tell each other about the rest.
 
-- Each device of your Tailscale user can then use the terminals of the computer. To let in only some, write
-  their names into `~/.config/tyttyy/devices` ([the list](cluster.md#the-list-of-devices)).
+- A device in the list has your shell on that computer, so do not list what does not need it, such as your servers.
+  Another user of Tailscale never gets in. When a device is refused, the log of pytty has the line to add.
 - Each computer has its own tab on the screen. A new tab from another one opens in the background.
 - To close a tab ends its programs for all. Quitting pytty ends nothing.
 - The hotkey window, pinned panes and tmux tabs stay on their own computer.

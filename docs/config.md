@@ -391,7 +391,7 @@ on_exit = "shell"
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `enabled` | bool | `false` | Show the same machines, spaces and tabs as pytty on your other computers and your phone. They connect through Tailscale. Each one keeps its own tab on screen. A terminal that runs with no tab gets one, quitting pytty ends no program, and closing a tab ends its programs for all. All your devices can connect, unless `~/.config/tyttyy/devices` lists the ones that can. Needs `tyttyy` on each computer. How to set it up: docs/cluster.md. |
+| `enabled` | bool | `false` | Show the same machines, spaces and tabs as pytty on your other computers and your phone. They connect through Tailscale. Each one keeps its own tab on screen. A terminal that runs with no tab gets one, quitting pytty ends no program, and closing a tab ends its programs for all. Only the devices in `~/.config/tyttyy/devices` can connect to this computer: without that list, none. Needs `tyttyy` on each computer. How to set it up: docs/cluster.md. |
 | `name` | string | `""` | The name of this computer on the others. Give each one its own name, and keep it: the terminals are known by it. Empty: the host name. |
 | `owner` | string | `""` | The Tailscale login of the only user who can connect. Empty: the login of this computer. |
 | `peers` | list of strings | `[]` | Tailscale names of your other computers. One is enough: pytty learns about all others from it. |
