@@ -13,7 +13,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use pytty_pty::PtySize;
-use pytty_pty::tyttyy::TyttyyConnection;
+use pytty_pty::tyttyy::{PortForward, TyttyyConnection};
 
 const WAIT: Duration = Duration::from_secs(10);
 static COUNTER: AtomicU32 = AtomicU32::new(0);
@@ -215,6 +215,22 @@ fn a_port_of_the_machine() {
             });
         }
     });
+
+    // The same through a port of this side. The machine is this computer, so it is another one.
+    let forward = PortForward::start(conn.clone(), port).unwrap();
+    assert_ne!(forward.port(), port);
+    let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, forward.port())).unwrap();
+    stream.write_all(b"small").unwrap();
+    let mut got = [0; 5];
+    stream.read_exact(&mut got).unwrap();
+    assert_eq!(&got, b"small");
+    let here = forward.port();
+    drop(forward);
+    stream.write_all(b"again").unwrap();
+    stream.read_exact(&mut got).unwrap();
+    assert_eq!(&got, b"again", "an open connection goes on");
+    thread::sleep(Duration::from_millis(100));
+    assert!(TcpStream::connect((Ipv4Addr::LOCALHOST, here)).is_err());
 
     let stream = conn.open_port(port).unwrap();
     stream.set_read_timeout(Some(Duration::from_millis(100)));

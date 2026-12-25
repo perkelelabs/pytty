@@ -27,6 +27,8 @@ pub struct PyTTYApp {
     pub(crate) ipc: Option<pytty_ipc::Server>,
     /// The web page of `[web]` (docs/web.md); its files are in the resources of the app.
     pub(crate) web: pytty_web::Web,
+    /// Ports of other machines on the loopback here, by the machine and its port.
+    pub(crate) forwards: Vec<(String, u16, pytty_pty::tyttyy::PortForward)>,
     /// Close confirmations waiting for an answer, by the number Swift sees.
     pub(crate) close_requests: Vec<(u64, pytty_core::workspace::CloseRequestId)>,
     pub(crate) next_close_request: u64,
@@ -108,6 +110,7 @@ pub unsafe extern "C" fn pytty_app_new(
         startup_warnings,
         ipc: None,
         web: pytty_web::Web::new(pytty_web::Options::default()),
+        forwards: Vec::new(),
         close_requests: Vec::new(),
         next_close_request: 1,
         import_plan: None,

@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use pytty_core::OwnMachine;
 use pytty_core::cluster::{ClusterSetup, Gate};
+use pytty_pty::tyttyy::PortForward;
 
 use crate::app::{PyTTYApp, app};
 use crate::read_str;
@@ -74,6 +75,49 @@ pub unsafe extern "C" fn pytty_app_set_own_machine(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pytty_app_reconnect_machines(app: *mut PyTTYApp) {
     unsafe { self::app(app) }.ws.reconnect_machines();
+}
+
+/// Opens `port` of the machine of `pane` on the loopback here, for the link of a server that a
+/// program started there, until `pytty_app_close_ports`. Returns the port here, which is the
+/// same when it is free; 0 when the pane is on this computer, and -1 when it cannot be opened.
+///
+/// # Safety
+/// `app` is a live `PyTTYApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pytty_app_open_port(app: *mut PyTTYApp, pane: u64, port: u16) -> i32 {
+    let app = unsafe { self::app(app) };
+    let conn = match app.ws.machine_connection(crate::app::pane(pane)) {
+        None => return 0,
+        Some(Err(err)) => {
+            log::warn!("a port of a machine: {err}");
+            return -1;
+        }
+        Some(Ok(conn)) => conn,
+    };
+    let host = conn.host().to_owned();
+    if let Some((_, _, forward)) = app.forwards.iter().find(|f| f.0 == host && f.1 == port) {
+        return forward.port().into();
+    }
+    match PortForward::start(conn, port) {
+        Ok(forward) => {
+            let here = forward.port();
+            app.forwards.push((host, port, forward));
+            here.into()
+        }
+        Err(err) => {
+            log::warn!("port {port} of {host}: {err}");
+            -1
+        }
+    }
+}
+
+/// Ends what `pytty_app_open_port` opened.
+///
+/// # Safety
+/// `app` is a live `PyTTYApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pytty_app_close_ports(app: *mut PyTTYApp) {
+    unsafe { self::app(app) }.forwards.clear();
 }
 
 /// The app checks the devices itself, before `pytty_app_cluster_accept`, and `[cluster]` does

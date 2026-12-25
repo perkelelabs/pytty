@@ -21,10 +21,12 @@ use crate::{ExitStatus, ProcessInfo, Pty, PtyMaster, PtyReader, PtySize, PtyWrit
 
 #[cfg(unix)]
 mod migrate;
+mod port_forward;
 mod put_file;
 mod streams;
 #[cfg(unix)]
 pub use migrate::{TyttyyAdoptRequest, TyttyyHandedOff, adopt_into_tyttyy, handoff_from_tyttyy};
+pub use port_forward::PortForward;
 use streams::StreamEvent;
 pub use streams::{RemoteStream, STREAMS_MINOR};
 
