@@ -1078,7 +1078,7 @@ is for bytes that are in no file, such as an image on the clipboard, and also wo
 of this computer. The files go to `pasted/` in the state directory of pytty on the machine
 of the pane, readable only by the user, and those older than 30 days are removed at the next
 one. The copy goes through a short-lived session of the `tyttyy` connection
-(`TyttyyConnection::put_file`), so it needs no other login, but `sh`, `head`, `mktemp` and
+(`TyttyyConnection::put_file`, or `put_file_from` for data in parts), so it needs no other login, but `sh`, `head`, `mktemp` and
 `base64` on the machine. The answer is an event: `FilesReady { pane, text, confirm }` has the
 quoted paths with a space at the end, to paste as `DroppedPaths`, and `FilesFailed { pane,
 error }` typed nothing. `false` means that there is nothing to copy: use `dropped_paths`. The C

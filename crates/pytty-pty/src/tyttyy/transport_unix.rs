@@ -20,6 +20,13 @@ const PORT_PAUSE: Duration = Duration::from_millis(500);
 /// How long a machine of the network can take to answer.
 const CONNECT_WAIT: Duration = Duration::from_secs(10);
 
+/// `tyttyy listen` sends a ping every 20 seconds: a longer silence is a dead network.
+const SILENCE: Duration = Duration::from_secs(60);
+/// How long the network can take none of what is written.
+const SEND_WAIT: Duration = Duration::from_secs(20);
+
+pub(super) type Input = File;
+
 /// A transport that is no command.
 #[derive(Debug, PartialEq)]
 enum Socket<'a> {
@@ -103,7 +110,13 @@ impl Process {
 /// Start or connect `args`; its standard input and output are the returned files.
 pub(super) fn spawn(args: &[String]) -> io::Result<(Process, File, File)> {
     if let Some(socket) = Socket::of(args) {
+        let network = matches!(socket, Socket::Tcp(_));
         let socket = socket.connect()?;
+        if network {
+            use rustix::net::sockopt::{Timeout, set_socket_timeout};
+            let _ = set_socket_timeout(&socket, Timeout::Recv, Some(SILENCE));
+            let _ = set_socket_timeout(&socket, Timeout::Send, Some(SEND_WAIT));
+        }
         let (input, output) = (socket.try_clone()?, socket.try_clone()?);
         return Ok((Process::Socket(socket), input.into(), output.into()));
     }
@@ -182,7 +195,7 @@ pub(super) fn spawn(args: &[String]) -> io::Result<(Process, File, File)> {
 
 #[cfg(test)]
 mod tests {
-    use std::io::Read as _;
+    use std::io::{Read as _, Write as _};
     use std::os::unix::net::UnixListener;
 
     use super::*;
@@ -200,6 +213,25 @@ mod tests {
         for command in [&["unix"][..], &["ssh", "main"], &["unix", "a", "b"]] {
             assert_eq!(Socket::of(&transport(command)), None);
         }
+    }
+
+    #[test]
+    fn a_tcp_transport_goes_both_ways_and_ends_for_both_sides() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let (mut process, mut input, mut output) = spawn(&transport(&["tcp", &address])).unwrap();
+        let (mut peer, _) = listener.accept().unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        input.write_all(b"in").unwrap();
+        peer.write_all(b"out").unwrap();
+        let (mut to, mut from) = ([0; 2], [0; 3]);
+        peer.read_exact(&mut to).unwrap();
+        output.read_exact(&mut from).unwrap();
+        assert_eq!((&to, &from), (b"in", b"out"));
+        let reader = std::thread::spawn(move || output.read(&mut [0]).unwrap());
+        assert!(process.ended());
+        assert_eq!(peer.read(&mut [0]).unwrap(), 0);
+        assert_eq!(reader.join().unwrap(), 0);
     }
 
     /// The other end can be a serial port that takes the next connection only after this one.

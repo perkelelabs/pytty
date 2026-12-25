@@ -11,6 +11,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+pub mod devices;
 mod process_env;
 pub use process_env::{ProcessCommand, diff_env, is_ephemeral_env_key};
 
