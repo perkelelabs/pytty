@@ -10,8 +10,6 @@ struct SettingsView: View {
     @State private var deviceName = Preferences.deviceName
     @State private var asksLogout = false
     private let tailnet = Tailnet.shared
-    @State private var asksReset = false
-    @State private var resetResult: String?
 
     var body: some View {
         NavigationStack {
@@ -43,9 +41,9 @@ struct SettingsView: View {
                     Text("Changes take effect the next time PyTTY starts. StikDebug gives the app the right to compile code, which makes Linux many times faster.")
                 }
                 Section {
-                    Button("Reset System", role: .destructive) { asksReset = true }
-                } footer: {
-                    Text("Installs Linux again. Your home folder stays.")
+                    NavigationLink("System") {
+                        SystemImageView().navigationTitle("System").navigationBarTitleDisplayMode(.inline)
+                    }
                 }
                 Section {
                     NavigationLink("Licenses") {
@@ -65,21 +63,6 @@ struct SettingsView: View {
                 Preferences.background = value
                 KeepAlive.shared.updateForLinux()
             }
-            .confirmationDialog("Reset the system?", isPresented: $asksReset, titleVisibility: .visible) {
-                Button("Reset", role: .destructive) {
-                    do {
-                        try VirtualMachine.resetSystem()
-                        resetResult = "Close PyTTY in the app switcher and open it again."
-                    } catch {
-                        resetResult = error.localizedDescription
-                    }
-                }
-            } message: {
-                Text("Installed packages and changes outside the home folder are deleted.")
-            }
-            .alert("Reset System", isPresented: .constant(resetResult != nil), presenting: resetResult) { _ in
-                Button("OK") { resetResult = nil }
-            } message: { Text($0) }
         }
     }
 

@@ -296,6 +296,9 @@ final class AppModel {
                 case "settings": showsSettings = true
                 case "login": Tailnet.shared.login()
                 case "logout": Tailnet.shared.logout()
+                case "vm-stop": VirtualMachine.shared.stop()
+                case "vm-start": VirtualMachine.shared.start()
+                case "vm-download": if let url = URL(string: parts[1]) { SystemImage.shared.download(url) }
                 case "wait": try? await Task.sleep(for: .seconds(Double(parts[1]) ?? 1))
                 default: NSLog("unknown step \(step)")
                 }

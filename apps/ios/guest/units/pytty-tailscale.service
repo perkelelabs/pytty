@@ -1,0 +1,9 @@
+[Unit]
+Description=Tailscale for the programs in the Linux
+# `ts` starts it for the first login. Without a login it would only use memory.
+
+[Service]
+ExecStart=/run/pytty/bin/tailscaled --statedir=/home/.tailscale --socket=/run/tailscale/tailscaled.sock
+RuntimeDirectory=tailscale
+Restart=always
+RestartSec=5

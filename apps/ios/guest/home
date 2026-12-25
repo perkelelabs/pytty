@@ -1,0 +1,23 @@
+#!/bin/sh
+# Prepares the home disk for the user of the image, before systemd starts.
+#   home <user> <home>
+# Until ADR 0042 the user of the phone was `dev`: that home becomes the home of the new user.
+user=$1 home=$2
+if [ ! -e "$home" ] && [ -d /home/dev ] && [ ! -L /home/dev ]; then
+    mv /home/dev "$home"
+    # Scripts and settings can have the old path in them.
+    ln -s "$user" /home/dev
+    # Claude Code finds the conversations of a project by its path.
+    for old in "$home"/.claude/projects/-home-dev*; do
+        [ -d "$old" ] || continue
+        new=$home/.claude/projects/$(echo "-home-$user" | tr -c 'A-Za-z0-9\n' -)${old##*/-home-dev}
+        [ -e "$new" ] || mv "$old" "$new"
+    done
+fi
+if [ ! -e "$home" ]; then
+    # `peti-home.service` of the image fills it.
+    mkdir -m 700 "$home"
+    chown 1000:1000 "$home"
+fi
+mkdir -p /home/.tailscale
+chmod 700 /home/.tailscale

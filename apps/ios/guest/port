@@ -1,0 +1,17 @@
+#!/bin/sh
+# Links the virtio serial ports with these names into /run/pytty-port, for a user.
+#   port <uid> <name>...
+uid=$1
+shift
+mkdir -p /run/pytty-port
+for file in /sys/class/virtio-ports/*/name; do
+    name=$(cat "$file")
+    for wanted; do
+        case $name in
+            $wanted)
+                device=/dev/$(basename "$(dirname "$file")")
+                chown "$uid" "$device"
+                ln -sfn "$device" "/run/pytty-port/$name" ;;
+        esac
+    done
+done

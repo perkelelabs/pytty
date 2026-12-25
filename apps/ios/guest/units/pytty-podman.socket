@@ -1,0 +1,7 @@
+[Unit]
+Description=podman at the address where a server has that of its host
+
+[Socket]
+ListenStream=/run/peti-podman/podman.sock
+SocketUser=1000
+SocketMode=0600

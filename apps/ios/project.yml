@@ -60,6 +60,8 @@ targets:
           - UIInterfaceOrientationLandscapeRight
         UISupportedInterfaceOrientations~ipad: *orientations
         NSLocalNetworkUsageDescription: PyTTY connects to your other computers directly when they are near.
+        # The server with the system for the Linux is a computer of the user, in the tailnet.
+        NSAppTransportSecurity: { NSAllowsArbitraryLoads: true }
         LSApplicationQueriesSchemes: [stikdebug]
         ITSAppUsesNonExemptEncryption: false
     settings:
