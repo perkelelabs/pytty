@@ -302,3 +302,25 @@ impl WindowLayout {
         self.add_tab(pane);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::config::Config;
+
+    #[test]
+    fn the_other_pyttys_know_an_own_machine_by_the_name_of_this_one() {
+        let (mut ws, _) = Workspace::new(Config::default(), Arc::new(|_| {}));
+        let this = ws.shared_machine(None);
+        assert_eq!(ws.shared_machine(Some("vm")), "vm");
+        ws.set_own_machine(Some(OwnMachine {
+            host: "vm".into(),
+            name: "phone".into(),
+        }));
+        assert_eq!(ws.shared_machine(Some("vm")), this);
+        assert_eq!(ws.shared_machine(Some("box")), "box");
+        assert_eq!(ws.machine_of_shared(&this), Some(Some("vm".into())));
+    }
+}

@@ -273,7 +273,8 @@ private struct StartView: View {
             case .off:
                 Image(systemName: "power").font(.largeTitle).foregroundStyle(.secondary)
                 Text("Linux Is Off").font(.headline)
-                Button("Start Linux") { machine.start() }.buttonStyle(.borderedProminent)
+                // The terminals of the last time ended with it.
+                Button("Start Linux") { AppModel.shared.newTab(on: Core.machine) }.buttonStyle(.borderedProminent)
             case .stopped(let reason):
                 Image(systemName: "power").font(.largeTitle).foregroundStyle(.secondary)
                 Text(reason).font(.headline)

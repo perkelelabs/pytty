@@ -106,14 +106,16 @@ impl Gate for AppGate {
 /// `app` is a live `PyTTYApp` (main thread).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pytty_app_cluster_through_app(app: *mut PyTTYApp) {
-    unsafe { self::app(app) }.ws.set_cluster_setup(ClusterSetup {
-        listen: None,
-        gate: Arc::new(AppGate),
-        dial: Some(Arc::new(|address: &str, timeout| {
-            pytty_pty::dial::dial(address, timeout).map(TcpStream::from)
-        })),
-        dir: None,
-    });
+    unsafe { self::app(app) }
+        .ws
+        .set_cluster_setup(ClusterSetup {
+            listen: None,
+            gate: Arc::new(AppGate),
+            dial: Some(Arc::new(|address: &str, timeout| {
+                pytty_pty::dial::dial(address, timeout).map(TcpStream::from)
+            })),
+            dir: None,
+        });
 }
 
 /// What the app knows about the tailnet now: the name and the address of this device, and the
@@ -159,20 +161,29 @@ pub unsafe extern "C" fn pytty_app_cluster_accept(
         .cluster_accept(stream, address.to_owned());
 }
 
-/// Whether the device of an incoming connection is in the list of devices (docs/cluster.md);
-/// the log has the reason when it is not. The app has checked the user before. `name` is the
-/// full name in the tailnet and `id` the stable id, both from Tailscale. Any thread.
+/// Whether the device of an incoming connection is in the list of devices (docs/cluster.md): 1
+/// or 0, and the log has the reason. The app has checked the user before. `name` is the full
+/// name in the tailnet and `id` the stable id, both from Tailscale. `again` is not 0 for a
+/// connection that is open, which the app must check at least every 20 s. Any thread; it can
+/// wait for a second.
 ///
 /// # Safety
 /// The strings are valid.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn pytty_device_allowed(name: *const c_char, id: *const c_char) -> bool {
+pub unsafe extern "C" fn pytty_device_allowed(
+    name: *const c_char,
+    id: *const c_char,
+    again: c_int,
+) -> c_int {
     let (Some(name), Some(id)) = (unsafe { (read_str(name), read_str(id)) }) else {
-        return false;
+        return 0;
     };
-    let checked = pytty_pty::devices::check(name, id);
+    let checked = match again {
+        0 => pytty_pty::devices::check(name, id),
+        _ => pytty_pty::devices::check_again(name, id),
+    };
     if let Err(err) = &checked {
         log::warn!("tailnet: {err}");
     }
-    checked.is_ok()
+    checked.is_ok().into()
 }

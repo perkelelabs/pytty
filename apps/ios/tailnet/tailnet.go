@@ -14,6 +14,7 @@ static void call_changed(tailnet_changed_fn f) { f(); }
 static void call_accept(tailnet_accept_fn f, int fd, char *address, char *name, char *id) {
 	f(fd, address, name, id);
 }
+static int call_allowed(tailnet_allowed_fn f, char *name, char *id, int again) { return f(name, id, again); }
 */
 import "C"
 
@@ -358,7 +359,7 @@ func bridge(conn net.Conn) (int, error) {
 }
 
 //export tailnet_listen
-func tailnet_listen(port C.uint16_t, accept C.tailnet_accept_fn) {
+func tailnet_listen(port C.uint16_t, permits C.tailnet_allowed_fn, accept C.tailnet_accept_fn) {
 	go func() {
 		<-started
 		listener, err := server.Listen("tcp", fmt.Sprintf(":%d", uint16(port)))
@@ -371,12 +372,12 @@ func tailnet_listen(port C.uint16_t, accept C.tailnet_accept_fn) {
 			if err != nil {
 				return
 			}
-			go serve(conn, accept)
+			go serve(conn, permits, accept)
 		}
 	}()
 }
 
-func serve(conn net.Conn, accept C.tailnet_accept_fn) {
+func serve(conn net.Conn, permits C.tailnet_allowed_fn, accept C.tailnet_accept_fn) {
 	address := conn.RemoteAddr().String()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -390,7 +391,17 @@ func serve(conn net.Conn, accept C.tailnet_accept_fn) {
 		conn.Close()
 		return
 	}
-	fd, err := bridge(conn)
+	permitted := func(again C.int) bool {
+		name, id := C.CString(who.Node.Name), C.CString(string(who.Node.StableID))
+		defer C.free(unsafe.Pointer(name))
+		defer C.free(unsafe.Pointer(id))
+		return C.call_allowed(permits, name, id, again) != 0
+	}
+	if !permitted(0) {
+		conn.Close()
+		return
+	}
+	fd, err := bridge(guarded(conn, 20*time.Second, func() bool { return permitted(1) }))
 	if err != nil {
 		return
 	}
@@ -399,6 +410,37 @@ func serve(conn net.Conn, accept C.tailnet_accept_fn) {
 	for _, text := range texts {
 		C.free(unsafe.Pointer(text))
 	}
+}
+
+// watched ends itself when its device is not permitted any more.
+type watched struct {
+	net.Conn
+	end func()
+}
+
+func (w watched) Close() error {
+	w.end()
+	return w.Conn.Close()
+}
+
+func guarded(conn net.Conn, every time.Duration, permitted func() bool) net.Conn {
+	ctx, end := context.WithCancel(context.Background())
+	go func() {
+		ticks := time.NewTicker(every)
+		defer ticks.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticks.C:
+				if !permitted() {
+					conn.Close()
+					return
+				}
+			}
+		}
+	}()
+	return watched{conn, end}
 }
 
 // allowed: a device of the same user. A node with tags belongs to no user.

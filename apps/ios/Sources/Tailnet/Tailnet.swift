@@ -63,8 +63,8 @@ final class Tailnet: NSObject {
         log = URL.cachesDirectory.appending(path: "tailnet.log").path
         #endif
         tailnet_start(directory.path, Preferences.deviceName, control, log, Self.changed)
-        tailnet_listen(TerminalServer.port, TerminalServer.accept)
-        tailnet_listen(9091, Self.accept)
+        tailnet_listen(TerminalServer.port, pytty_device_allowed, TerminalServer.accept)
+        tailnet_listen(9091, pytty_device_allowed, Self.accept)
     }
 
     /// Runs on a thread of Go.
@@ -73,11 +73,7 @@ final class Tailnet: NSObject {
     }
 
     /// Another pytty connects (docs/cluster.md). The library has checked its user. Runs on a thread of Go.
-    private nonisolated static let accept: @convention(c) (Int32, UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<CChar>?) -> Void = { fd, address, name, id in
-        guard pytty_device_allowed(name, id) else {
-            close(fd)
-            return
-        }
+    private nonisolated static let accept: @convention(c) (Int32, UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<CChar>?) -> Void = { fd, address, _, _ in
         // "ip:port", with brackets around an IPv6 address.
         let host = address.map { String(cString: $0) }?.split(separator: ":").dropLast().joined(separator: ":") ?? ""
         DispatchQueue.main.async { AppModel.shared.accept(fd, from: host.trimmingCharacters(in: ["[", "]"])) }

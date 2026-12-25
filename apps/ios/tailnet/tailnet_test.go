@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -77,6 +78,24 @@ func TestALongSleepEndsTheConnections(t *testing.T) {
 		t.Fatal("a connection is left")
 		return false
 	})
+}
+
+func TestADeviceThatIsTakenOffTheListLosesItsConnection(t *testing.T) {
+	near, far := net.Pipe()
+	var permitted atomic.Bool
+	permitted.Store(true)
+	conn := guarded(near, 5*time.Millisecond, permitted.Load)
+	t.Cleanup(func() { conn.Close() })
+	time.Sleep(20 * time.Millisecond)
+	go conn.Write([]byte("x"))
+	if _, err := far.Read(make([]byte, 1)); err != nil {
+		t.Fatal(err)
+	}
+	permitted.Store(false)
+	far.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := far.Read(make([]byte, 1)); err != io.EOF {
+		t.Fatalf("still open: %v", err)
+	}
 }
 
 func TestOnlyTheDevicesOfTheUserComeIn(t *testing.T) {

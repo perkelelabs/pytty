@@ -68,35 +68,39 @@ final class AppModel {
 
     /// A new terminal in `space`, else in a space of `machine`. With `agent` it runs the agent.
     func newTab(on machine: String, in space: Core.Space? = nil, agent: Bool = false) {
-        guard opening == nil else { return }
+        // The one before can wait for Linux, which can take long.
+        opening?.cancel()
+        isWaitingForLinux = false
         opening = Task {
-            defer {
-                opening = nil
-                isWaitingForLinux = false
-            }
-            if machine == Core.machine, VirtualMachine.shared.state != .running {
-                isWaitingForLinux = true
-                VirtualMachine.shared.start()
-                while VirtualMachine.shared.state != .running {
-                    if case .stopped = VirtualMachine.shared.state { return }
-                    try? await Task.sleep(for: .milliseconds(100))
-                }
-            }
-            // The first connection to another computer.
-            for _ in 0..<100 where machines.first(where: { $0.id == machine })?.link == PY_TTY_MACHINE_LINK_CONNECTING {
+            await openTab(on: machine, in: space, agent: agent)
+            if !Task.isCancelled { isWaitingForLinux = false }
+        }
+    }
+
+    private func openTab(on machine: String, in space: Core.Space?, agent: Bool) async {
+        if machine == Core.machine, VirtualMachine.shared.state != .running {
+            isWaitingForLinux = true
+            VirtualMachine.shared.start()
+            while VirtualMachine.shared.state != .running {
+                if VirtualMachine.shared.hasFailed || Task.isCancelled { return }
                 try? await Task.sleep(for: .milliseconds(100))
             }
-            // `tyttyy` in the Linux answers a moment after the start, and later on a busy phone.
-            for _ in 0..<(machine == Core.machine ? 150 : 1) {
-                if open(on: machine, in: space) {
-                    if agent, let pane = activeTab?.pane { core?.run(Preferences.agent, pane: pane) }
-                    requestNotifications()
-                    return
-                }
-                try? await Task.sleep(for: .milliseconds(200))
-            }
-            problem = "\(machines.first { $0.id == machine }?.name ?? machine) does not answer"
         }
+        // The first connection to another computer.
+        for _ in 0..<100 where machines.first(where: { $0.id == machine })?.link == PY_TTY_MACHINE_LINK_CONNECTING {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        // `tyttyy` in the Linux answers a moment after the start, and later on a busy phone.
+        for _ in 0..<(machine == Core.machine ? 150 : 1) {
+            if Task.isCancelled { return }
+            if open(on: machine, in: space) {
+                if agent, let pane = activeTab?.pane { core?.run(Preferences.agent, pane: pane) }
+                requestNotifications()
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+        problem = "\(machines.first { $0.id == machine }?.name ?? machine) does not answer"
     }
 
     private func open(on machine: String, in space: Core.Space?) -> Bool {
@@ -312,7 +316,7 @@ final class AppModel {
                 case "login": Tailnet.shared.login()
                 case "logout": Tailnet.shared.logout()
                 case "vm-stop": VirtualMachine.shared.stop()
-                case "vm-start": VirtualMachine.shared.start()
+                case "vm-start": newTab(on: Core.machine)
                 case "vm-download": if let url = URL(string: parts[1]) { SystemImage.shared.download(url) }
                 case "wait": try? await Task.sleep(for: .seconds(Double(parts[1]) ?? 1))
                 default: NSLog("unknown step \(step)")
