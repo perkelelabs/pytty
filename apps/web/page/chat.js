@@ -1,7 +1,7 @@
 // The conversation of an agent as a chat, over its pane.
 
-import { $, el, icon, iconButton, toast } from "./dom.js";
-import { chooseFiles, uploadFiles } from "./files.js";
+import { $, dialog, el, icon, iconButton, toast } from "./dom.js";
+import { chooseFiles, preview, uploadFiles } from "./files.js";
 import { focusInput, press } from "./input.js";
 import { connected, send } from "./link.js";
 import { focusedPane, isHand, S } from "./main.js";
@@ -78,11 +78,18 @@ export function showChat(again = false) {
 /** Over the terminal of its pane: other panes of a split stay in view. */
 function place() {
   const canvas = $("panes").querySelector(`.pane[data-pane="${open}"] canvas`);
-  if (isHand() || !canvas) { box.removeAttribute("style"); return; }
+  const pane = S.layout.panes.find((each) => each.id === open);
+  if (isHand() || !canvas || !pane) { box.removeAttribute("style"); return; }
   const area = $("area").getBoundingClientRect();
   const at = canvas.getBoundingClientRect();
+  // The panes can be smaller than the area, with the size of another browser. The chat has no such
+  // size, so at the edge of the panes it goes on to the edge of the area.
+  const [x, y, width, height] = pane.rect;
+  const [right, bottom] = S.layout.size ?? [area.width, area.height];
   Object.assign(box.style, {
-    left: `${at.left - area.left}px`, top: `${at.top - area.top}px`, width: `${at.width}px`, height: `${at.height}px`,
+    left: `${at.left - area.left}px`, top: `${at.top - area.top}px`,
+    right: x + width > right - 2 ? "0" : `${area.right - at.right}px`,
+    bottom: y + height > bottom - 2 ? "0" : `${area.bottom - at.bottom}px`,
   });
 }
 
@@ -97,19 +104,30 @@ export async function attach(files, pane = open) {
   const mine = draft(pane);
   mine.sending += 1;
   try {
-    mine.files.push(...await uploadFiles(files));
+    const sent = await uploadFiles(files);
+    mine.files.push(...sent.map(({ name, path, file }) => ({ name, path, picture: preview(file) })));
   } finally {
     mine.sending -= 1;
   }
   if (pane === open) showFiles();
 }
 
+const forget = ({ picture }) => { if (picture) URL.revokeObjectURL(picture.src); };
+
+function showPicture({ name, picture }) {
+  const shown = dialog("picture", el("img", { alt: name, src: picture.src }), el("p", {}, name));
+  shown.addEventListener("click", () => shown.close());
+}
+
 function showFiles() {
   const { files } = draft(open);
   box.querySelector(".files").replaceChildren(...files.map((file) =>
-    el("span.file", { title: file.path }, el("span", {}, file.name),
+    el("span.file", { title: file.path },
+      file.picture ? el("button.look", { title: "Show the Picture", ariaLabel: `Show ${file.name}`, onclick: () => showPicture(file) }, file.picture) : null,
+      el("span.name", {}, file.name),
       iconButton("window-close", `Remove ${file.name}`, () => {
         files.splice(files.indexOf(file), 1);
+        forget(file);
         showFiles();
         focusInput();
       }))));
@@ -125,16 +143,17 @@ function field(pane) {
     text.style.height = "auto";
     text.style.height = `${Math.min(200, text.scrollHeight)}px`;
   };
-  const submit = () => {
+  const submit = (now = false) => {
     if (mine.sending) { toast("The files are not there yet"); return; }
     const paths = mine.files.map((file) => quoted(file.path)).join(" ");
     const whole = [paths, text.value].filter((part) => part.trim()).join("\n");
-    if (!whole) return;
+    if (!whole) { if (now) sendNow(); return; }
     if (!connected()) { toast("No connection: send the message again"); return; }
-    send("compose", { pane, text: whole, submit: true });
+    send("compose", { pane, text: whole, submit: true, now });
     chatSent(whole);
     text.value = "";
     mine.text = "";
+    mine.files.forEach(forget);
     mine.files.length = 0;
     showFiles();
     grow();
@@ -151,7 +170,7 @@ function field(pane) {
     },
     onkeydown: (event) => {
       if (event.isComposing) return;
-      if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); submit(); }
+      if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); submit(event.ctrlKey || event.metaKey); }
       // Stops the agent, as in the terminal.
       if (event.key === "Escape") { event.preventDefault(); press("Escape"); }
     },
@@ -198,6 +217,11 @@ export function chatStatus({ pane, work: now, limits: used }) {
 
 // Messages that wait
 
+/** The agent stops what it does and reads the messages that wait. */
+function sendNow() {
+  if (["working", "blocked"].includes(focusedPane()?.state)) send("send_now", { pane: open });
+}
+
 const plain = (text) => text.replace(/\s+/g, " ").trim();
 
 /** Only a file of Claude tells what waits. For another agent it is what went from here. */
@@ -223,6 +247,7 @@ function showQueue() {
   if (list.dataset.key === key) return;
   list.dataset.key = key;
   list.replaceChildren(...waits.map((each) => el("div.me", {}, each.text, el("small", {}, "Queued"))));
+  if (waits.length) list.append(el("button.pill", { title: "Send Now (Ctrl+Enter)", onclick: () => { sendNow(); focusInput(); } }, "Send Now"));
 }
 
 // Limits of the account
@@ -243,7 +268,7 @@ function showLimits() {
     const bar = el("i");
     bar.style.setProperty("--used", `${Math.min(100, percent)}%`);
     return el(`span.limit${percent >= 80 ? ".high" : ""}`, {}, el("b", {}, each.name), bar, `${percent}%`,
-      reset ? el("small", {}, `resets in ${reset}`) : null);
+      reset ? el("small", { title: `Resets in ${reset}` }, `↻ ${reset}`) : null);
   }));
 }
 
@@ -306,7 +331,7 @@ const fold = (kind, title, text) =>
 // Markdown, as much as agents use. It makes elements and never HTML from text: a conversation can
 // have text from anywhere.
 
-const INLINE = /(`+)(.+?)\1|\*\*(.+?)\*\*|\*([^\s*](?:[^*]*[^\s*])?)\*|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>`"')\]]+[^\s<>`"')\].,;:!?])/;
+const INLINE = /(`+)(.+?)\1|\*\*(.+?)\*\*|\*([^\s*](?:[^*]*[^\s*])?)\*|\[([^\]]+)\]\((?:(https?:\/\/[^\s)]+)|((?:file:\/)?\/[^)\n]+))\)|(https?:\/\/[^\s<>`"')\]]+[^\s<>`"')\].,;:!?])/;
 
 function inline(text) {
   const parts = [];
@@ -314,10 +339,12 @@ function inline(text) {
     const found = INLINE.exec(rest);
     if (!found) { parts.push(rest); break; }
     if (found.index) parts.push(rest.slice(0, found.index));
-    const [all, , code, bold, slanted, name, address, bare] = found;
+    const [all, , code, bold, slanted, name, address, file, bare] = found;
     if (code !== undefined) parts.push(el("code", {}, code));
     else if (bold !== undefined) parts.push(el("b", {}, inline(bold)));
     else if (slanted !== undefined) parts.push(el("i", {}, inline(slanted)));
+    // The file is on the computer of the agent, so the browser cannot open it.
+    else if (file !== undefined) parts.push(el("code", { title: file }, name.replaceAll("`", "")));
     else parts.push(el("a", { href: address ?? bare, target: "_blank", rel: "noopener noreferrer" }, name ?? bare));
     rest = rest.slice(found.index + all.length);
   }

@@ -61,7 +61,7 @@ Add the page to the home screen: it then opens without the bars of the browser.
 
 The button left of the text field on the phone sends photos and files to the computer. In a desktop
 browser, drop them on a pane, or paste a picture. The page then types their paths in the pane, as the
-apps do for a dropped file, so an agent can read them. Nothing is sent to the program before you press
+apps do for a dropped file, so an agent can read them, and shows a picture for a moment. Nothing is sent to the program before you press
 Enter.
 
 A file can have 100 MB. The files are in `web-files` in the state directory, and pytty removes each
@@ -75,16 +75,21 @@ Codex or Antigravity CLI as a chat: your messages, the answers, and the tools in
 same button goes back to the terminal. The text field at the bottom of a phone
 works as before. On a computer the chat has its own: Enter sends, Shift+Enter makes a new line and
 Escape stops the agent. The plus button, a pasted picture and a file that you drop on the chat go with
-the next message, as paths.
+the next message, as paths. A picture shows small above the text field, and a click shows it large.
 
 While the agent works, the chat shows its own words for that (`Transmuting…`) from its screen. A
 message that the agent has not read yet has the mark "Queued": Claude Code writes in its file what
 waits, and for the other agents these are the messages that you sent from the chat.
 
-Above the text field are the limits of the account (5 hours, 7 days) and when they reset. Those of
-Codex are in its file. Claude Code and Antigravity CLI have them only on the screen, when their status
-line shows them as `5h 12% resets in 3h31m`. In a terminal that is too narrow for that, the chat has
-the last ones that it saw since the page was opened, or none.
+"Send Now" below such a message, or Ctrl+Enter (Cmd+Enter) in the text field, makes the agent read it
+at once. `pytty-web` presses the keys that the agent names on its screen for that: Ctrl+Enter or
+Ctrl+X Ctrl+S in Claude Code, Alt+M in Antigravity CLI, Escape in Codex. Codex often reads a message
+without them.
+
+Above the text field are the limits of the account (5 hours, 7 days) and the time until they reset.
+Those of Codex are in its file. Claude Code and Antigravity CLI have them only on the screen, when
+their status line shows them as `5h 12% ↻3h31m` or `5h 12% resets in 3h31m`. In a terminal that is
+too narrow for that, the chat has the last ones that it saw since the page was opened, or none.
 
 `pytty-web` reads the conversation from the file that the agent writes, so nothing in the agent
 changes. A long conversation starts at its last part. A question of the agent, such as one about a

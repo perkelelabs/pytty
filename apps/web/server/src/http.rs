@@ -93,9 +93,10 @@ fn decode(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// `wasm-unsafe-eval` lets the page compile WebAssembly, not JavaScript from text.
+/// `wasm-unsafe-eval` lets the page compile WebAssembly, not JavaScript from text. `blob:` is for
+/// the pictures that the user attaches: the page shows them from the memory of the browser.
 const POLICY: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; \
-                      style-src 'self' 'unsafe-inline'; img-src 'self' data:; \
+                      style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; \
                       frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 
 pub fn respond(

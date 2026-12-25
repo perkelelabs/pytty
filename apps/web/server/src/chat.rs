@@ -3,7 +3,7 @@
 
 mod agy;
 mod codex;
-mod screen;
+pub mod screen;
 
 use std::cell::RefCell;
 use std::collections::VecDeque;

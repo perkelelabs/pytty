@@ -15,7 +15,16 @@ async function upload(file) {
   return answer.text();
 }
 
-/** Sends the files to the computer. The answer has those that arrived: `{ name, path }`. */
+/** A small picture of an image file, so the user sees that it is the right one. `null` for others. */
+export function preview(file) {
+  if (!file.type.startsWith("image/")) return null;
+  const picture = el("img.preview", { alt: "", src: URL.createObjectURL(file) });
+  // Not every browser can show each format of a phone. The name is there without it.
+  picture.onerror = () => picture.remove();
+  return picture;
+}
+
+/** Sends the files to the computer. The answer has those that arrived: `{ name, path, file }`. */
 export async function uploadFiles(files) {
   // The files go to the computer of the server, and its paths mean nothing on another machine.
   const machine = S.machines.find((each) => each.active);
@@ -27,7 +36,7 @@ export async function uploadFiles(files) {
   const sent = [];
   for (const file of files) {
     try {
-      sent.push({ name: file.name, path: await upload(file) });
+      sent.push({ name: file.name, path: await upload(file), file });
     } catch (error) {
       toast(`${file.name} was not sent: ${error.message}`);
     }
@@ -38,7 +47,8 @@ export async function uploadFiles(files) {
 
 /** Sends the files and types their paths in the pane that has the focus now. */
 export async function sendFiles(files, pane = S.focus) {
-  const paths = (await uploadFiles(files)).map((file) => file.path);
+  const sent = await uploadFiles(files);
+  const paths = sent.map((file) => file.path);
   // A phone ends the connection while its picker or camera covers the page.
   for (let tries = 0; paths.length && !connected() && tries < 100; tries += 1) {
     await new Promise((resolve) => { setTimeout(resolve, 200); });
@@ -46,6 +56,13 @@ export async function sendFiles(files, pane = S.focus) {
   if (!paths.length) return;
   if (!connected()) { toast("No connection: send the files again"); return; }
   send("files", { pane, paths });
+  // The terminal shows only the path.
+  const pictures = sent.map((each) => preview(each.file)).filter(Boolean);
+  if (!pictures.length) return;
+  const box = toast(pictures.length === 1 ? sent.find((each) => each.file.type.startsWith("image/")).name : `${pictures.length} pictures`);
+  box.classList.add("pictures");
+  box.prepend(...pictures);
+  for (const picture of pictures) picture.onload = () => URL.revokeObjectURL(picture.src);
   toast(paths.length === 1 ? "The file is in the prompt" : `${paths.length} files are in the prompt`);
 }
 

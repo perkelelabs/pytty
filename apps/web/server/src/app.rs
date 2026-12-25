@@ -15,7 +15,7 @@ use pytty_core::{
 };
 use serde_json::{Map, Value, json};
 
-use crate::chat::{Agent, Chat};
+use crate::chat::{Agent, Chat, screen};
 use crate::state;
 
 pub type ClientId = u64;
@@ -46,6 +46,20 @@ const HELD_FRAME: Duration = Duration::from_millis(8);
 const GLIDE: Duration = Duration::from_millis(16);
 /// How often to look for the sessions of other programs, while a browser is connected.
 const LIST_INTERVAL: Duration = Duration::from_secs(2);
+
+/// How long the screen of an agent has to show that a message waits, after the user sent it.
+const URGE: Duration = Duration::from_secs(4);
+/// An agent takes a pasted text and the Enter after it one after the other.
+const URGE_DELAY: Duration = Duration::from_millis(300);
+const URGE_INTERVAL: Duration = Duration::from_millis(50);
+
+/// The user wants the agent to read a waiting message at once.
+struct Urge {
+    from: Instant,
+    until: Instant,
+    /// The user pressed the button for a message that waits, so nothing to send is worth a word.
+    asked: bool,
+}
 
 /// The room that a browser has for the panes.
 #[derive(Clone, Copy, PartialEq)]
@@ -106,6 +120,7 @@ struct App {
     held: bool,
     glides: HashMap<PaneId, Instant>,
     autoscroll: Option<PaneId>,
+    urges: HashMap<PaneId, Urge>,
     state_sent: Instant,
     state_waits: bool,
     /// The questions about a close that wait for an answer, with their number for the page.
@@ -155,6 +170,7 @@ pub fn run(agent: Option<String>, inputs: Sender<Input>, received: &Receiver<Inp
         held: false,
         glides: HashMap::new(),
         autoscroll: None,
+        urges: HashMap::new(),
         state_sent: Instant::now(),
         state_waits: false,
         asked: Vec::new(),
@@ -267,6 +283,7 @@ impl App {
             self.held.then_some(HELD_FRAME),
             (!self.glides.is_empty()).then_some(GLIDE),
             self.autoscroll.map(|_| SELECTION_AUTOSCROLL_INTERVAL),
+            (!self.urges.is_empty()).then_some(URGE_INTERVAL),
             (!self.clients.is_empty()).then(|| {
                 let passed = self.listed.map_or(LIST_INTERVAL, |at| at.elapsed());
                 LIST_INTERVAL.saturating_sub(passed)
@@ -372,6 +389,43 @@ impl App {
             let session = self.ws.session(PaneId::from_raw(chat.pane));
             if let Some(text) = session.and_then(|session| session.text(false).ok()) {
                 chat.screen(&text);
+            }
+        }
+    }
+
+    fn urge(&mut self, pane: PaneId, delay: Duration, asked: bool) {
+        let from = Instant::now() + delay;
+        let until = from + if asked { Duration::from_secs(1) } else { URGE };
+        self.urges.insert(pane, Urge { from, until, asked });
+    }
+
+    /// Presses the keys that send a waiting message at once, when the screen of the agent names
+    /// them. An agent that reads the message without them never does.
+    fn press_send_now(&mut self) {
+        let now = Instant::now();
+        let ready: Vec<PaneId> = (self.urges.iter())
+            .filter(|(_, urge)| now >= urge.from)
+            .map(|(pane, _)| *pane)
+            .collect();
+        for pane in ready {
+            let agent = (self.ws.agent_pane(pane)).and_then(|agent| Agent::named(&agent.name));
+            let screen = (self.ws.session(pane)).and_then(|session| session.text(false).ok());
+            let keys = agent
+                .zip(screen)
+                .and_then(|(agent, screen)| screen::send_now(agent, &screen));
+            if let Some(keys) = keys {
+                self.urges.remove(&pane);
+                for mut key in keys {
+                    for action in [KeyAction::Press, KeyAction::Release] {
+                        key.action = action;
+                        let result = self.ws.key(pane, &key);
+                        self.check(result);
+                    }
+                }
+            } else if self.urges.get(&pane).is_some_and(|urge| now >= urge.until)
+                && self.urges.remove(&pane).is_some_and(|urge| urge.asked)
+            {
+                self.toast("The agent shows no message that waits");
             }
         }
     }
@@ -525,7 +579,14 @@ impl App {
                 if let Some(pane) = pane {
                     let submit = message["submit"] == true;
                     let result = self.ws.send_composer(pane, text(message, "text"), submit);
-                    self.check(result);
+                    if self.check(result).is_some() && submit && message["now"] == true {
+                        self.urge(pane, URGE_DELAY, false);
+                    }
+                }
+            }
+            "send_now" => {
+                if let Some(pane) = pane {
+                    self.urge(pane, Duration::ZERO, true);
                 }
             }
             "answer" => {
@@ -760,6 +821,7 @@ impl App {
         self.list_sessions();
         self.tick();
         self.read_screens();
+        self.press_send_now();
         self.lay_out();
         self.fill();
         self.send_frames();
