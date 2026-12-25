@@ -18,7 +18,7 @@ struct SettingsView: View {
                 tailscale
                 Section {
                     LabeledContent("New Agent Runs") {
-                        TextField("claude", text: $agent)
+                        TextField(Preferences.defaultAgent, text: $agent)
                             .multilineTextAlignment(.trailing)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
@@ -57,7 +57,7 @@ struct SettingsView: View {
             .navigationDestination(for: AppModel.SettingsPage.self) { _ in DevicesView() }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
-            .onChange(of: agent) { _, value in Preferences.agent = value.isEmpty ? "claude" : value }
+            .onChange(of: agent) { _, value in Preferences.agent = value.isEmpty ? Preferences.defaultAgent : value }
             .onChange(of: memory) { _, value in Preferences.memory = value }
             .onChange(of: cores) { _, value in Preferences.cores = value }
             .onChange(of: jit) { _, value in Preferences.jit = value }
