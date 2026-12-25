@@ -1,4 +1,4 @@
-//! The connection to `tyttyy listen` over TCP and the streams in it, with a real `tyttyy` 1.3
+//! The connection to `tyttyy listen` over TCP and the streams in it, with a real `tyttyy` 1.4
 //! from `PYTTY_TYTTYY`. `PYTTY_TYTTYY_OLD` is one of version 1.2.
 
 #![cfg(unix)]
@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use pytty_pty::PtySize;
 use pytty_pty::tyttyy::TyttyyConnection;
+use pytty_pty::{InputSource, PtySize};
 
 const WAIT: Duration = Duration::from_secs(10);
 static COUNTER: AtomicU32 = AtomicU32::new(0);
@@ -161,7 +161,7 @@ fn a_terminal_over_tcp_survives_the_network() {
     };
     let network = Network::to(machine.port, 100_000_000);
     let conn = machine.connect_to(network.port);
-    assert_eq!(conn.protocol(), (1, 3));
+    assert_eq!(conn.protocol(), (1, 4));
     let command = ["/bin/sh", "-c", "stty -echo; echo ready; cat"].map(str::to_owned);
     let (_, mut pty) = conn
         .spawn_and_attach(None, &command, None, &[], PtySize::default(), &[])
@@ -179,6 +179,38 @@ fn a_terminal_over_tcp_survives_the_network() {
     read_until(&mut pty.reader, "two");
     assert!(conn.wait_connected(WAIT));
     assert!(conn.open_port(port).is_ok());
+}
+
+#[test]
+fn typing_and_answers_stay_in_order_when_the_network_breaks() {
+    let Some(machine) = Machine::start() else {
+        return;
+    };
+    let network = Network::to(machine.port, 1 << 20);
+    let conn = machine.connect_to(network.port);
+    let command = ["/bin/sh", "-c", "stty raw -echo; echo ready; cat"].map(str::to_owned);
+    let (_, mut pty) = conn
+        .spawn_and_attach(None, &command, None, &[], PtySize::default(), &[])
+        .unwrap();
+    read_until(&mut pty.reader, "ready");
+    let mut expected = String::new();
+    for n in 0..300 {
+        let source = if n % 3 == 0 {
+            InputSource::Terminal
+        } else {
+            InputSource::User
+        };
+        let text = format!("{n}.");
+        (pty.writer)
+            .write_all_from(text.as_bytes(), source)
+            .unwrap();
+        expected += &text;
+        if n == 150 {
+            network.cut();
+        }
+    }
+    // In this order and once.
+    read_until(&mut pty.reader, &expected);
 }
 
 #[test]
