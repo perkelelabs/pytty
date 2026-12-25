@@ -2755,6 +2755,7 @@ dependencies = [
  "base64 0.23.1",
  "log",
  "pytty-core",
+ "pytty-pty",
  "serde_json",
  "sha1_smol",
 ]
