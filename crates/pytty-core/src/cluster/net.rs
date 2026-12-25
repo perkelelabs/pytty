@@ -106,6 +106,8 @@ pub(crate) struct Inner {
     problem: Option<String>,
     active: bool,
     strangers: usize,
+    /// Why devices did not get in, as in the log.
+    refused: HashSet<String>,
     next_link: u64,
     stopped: bool,
 }
@@ -211,6 +213,7 @@ impl Node {
                 problem: None,
                 active: false,
                 strangers: 0,
+                refused: HashSet::new(),
                 next_link: 0,
                 stopped: false,
                 settings,
@@ -483,6 +486,11 @@ impl Shared {
             return Ok(None);
         };
         let listener = TcpListener::bind(address)?;
+        let who = pytty_pty::devices::describe();
+        match who.starts_with("only") {
+            true => log::info!("cluster: who can connect: {who}"),
+            false => log::warn!("cluster: who can connect: {who}"),
+        }
         let address = listener.local_addr()?;
         let shared = self.clone();
         spawn("cluster-listen", move || {
@@ -510,7 +518,7 @@ impl Shared {
                     shared.inner.lock().strangers -= 1;
                     match checked {
                         Ok(address) => shared.talk(&stream, address, false),
-                        Err(err) => log::info!("cluster: a connection was refused: {err}"),
+                        Err(err) => shared.refused(&err),
                     }
                 });
             }
@@ -577,6 +585,17 @@ impl Shared {
         let owner = self.setup.gate.login()?;
         self.inner.lock().owner = Some(owner.clone());
         Ok(owner)
+    }
+
+    /// The device tries again each minute: the log has each reason one time.
+    fn refused(&self, err: &io::Error) {
+        let why = err.to_string();
+        let mut inner = self.inner.lock();
+        if err.kind() != io::ErrorKind::PermissionDenied {
+            log::info!("cluster: a connection was refused: {why}");
+        } else if inner.refused.len() < MAX_STRANGERS && inner.refused.insert(why.clone()) {
+            log::warn!("cluster: a device was refused: {why}");
+        }
     }
 
     fn dial(self: &Arc<Self>, address: &str) {

@@ -21,10 +21,40 @@ between the parts.
 - **Who gets in:** the server asks the LocalAPI of Tailscale who the address is (`GET
   /localapi/v0/whois?addr=<ip:port>` on the socket of `tailscaled`). The login must be `owner`, and a
   node with tags has no login. No header, no answer or another login: close, without a reason.
-  The web page gets the login from the header `Tailscale-User-Login`.
+  The web page gets the login from the header `Tailscale-User-Login`, and asks `whois` about the
+  address in `X-Forwarded-For` for the list of devices. `tailscale serve` sets both itself. A request without
+  exactly one address there is refused.
+- **Which devices:** one login can have many servers, and each would get a shell on every machine. So a
+  computer has a list of the devices that get in, in `~/.config/tyttyy/devices`
+  (`$XDG_CONFIG_HOME/tyttyy/devices`, on Windows `%APPDATA%\tyttyy\devices`). `tyttyy listen` and pytty
+  read the same file, for all three ports. See [The list of devices](#the-list-of-devices).
 - On Linux a server also refuses a connection that another user of the same machine made: he could write any
   address in the header. The sender must be root, the user of `tailscaled` or the own user
   (`/proc/net/tcp` has the user of each connection).
+
+## The list of devices
+
+One device in each line, a `#` starts a comment:
+
+```
+nAbCdEf123CNTRL    # phone
+laptop
+```
+
+- An entry is the stable id of the device, its MagicDNS name (`laptop.<tailnet>.ts.net`) or the first part
+  of that name. They come from the whois answer (`Node.StableID`, `Node.Name`), never from the host name
+  that the device reports. The id is the safest: another device of the owner can get a name that became free.
+- Each server reads the file again for each new connection (the web page for each request). An open
+  connection stays when its device leaves the list.
+- No file: all devices of the owner get in, and the log says so at the start. An empty file, one that cannot be
+  read, or one that goes away while the server runs: nobody gets in.
+- It is only about devices that connect to this computer. A connection that pytty itself makes needs an address
+  in the tailnet and the same owner, not the list: a laptop can use a server that gets no shell on the
+  laptop. Then the laptop must connect to that server, because the server cannot connect to the laptop.
+- A refusal closes the connection without a reason. The log has the name and the id of the device.
+
+In the code it is `pytty_pty::devices::check(name, id)`, after the check of the owner and the tags, and
+`describe()` for the log at the start.
 
 ## The sessions (9092)
 
