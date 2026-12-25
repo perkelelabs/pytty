@@ -25,8 +25,15 @@ for port in $(seq 9001 9008); do tailscale serve --bg --https=$port http://127.0
 ```
 
 **The page is a shell on the computer.** Only one Tailscale login gets in: `owner` of `[cluster]`, or
-the login of this device ([cluster.md](cluster.md)). Never put the page behind Tailscale Funnel or
+the login of this device ([cluster.md](cluster.md)). On Linux, a connection of another user of the same
+computer is refused too, because that user could write the login header himself. In the Flatpak pytty
+cannot tell the other users from `tailscaled`: do not turn the page on there when others have an
+account on the computer. Never put the page behind Tailscale Funnel or
 another public address: the login header can be trusted only from `tailscale serve`.
+
+One login often has many devices, also servers. List those that get in, one in each line, in
+`~/.config/tyttyy/devices` ([The list of devices](cluster.md#the-list-of-devices)). Without the file all
+devices of the owner get in. The Flatpak sees the first list only after pytty starts again. When a device is refused, the log of pytty has its name and id.
 
 When the page cannot start, for example because another program has the port, pytty says so and tries
 again each 5 seconds.
@@ -91,7 +98,7 @@ apps do for a dropped file, so an agent can read them. Nothing is sent to the pr
 Enter.
 
 A file can have 100 MB. The files are in `web-files` in the state directory of pytty, or on another
-machine in that of `tyttyy`, and are removed after 30 days.
+machine in `pytty/pasted` in the state directory of the user, and are removed after 30 days.
 
 ## Your own messages
 

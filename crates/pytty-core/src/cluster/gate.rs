@@ -47,7 +47,7 @@ const PROGRAM: &str = "/Applications/Tailscale.app/Contents/MacOS/Tailscale";
 const PROGRAM: &str = r"C:\Program Files\Tailscale\tailscale.exe";
 
 impl Tailscale {
-    fn socket(&self) -> Option<PathBuf> {
+    pub(super) fn socket(&self) -> Option<PathBuf> {
         let usual = || SOCKETS.iter().map(PathBuf::from).find(|path| path.exists());
         self.socket.clone().or_else(usual)
     }
@@ -212,7 +212,7 @@ impl Gate for Tailscale {
 /// Another user of this computer can connect to the port with a header of their own: the
 /// connection must be from the user that runs `tailscaled`, or from the user of this process.
 #[cfg(target_os = "linux")]
-fn check_sender(stream: &TcpStream, daemon: Option<PathBuf>) -> io::Result<()> {
+pub(super) fn check_sender(stream: &TcpStream, daemon: Option<PathBuf>) -> io::Result<()> {
     use std::os::unix::fs::MetadataExt;
 
     let table = std::fs::read_to_string("/proc/net/tcp")?;

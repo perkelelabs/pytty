@@ -192,6 +192,7 @@ fn forward(
     door: &Door,
     machines: &Machines,
 ) -> io::Result<()> {
+    door.check_sender(stream)?;
     let mut reader = BufReader::new(stream);
     let lines = head(&mut reader)?;
     let request = Request::read(&mut (lines.join("\r\n") + "\r\n\r\n").as_bytes())?;
@@ -299,7 +300,10 @@ mod tests {
         let door = owner.map_or(Door::Anyone, |me| {
             let mut config = pytty_core::Config::default();
             config.cluster.owner = me.into();
-            Door::owner(config)
+            Door::with_devices(config, |address, _| match address.to_string().as_str() {
+                "100.64.0.1" => Ok(()),
+                _ => Err(io::Error::other("not in the list")),
+            })
         });
         let target = target.map(|port| (None, port));
         let _ = forward(&stream, target, &door, &Machines::default());
@@ -314,7 +318,7 @@ mod tests {
         let (port, server) =
             server("HTTP/1.1 302 Found\r\nLocation: http://localhost:1/x\r\n\r\nbody");
         let me = "Host: a.ts.net:9001\r\nOrigin: https://a.ts.net:9001\r\n\
-                  Connection: keep-alive\r\nTailscale-User-Login: me\r\n";
+                  Connection: keep-alive\r\nTailscale-User-Login: me\r\nX-Forwarded-For: 100.64.0.1\r\n";
         let answer = ask(Some(port), Some("me"), me);
         assert!(answer.ends_with("Location: http://localhost:1/x\r\n\r\nbody"));
         let got = server.join().unwrap();
@@ -336,7 +340,26 @@ mod tests {
     #[test]
     fn others_do_not_get_in() {
         assert!(ask(None, Some("me"), "Host: x\r\n").starts_with("HTTP/1.1 403"));
-        let script = "Tailscale-User-Login: me\r\nSec-Fetch-Site: cross-site\r\n\
+        let me = "Tailscale-User-Login: me\r\n";
+        let device = "X-Forwarded-For: 100.64.0.1\r\n";
+        let status = |headers: &str| ask(None, Some("me"), headers)[9..12].to_owned();
+        assert_eq!(
+            status(&format!("{me}{device}")),
+            "404",
+            "in, but there is no link"
+        );
+        assert_eq!(status(me), "403", "no address");
+        assert_eq!(
+            status(&format!("{me}X-Forwarded-For: 100.64.0.2\r\n")),
+            "403",
+            "not listed"
+        );
+        assert_eq!(
+            status(&format!("Tailscale-User-Login: you\r\n{device}")),
+            "403"
+        );
+        let script = "Tailscale-User-Login: me\r\nX-Forwarded-For: 100.64.0.1\r\n\
+                      Sec-Fetch-Site: cross-site\r\n\
                       Sec-Fetch-Mode: cors\r\n";
         assert!(ask(None, Some("me"), script).starts_with("HTTP/1.1 403"));
         assert!(ask(None, None, "Host: x\r\n").starts_with("HTTP/1.1 404"));

@@ -1,14 +1,15 @@
 //! The connections of the browsers: the files of the page, and the WebSocket of each one.
 
 use std::io::{self, BufReader, Write as _};
-use std::net::{Shutdown, TcpStream};
+use std::net::{IpAddr, Shutdown, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use pytty_core::Config;
+use pytty_core::cluster::Tailscale;
 
 use crate::access::Machines;
 use crate::app::{Input, Output, Place};
@@ -22,6 +23,8 @@ use crate::{page, upload};
 /// that gives none is gone.
 const PING: Duration = Duration::from_secs(20);
 const SILENCE: Duration = Duration::from_secs(50);
+/// How long a device that got in is not checked again: a changed list counts after this.
+const DEVICE_KNOWN: Duration = Duration::from_secs(3);
 
 /// Who gets in.
 #[derive(Clone)]
@@ -31,50 +34,91 @@ pub enum Door {
     Owner(Arc<Owner>),
 }
 
+/// Whether the device at an address of the tailnet can use the page of this owner.
+type Devices = dyn Fn(IpAddr, &str) -> io::Result<()> + Send + Sync;
+
 pub struct Owner {
     config: Config,
-    /// The login that got in last.
-    known: Mutex<Option<String>>,
+    devices: Box<Devices>,
+    /// The login of the owner, as far as it is known.
+    login: Mutex<Option<String>>,
+    /// The device that got in last, and when. A page makes many requests at once.
+    device: Mutex<Option<(IpAddr, Instant)>>,
 }
 
 impl Door {
     pub fn owner(config: Config) -> Self {
-        let known = Mutex::new(None);
-        Self::Owner(Arc::new(Owner { config, known }))
+        Self::with_devices(config, |address, owner| {
+            Tailscale::default().admit_address(address, owner)
+        })
+    }
+
+    pub fn with_devices(
+        config: Config,
+        devices: impl Fn(IpAddr, &str) -> io::Result<()> + Send + Sync + 'static,
+    ) -> Self {
+        Self::Owner(Arc::new(Owner {
+            config,
+            devices: Box::new(devices),
+            login: Mutex::default(),
+            device: Mutex::default(),
+        }))
+    }
+
+    /// Before the request is read: only `tailscale serve` tells the truth in the headers.
+    pub fn check_sender(&self, stream: &TcpStream) -> io::Result<()> {
+        match self {
+            Self::Anyone => Ok(()),
+            Self::Owner(_) => pytty_core::cluster::check_sender(stream)
+                .inspect_err(|err| log::warn!("web page: a connection is refused: {err}")),
+        }
     }
 
     pub fn lets_in(&self, request: &Request) -> bool {
         match self {
             Self::Anyone => true,
-            Self::Owner(owner) => owner.is(request),
+            Self::Owner(owner) => match owner.check(request) {
+                Ok(()) => true,
+                Err(err) => {
+                    log::warn!("web page: refused: {err}");
+                    false
+                }
+            },
         }
     }
 }
 
+fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
+    value.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 impl Owner {
-    fn is(&self, request: &Request) -> bool {
-        let known = || self.known.lock().unwrap_or_else(PoisonError::into_inner);
-        if request.login().is_none() {
-            return false;
-        }
-        if known()
-            .as_deref()
-            .is_some_and(|login| request.is_from(login))
-        {
-            return true;
-        }
-        // This device can have a new user since the last time.
-        match pytty_core::cluster::owner(&self.config) {
-            Ok(owner) => {
-                let is = request.is_from(&owner);
-                *known() = Some(owner);
-                is
+    fn check(&self, request: &Request) -> io::Result<()> {
+        let login = request.login();
+        let login = login.ok_or_else(|| io::Error::other("no Tailscale login"))?;
+        let address = request.forwarded_for();
+        let address = address.ok_or_else(|| io::Error::other("no address of the device"))?;
+        let known = lock(&self.login).clone();
+        let known = known.filter(|owner| request.is_from(owner));
+        let owner = match known {
+            Some(owner) => owner,
+            // Not known yet, or this device has a new user.
+            None => {
+                let owner = pytty_core::cluster::owner(&self.config)?;
+                *lock(&self.login) = Some(owner.clone());
+                owner
             }
-            Err(err) => {
-                log::warn!("web page: nobody gets in: the owner is not known: {err}");
-                false
-            }
+        };
+        if !request.is_from(&owner) {
+            return Err(io::Error::other(format!("{login} is not the owner")));
         }
+        let last = *lock(&self.device);
+        if last.is_some_and(|(ip, at)| ip == address && at.elapsed() < DEVICE_KNOWN) {
+            return Ok(());
+        }
+        (self.devices)(address, &owner)?;
+        *lock(&self.device) = Some((address, Instant::now()));
+        Ok(())
     }
 }
 
@@ -121,6 +165,7 @@ impl Server {
         let _ = stream.set_nodelay(true);
         stream.set_read_timeout(Some(SILENCE))?;
         stream.set_write_timeout(Some(SILENCE))?;
+        self.door.check_sender(stream)?;
         let mut reader = BufReader::new(stream);
         let request = Request::read(&mut reader)?;
         if !self.door.lets_in(&request) {

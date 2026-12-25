@@ -23,7 +23,7 @@ if command -v tyttyy >/dev/null; then
   cat >> ~/.config/pytty/config.toml <<'TOML'
 [[hosts]]
 name = "main"
-transport = ["sh", "-c", "mkdir -p /tmp/main && TYTTYY_STATE_DIR=/tmp/main exec tyttyy serve"]
+transport = ["sh", "-c", "mkdir -p /tmp/main && TYTTYY_STATE_DIR=/tmp/main exec env XDG_STATE_HOME=/tmp/main tyttyy serve"]
 [[hosts]]
 name = "away"
 transport = ["false"]

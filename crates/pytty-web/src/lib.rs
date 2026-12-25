@@ -207,7 +207,10 @@ impl Web {
         let machines = Arc::new(Machines::default());
         let busy = |port: u16, err: std::io::Error| format!("port {port}: {err}");
         let door = match &settings.owner {
-            Some(_) => Door::owner(ws.config().clone()),
+            Some(_) => {
+                log::info!("web page: it lets in {}", pytty_pty::devices::describe());
+                Door::owner(ws.config().clone())
+            }
             None => Door::Anyone,
         };
         let (links, mut ports) = Links::listen(settings.links.clone(), &door, &machines)

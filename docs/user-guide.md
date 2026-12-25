@@ -1298,6 +1298,13 @@ pytty get-text --scrollback > log.txt
 
 See [scripting.md](scripting.md) for every command and the JSON protocol underneath.
 
+## Web page
+
+With **Settings > Web Page** on, pytty is also a page in the browser, for a phone or another computer
+of yours: the same machines, spaces, tabs and agents, at the same time as the windows. It answers
+only on this computer, and Tailscale brings it to your devices. [web.md](web.md) has the set-up, who gets
+in, the touches of the phone, and `pytty-headless` for a computer without a screen.
+
 ## Migrating from iTerm2
 
 ```sh
