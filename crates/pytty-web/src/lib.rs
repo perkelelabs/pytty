@@ -208,7 +208,7 @@ impl Web {
         let busy = |port: u16, err: std::io::Error| format!("port {port}: {err}");
         let door = match &settings.owner {
             Some(_) => {
-                log::info!("web page: it lets in {}", pytty_pty::devices::describe());
+                log::warn!("web page: it lets in {}", pytty_pty::devices::describe());
                 Door::owner(ws.config().clone())
             }
             None => Door::Anyone,
