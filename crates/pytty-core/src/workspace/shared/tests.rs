@@ -572,6 +572,10 @@ fn a_third_member_comes_through_the_second() {
         apps.iter().all(|app| app.connected() == 2)
     });
     settle(apps, "three tabs", 3);
+    assert_eq!(
+        x.ws.member_transport("pond"),
+        Some(vec!["tcp".to_owned(), "127.0.0.1:9092".to_owned()])
+    );
     main.quit();
     x.act(Action::NewTab);
     wait(&mut [&mut x, &mut pond], "tab without main", SOON, |apps| {

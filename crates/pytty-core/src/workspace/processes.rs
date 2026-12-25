@@ -59,7 +59,7 @@ pub(super) struct Processes {
     connection: Option<Daemon>,
     daemon_retry_after: Option<Instant>,
     /// Local panes run through `tyttyy` when `[restore] processes` is enabled.
-    local_tyttyy: bool,
+    pub(super) local_tyttyy: bool,
     /// Path to the local `tyttyy` binary, when known (for update watching).
     pub(super) local_tyttyy_program: Option<PathBuf>,
     #[cfg(unix)]

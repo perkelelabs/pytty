@@ -184,6 +184,43 @@ While dragging, the pane under the pointer highlights the half the pane would ta
 (`PaneRect::drop_side`); the drop calls `move_pane`. A change of the option emits
 `LayoutChanged`.
 
+### Views and shared spaces
+
+By default each window has its own spaces. From the first `open_view` on, or with `[cluster]`, all windows
+except the hotkey window show one set of spaces. Each keeps its own active space, tab, focus and zoom,
+and gets `LayoutChanged` when the set changes. The ids of panes, tabs, spaces and splits are the same in all.
+
+| Call | Does |
+|---|---|
+| `open_view() -> Result<WindowId>` | A view for a browser. All calls with a `WindowId` work with it. It is not in `windows()`, is not saved and has no `WindowOpened`. It starts a terminal only when there is no tab at all. |
+| `close_view(view)`, `is_view(window) -> bool` | The browser went away. No program ends. When the last tab closes, a view gets `WindowClosed` like a window. |
+| `use_view(view)` | The user types or clicks there: call it before the input. What is said of a pane, tab or space alone acts there now, and its terminals get its sizes. `set_window_focused(view, true)` does the same. |
+| `current_view() -> Option<WindowId>` | The one that the user used last. `None` when the windows have spaces of their own. |
+| `set_view_size(view, pane, size)` | The room for `pane` in `view`. The session gets it while `view` is the last used one that shows the pane, else when it becomes that. A native window can go on to call `Session::resize`. |
+
+### Several pyttys
+
+With `[cluster]` the shared set is that of all pyttys of the user ([cluster.md](cluster.md)). It starts at the end
+of `restore_on_launch`, or when the setting changes, and then needs only `poll_events`. Tabs come and go
+with `LayoutChanged` and never take the focus.
+
+| Call | Does |
+|---|---|
+| `cluster_members() -> Vec<ClusterMember { name, address, connected }>` | The others. |
+| `cluster_problem() -> Option<String>` | Why it does not work here, for people. |
+| `cluster::owner(&Config) -> io::Result<String>` | Whose devices can connect. It asks Tailscale, so not on the UI thread. |
+| `cluster::Tailscale::admit_address(ip, owner)` | Whether the device with this address can use this computer. |
+
+An app that is a device of the tailnet itself (iPhone) also has these. Without a window at launch it gets
+`WindowOpened` when the first tabs come. After the user closed the last window, `open_window` shows the
+shared tabs again.
+
+| Call | Does |
+|---|---|
+| `set_cluster_setup(ClusterSetup { listen, gate, dial, dir })` | How it reaches the others; before the restore. `Gate` says who gets in. |
+| `set_cluster_found(name, address, peers)` | What it finds out later. |
+| `cluster_accept(stream, address)` | A connection that it accepted and checked. |
+
 ### Pinned pane
 
 Show Pane in All Tabs (`pin_pane`) docks a pane at a window edge. Splitting a docked
