@@ -53,10 +53,14 @@ export async function start() {
   waiting.splice(0).forEach(frame);
 }
 
+let allStyles;
+/** All styles of the font are there, or it takes long. */
+export const styled = new Promise((resolve) => { allStyles = resolve; setTimeout(resolve, 10000); });
 /** The other styles come after the first picture, which has them made from the regular one. */
 let styles = async () => {
   styles = null;
   const found = await Promise.all(["Bold", "Italic", "BoldItalic"].map((style) => load(`AdwaitaMono-${style}`, own(`AdwaitaMono-${style}`))));
+  allStyles();
   if (found.some(Boolean)) refont();
 };
 
