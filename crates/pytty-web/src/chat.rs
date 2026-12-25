@@ -7,9 +7,7 @@ mod screen;
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::fs::{self, File};
-use std::io::{self, Read, Seek, SeekFrom};
-use std::path::{Path, PathBuf};
+use std::io::{self, Read};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -17,6 +15,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use crate::access::{Found, Machine};
 use crate::app::Output;
 
 /// How much of the end of a long conversation the page gets.
@@ -25,6 +24,10 @@ const MAX_ITEMS: usize = 400;
 /// The most characters of the input or the output of a tool.
 const MAX_TOOL: usize = 3000;
 const INTERVAL: Duration = Duration::from_millis(400);
+const OFFLINE: Duration = Duration::from_secs(3);
+
+/// The folders that Claude Code can keep its files in.
+const CLAUDE: &[&str] = &["$CLAUDE_CONFIG_DIR", "~/.claude"];
 
 /// An agent whose conversations the chat can read.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -66,7 +69,13 @@ impl Drop for Chat {
 
 impl Chat {
     /// `pid` is the agent that runs in `pane`.
-    pub fn open(pane: u64, agent: Agent, pid: u32, outputs: Sender<Output>) -> Self {
+    pub fn open(
+        pane: u64,
+        agent: Agent,
+        pid: u32,
+        machine: Arc<dyn Machine>,
+        outputs: Sender<Output>,
+    ) -> Self {
         let chat = Self {
             pane,
             agent,
@@ -84,17 +93,27 @@ impl Chat {
                     .unwrap_or_else(PoisonError::into_inner)
                     .clone();
                 // `/clear` and `/resume` give the program another conversation.
-                let path = match (agent, &id) {
-                    (Agent::Claude, _) => claude_folder().and_then(|dir| conversation(&dir, pid)),
-                    (Agent::Antigravity, _) => agy::conversation(pid),
+                let machine = &*machine;
+                let file = match (agent, &id) {
+                    (Agent::Claude, _) => conversation(machine, CLAUDE, pid),
+                    (Agent::Antigravity, _) => agy::conversation(machine, pid),
                     // The path of an id stays, and the search for it reads many folders.
                     (Agent::Codex, _) if log.path.is_some() && last == Some(id.clone()) => {
-                        log.path.clone()
+                        let path = log.path.as_deref().unwrap_or("");
+                        machine.find(&[path]).map(|mut found| found.pop())
                     }
-                    (Agent::Codex, Some(id)) => codex::conversation(id),
-                    (Agent::Codex, None) => None,
+                    (Agent::Codex, Some(id)) => codex::conversation(machine, codex::FOLDERS, id),
+                    (Agent::Codex, None) => Ok(None),
                 };
-                let new = path != log.path || last.as_ref() != Some(&id);
+                // The machine does not answer now: what the page has stays.
+                let Ok(file) = file else {
+                    std::thread::sleep(OFFLINE);
+                    continue;
+                };
+                let path = file.as_ref().map(|file| file.path.clone());
+                let size = file.map_or(0, |file| file.size);
+                // A file that is shorter was written again.
+                let new = path != log.path || last.as_ref() != Some(&id) || size < log.at;
                 if new {
                     log = Log {
                         path,
@@ -102,7 +121,7 @@ impl Chat {
                         ..Log::default()
                     };
                 }
-                let items = log.read().unwrap_or_default();
+                let items = log.read(machine, size).unwrap_or_default();
                 if new || !items.is_empty() {
                     let unknown = agent == Agent::Codex && id.is_none();
                     let value = json!({
@@ -144,39 +163,38 @@ impl Chat {
     }
 }
 
-/// The folder of an agent: from the environment, or in the home directory.
-fn folder(variable: &str, name: &str) -> Option<PathBuf> {
-    let set = std::env::var_os(variable).filter(|dir| !dir.is_empty());
-    let home = || Some(PathBuf::from(std::env::var_os("HOME")?).join(name));
-    set.map(PathBuf::from).or_else(home)
-}
-
-fn claude_folder() -> Option<PathBuf> {
-    folder("CLAUDE_CONFIG_DIR", ".claude")
+/// The first file that matches `rest` in one of `folders`.
+fn first(machine: &dyn Machine, folders: &[&str], rest: &str) -> io::Result<Option<Found>> {
+    let patterns: Vec<String> = folders.iter().map(|dir| format!("{dir}/{rest}")).collect();
+    let patterns: Vec<&str> = patterns.iter().map(String::as_str).collect();
+    Ok(machine.find(&patterns)?.into_iter().next())
 }
 
 /// The file of the conversation that the Claude Code with this `pid` has open. There is none
 /// before the first message.
-fn conversation(folder: &Path, pid: u32) -> Option<PathBuf> {
-    let session = fs::read(folder.join(format!("sessions/{pid}.json"))).ok()?;
-    let session: Value = serde_json::from_slice(&session).ok()?;
-    let id = session["sessionId"].as_str()?;
-    if !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
-        return None;
+fn conversation(machine: &dyn Machine, folders: &[&str], pid: u32) -> io::Result<Option<Found>> {
+    let Some(session) = first(machine, folders, &format!("sessions/{pid}.json"))? else {
+        return Ok(None);
+    };
+    let mut text = Vec::new();
+    let file = machine.read(&session.path, 0)?;
+    file.take(TAIL).read_to_end(&mut text)?;
+    // It can be half written.
+    let session: Value = serde_json::from_slice(&text).unwrap_or_default();
+    let Some(id) = session["sessionId"].as_str() else {
+        return Ok(None);
+    };
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        return Ok(None);
     }
     // The folder has the name of the directory where the conversation started, which is not
     // always the one of the program now.
-    let name = format!("{id}.jsonl");
-    let projects = fs::read_dir(folder.join("projects")).ok()?;
-    projects
-        .flatten()
-        .map(|project| project.path().join(&name))
-        .find(|path| path.is_file())
+    first(machine, folders, &format!("projects/*/{id}.jsonl"))
 }
 
 #[derive(Default)]
 struct Log {
-    path: Option<PathBuf>,
+    path: Option<String>,
     agent: Agent,
     /// The tools of Antigravity that wait for their result.
     waiting: VecDeque<String>,
@@ -187,20 +205,21 @@ struct Log {
 
 impl Log {
     /// The items that are new since the last call.
-    fn read(&mut self) -> io::Result<Vec<Value>> {
+    fn read(&mut self, machine: &dyn Machine, size: u64) -> io::Result<Vec<Value>> {
         let Some(path) = &self.path else {
             return Ok(Vec::new());
         };
-        let mut file = File::open(path)?;
-        let size = file.metadata()?.len();
         if size <= self.at {
             return Ok(Vec::new());
         }
         let skips = self.at == 0 && size > TAIL;
         let from = if skips { size - TAIL } else { self.at };
-        file.seek(SeekFrom::Start(from))?;
-        file.take(size - from).read_to_end(&mut self.rest)?;
-        self.at = size;
+        let file = machine.read(path, from)?;
+        let mut new = Vec::new();
+        // After an error the next look reads the same part again.
+        file.take(size - from).read_to_end(&mut new)?;
+        self.at = from + new.len() as u64;
+        self.rest.extend(new);
         if skips {
             // The first line is not whole.
             let line = self.rest.iter().position(|b| *b == b'\n');
@@ -349,6 +368,8 @@ fn entry_items(entry: &Value, items: &mut Vec<Value>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::access::tests::here;
+    use std::fs::{self, File};
     use std::io::Write as _;
 
     fn kinds(lines: &[Value]) -> Vec<String> {
@@ -400,25 +421,32 @@ mod tests {
         fs::create_dir_all(folder.join("sessions")).unwrap();
         fs::create_dir_all(folder.join("projects/-a")).unwrap();
         fs::write(folder.join("sessions/7.json"), r#"{"sessionId":"ab-1"}"#).unwrap();
-        assert_eq!(conversation(&folder, 7), None);
+        let (machine, place) = (here(), folder.to_string_lossy().into_owned());
+        let of = |pid| conversation(&*machine, &["$PYTTY_NOT_SET", &place], pid).unwrap();
+        assert_eq!(of(7), None);
         let path = folder.join("projects/-a/ab-1.jsonl");
         let line = r#"{"type":"user","message":{"content":"ä"}}"#;
         let (start, end) = line.as_bytes().split_at(36);
         let mut file = File::create(&path).unwrap();
-        assert_eq!(conversation(&folder, 7).as_deref(), Some(path.as_path()));
+        let found = of(7).unwrap();
+        assert_eq!(found.path, path.to_string_lossy());
         fs::write(folder.join("sessions/8.json"), r#"{"sessionId":"../a"}"#).unwrap();
-        assert_eq!(conversation(&folder, 8), None);
+        assert_eq!(of(8), None);
 
         let mut log = Log {
-            path: Some(path),
+            path: Some(found.path),
             ..Log::default()
         };
+        let read = |log: &mut Log| {
+            let size = fs::metadata(&path).unwrap().len();
+            log.read(&*machine, size).unwrap()
+        };
         file.write_all(start).unwrap();
-        assert!(log.read().unwrap().is_empty());
+        assert!(read(&mut log).is_empty());
         file.write_all(end).unwrap();
         file.write_all(b"\n").unwrap();
-        assert_eq!(log.read().unwrap(), [json!({ "is": "me", "text": "ä" })]);
-        assert!(log.read().unwrap().is_empty());
+        assert_eq!(read(&mut log), [json!({ "is": "me", "text": "ä" })]);
+        assert!(read(&mut log).is_empty());
         fs::remove_dir_all(folder).unwrap();
     }
 

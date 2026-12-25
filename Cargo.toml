@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "apps/windows", "apps/windows-installer", "apps/linux", "apps/web/client", "apps/web/server"]
+members = ["crates/*", "apps/windows", "apps/windows-installer", "apps/linux", "apps/headless", "apps/web/bindgen", "apps/web/client"]
 exclude = ["third_party"]
 
 [workspace.package]

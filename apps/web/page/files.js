@@ -8,26 +8,21 @@ import { S } from "./main.js";
 
 const MAX_SIZE = 100 * 1024 * 1024;
 
-async function upload(file) {
+async function upload(file, machine) {
   if (file.size > MAX_SIZE) throw new Error("it is larger than 100 MB");
-  const answer = await fetch(`/upload?name=${encodeURIComponent(file.name)}`, { method: "POST", body: file });
-  if (!answer.ok) throw new Error(`the server says ${answer.status}`);
+  const answer = await fetch(`/upload?name=${encodeURIComponent(file.name)}&machine=${encodeURIComponent(machine ?? "")}`, { method: "POST", body: file });
+  if (!answer.ok) throw new Error(await answer.text() || `the server says ${answer.status}`);
   return answer.text();
 }
 
-/** Sends the files to the computer. The answer has those that arrived: `{ name, path }`. */
-export async function uploadFiles(files) {
-  // The files go to the computer of the server, and its paths mean nothing on another machine.
-  const machine = S.machines.find((each) => each.active);
-  if (machine && machine.link !== "here") {
-    toast(`Files cannot go to ${machine.name} yet`);
-    return [];
-  }
+/** Sends the files to the machine of `pane`. The answer has those that arrived: `{ name, path }`. */
+export async function uploadFiles(files, pane = S.focus) {
+  const machine = panes.machine(pane);
   const busy = toast(files.length === 1 ? `Sending ${files[0].name}…` : `Sending ${files.length} files…`);
   const sent = [];
   for (const file of files) {
     try {
-      sent.push({ name: file.name, path: await upload(file) });
+      sent.push({ name: file.name, path: await upload(file, machine) });
     } catch (error) {
       toast(`${file.name} was not sent: ${error.message}`);
     }
@@ -38,7 +33,7 @@ export async function uploadFiles(files) {
 
 /** Sends the files and types their paths in the pane that has the focus now. */
 export async function sendFiles(files, pane = S.focus) {
-  const paths = (await uploadFiles(files)).map((file) => file.path);
+  const paths = (await uploadFiles(files, pane)).map((file) => file.path);
   // A phone ends the connection while its picker or camera covers the page.
   for (let tries = 0; paths.length && !connected() && tries < 100; tries += 1) {
     await new Promise((resolve) => { setTimeout(resolve, 200); });

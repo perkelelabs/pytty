@@ -26,6 +26,7 @@ pytty-ipc = { version = "0.1.0", path = "../../crates/pytty-ipc" }
 pytty-render = { version = "0.1.0", path = "../../crates/pytty-render" }
 pytty-text = { version = "0.1.0", path = "../../crates/pytty-text" }
 pytty-version = { version = "0.1.0", path = "../../crates/pytty-version" }
+pytty-web = { version = "0.1.0", path = "../../crates/pytty-web" }
 gtk = { package = "gtk4", version = "0.11.5", features = ["v4_22"] }
 adw = { package = "libadwaita", version = "0.9.2", features = ["v1_9"] }
 ashpd = { version = "0.13.13", default-features = false, features = ["async-io", "global_shortcuts", "gtk4"] }
@@ -51,6 +52,7 @@ assets = [
     { source = "target/release/pytty-linux", dest = "/usr/bin/pytty", mode = "755" },
     { source = "target/release/pytty-ptyd", dest = "/usr/libexec/pytty-ptyd", mode = "755" },
     { source = "target/release/build-info", dest = "/usr/share/pytty/build-info", mode = "644" },
+    { source = "target/release/web/**/*", dest = "/usr/share/pytty/web", mode = "644" },
     { source = "apps/linux/data/com.perkelelabs.PyTTY.desktop", dest = "/usr/share/applications/com.perkelelabs.PyTTY.desktop", mode = "644" },
     { source = "apps/linux/data/com.perkelelabs.PyTTY.service", dest = "/usr/share/dbus-1/services/com.perkelelabs.PyTTY.service", mode = "644" },
     { source = "apps/linux/data/com.perkelelabs.PyTTY.metainfo.xml", dest = "/usr/share/metainfo/com.perkelelabs.PyTTY.metainfo.xml", mode = "644" },
@@ -85,6 +87,7 @@ assets = [
     ["target/release/pytty-linux", "usr/bin/pytty", "755"],
     ["target/release/pytty-ptyd", "usr/libexec/pytty-ptyd", "755"],
     ["target/release/build-info", "usr/share/pytty/build-info", "644"],
+    ["target/release/web/**/*", "usr/share/pytty/web/", "644"],
     ["data/com.perkelelabs.PyTTY.desktop", "usr/share/applications/", "644"],
     ["data/com.perkelelabs.PyTTY.service", "usr/share/dbus-1/services/", "644"],
     ["data/com.perkelelabs.PyTTY.metainfo.xml", "usr/share/metainfo/", "644"],

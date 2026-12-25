@@ -473,9 +473,7 @@ const messages = {
   found,
   composer() { document.querySelector("#write textarea")?.focus(); },
   hover({ link }) { document.body.classList.toggle("on-link", link); },
-  open({ url }) {
-    if (!window.open(panes.address(url), "_blank", "noopener")) return;
-  },
+  open: ({ url, pane }) => { window.open(panes.address(url, pane), "_blank", "noopener"); },
   fullscreen() {
     if (document.fullscreenElement) { document.exitFullscreen(); return; }
     document.documentElement.requestFullscreen?.().then(() => navigator.keyboard?.lock?.()).catch(() => {});
@@ -491,6 +489,9 @@ const messages = {
 function colours() {
   const { look } = S;
   const root = document.documentElement.style;
+  // The bars go with the colours of the terminal, which can follow another screen than this one.
+  const [r, g, b] = [1, 3, 5].map((at) => parseInt(look.background.slice(at, at + 2), 16));
+  root.colorScheme = 0.3 * r + 0.59 * g + 0.11 * b < 128 ? "dark" : "light";
   root.setProperty("--term-bg", look.background);
   root.setProperty("--term-text", look.foreground);
   root.setProperty("--term-dim", look.dim);
@@ -521,6 +522,10 @@ function draw(changes) {
     });
     showHand();
     showChat();
+  }
+  if (has("focus", "server")) {
+    sessionStorage.setItem("server", S.server);
+    sessionStorage.setItem("pane", S.focus);
   }
   if (has("sequence")) {
     $("sequence").hidden = !S.sequence;
@@ -572,6 +577,11 @@ async function start() {
   shape();
   await panes.start();
   connect({
+    // After a sleep of the phone the page comes back to its pane, also when it was loaded again.
+    place() {
+      const [server, pane] = [S.server, S.focus].map((now, i) => now ?? sessionStorage.getItem(["server", "pane"][i]));
+      return server && pane ? `?server=${server}&pane=${pane}` : "";
+    },
     open() {
       $("lost").hidden = true;
       panes.forget();

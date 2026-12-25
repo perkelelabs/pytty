@@ -1,12 +1,13 @@
 //! Codex. One process of the user writes the files of all its conversations, so the program of a
 //! pane has none open. Its status line can name the conversation: `thread-id`.
 
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::io;
 
 use serde_json::{Value, json};
 
-use super::{MAX_TOOL, folder, short, text_of, tool};
+use crate::access::{Found, Machine};
+
+use super::{MAX_TOOL, first, short, text_of, tool};
 
 /// The most rows at the end of the screen that can have the status line, on a narrow screen too.
 const ROWS: usize = 8;
@@ -37,25 +38,17 @@ fn is_id(word: &str) -> bool {
         })
 }
 
-/// The file of a conversation. There is none before the first message.
-pub fn conversation(id: &str) -> Option<PathBuf> {
-    find(&folder("CODEX_HOME", ".codex")?.join("sessions"), id, 3)
-}
+/// The folders that Codex can keep its files in.
+pub const FOLDERS: &[&str] = &["$CODEX_HOME", "~/.codex"];
 
-/// The files are in folders for the year, the month and the day, where the newest is the last.
-fn find(folder: &Path, id: &str, depth: usize) -> Option<PathBuf> {
-    let entries = fs::read_dir(folder).ok()?;
-    let mut paths: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
-    paths.sort_unstable();
-    if depth > 0 {
-        return paths
-            .iter()
-            .rev()
-            .find_map(|path| find(path, id, depth - 1));
-    }
-    let end = format!("-{id}.jsonl");
-    let is_it = |path: &PathBuf| path.to_string_lossy().ends_with(&end);
-    paths.into_iter().find(is_it)
+/// The file of a conversation. There is none before the first message.
+pub fn conversation(
+    machine: &dyn Machine,
+    folders: &[&str],
+    id: &str,
+) -> io::Result<Option<Found>> {
+    // Folders for the year, the month and the day.
+    first(machine, folders, &format!("sessions/*/*/*/*-{id}.jsonl"))
 }
 
 /// The windows of the account: 300 minutes are `5h`. `reset` is in seconds since 1970.
@@ -139,6 +132,8 @@ fn say(who: &str, text: String, items: &mut Vec<Value>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::access::tests::here;
+    use std::fs;
 
     const ID: &str = "01a2a979-287c-70f0-b250-da16011ecc19";
 
@@ -159,13 +154,14 @@ mod tests {
     #[test]
     fn the_file_has_the_name_of_the_conversation() {
         let folder = std::env::temp_dir().join(format!("pytty-codex-{}", std::process::id()));
-        let day = folder.join("2026/12/24");
+        let day = folder.join("sessions/2026/12/24");
         fs::create_dir_all(&day).unwrap();
-        fs::create_dir_all(folder.join("2026/12/25")).unwrap();
-        assert_eq!(find(&folder, ID, 3), None);
+        let place = folder.to_string_lossy().into_owned();
+        let of = || conversation(&*here(), &[&place], ID).unwrap();
+        assert_eq!(of(), None);
         let path = day.join(format!("rollout-2026-12-24T21-13-39-{ID}.jsonl"));
         fs::write(&path, "").unwrap();
-        assert_eq!(find(&folder, ID, 3), Some(path));
+        assert_eq!(of().unwrap().path, path.to_string_lossy());
         fs::remove_dir_all(folder).unwrap();
     }
 

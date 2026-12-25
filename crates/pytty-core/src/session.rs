@@ -8,11 +8,11 @@
 //! through, a search worker. The UI thread only takes the terminal lock briefly: to encode
 //! input and to capture render state in [`Session::fill_frame`].
 
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
 

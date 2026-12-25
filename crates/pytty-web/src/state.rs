@@ -4,7 +4,7 @@ use pytty_core::frame_types::Attrs;
 use pytty_core::{
     Action, AgentPaneState, AgentsListRow, CellPoint, Config, ConfigOption, ConfigValue, Frame,
     KeyChord, LinkTarget, MachineLink, MouseShape, OptionKind, PaletteItem, PaletteKind, PaneId,
-    ProgramState, Progress, Rect, Session, SpaceSnapshot, TabId, TabSnapshot, WindowId, Workspace,
+    ProgramState, Progress, Rect, Session, TabId, TabSnapshot, WindowId, Workspace,
 };
 use serde_json::{Map, Value, json};
 
@@ -73,20 +73,17 @@ pub fn row(ws: &Workspace, window: WindowId) -> Vec<Place> {
     row
 }
 
-/// The other machine that `pane` is on; `None` for this computer.
-pub fn machine_of(ws: &Workspace, window: WindowId, pane: PaneId) -> Option<String> {
+/// The machine whose spaces the window shows; `None` for this computer.
+pub fn machine(ws: &Workspace, window: WindowId) -> Option<String> {
     let all = ws.spaces(window)?;
-    let has = |space: &&SpaceSnapshot| space.tabs.iter().any(|tab| panes(ws, tab).contains(&pane));
-    all.spaces.iter().find(has)?.machine.clone()
+    all.spaces.get(all.active_space)?.machine.clone()
 }
 
-/// Whether the program of a pane runs on this computer.
-pub fn is_here(ws: &Workspace, window: WindowId, pane: PaneId) -> bool {
-    let all = ws.spaces(window);
-    all.is_some_and(|all| {
-        let mut here = all.spaces.iter().filter(|space| space.machine.is_none());
-        here.any(|space| space.tabs.iter().any(|tab| panes(ws, tab).contains(&pane)))
-    })
+/// The machine that the program of `pane` runs on; `None` for this computer. The machine of its
+/// space can be another one: `pytty new-tab --host` in a window without a machines list.
+pub fn machine_of(ws: &Workspace, pane: PaneId) -> Option<String> {
+    let (host, _) = ws.session(pane)?.tyttyy_identity()?;
+    (host != "local").then_some(host)
 }
 
 /// Everything around the panes.
@@ -264,6 +261,10 @@ pub fn pane(ws: &Workspace, pane: PaneId, frame: Option<&Frame>) -> Value {
         "agent": agent.as_ref().map(|a| &a.name), "state": mark(ws.pane_state(pane)),
     });
     if let Some(session) = ws.session(pane) {
+        // Another view can give the pane its size.
+        let size = session.size();
+        out["machine"] = json!(machine_of(ws, pane));
+        out["grid"] = json!([size.cols, size.rows]);
         if let Some(frame) = frame {
             out["links"] = links(session, frame);
         }

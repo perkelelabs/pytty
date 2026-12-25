@@ -387,6 +387,15 @@ on_exit = "shell"
 | `agent_programs` | list of strings | `["claude", "codex", "agy", "antigravity", "pi", "opencode"]` | Foreground program names that make a pane an agent pane. A pane whose program reports its state (OSC 7501) or a status (OSC 21337) is an agent pane also without its name here. Names match exactly (on Windows, case and a final `.exe` are optional), and on macOS the name of the file that runs or the name that started the program (the `claude` of the installer runs a file `2.1.345`; the Homebrew cask of `agy` runs `antigravity`). Linux keeps only the first 15 characters of a program name, so a longer name never matches there. Empty: only the reports make agent panes. |
 | `navigation_follows` | bool | `false` | In navigation mode (`navigate_sidebar`), show each space and agent pane while the selection moves; Esc goes back to the pane where the mode started. Off: the window changes only at Enter. An agent pane of another window shows only at Enter. |
 
+## `[web]` Web Page
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `enabled` | bool | `false` | Show this pytty as a web page, for a phone or another computer. It answers only on this computer, at `127.0.0.1`; `tailscale serve` brings it to your other devices. Only you get in: the page is a shell on this computer. |
+| `port` | integer, 1 to 65535 | `9090` | The port of the web page. |
+| `link_ports` | string | `""` | Ports for links to servers on this computer and on the other machines, such as `9001-9008`: a link to `http://127.0.0.1:3000` in a terminal then opens in the browser through one of them. `tailscale serve` must bring out each one with the same number. Empty: such links do not open. |
+| `agent` | string | `""` | The command of the New Agent button of the page, such as `claude`. It runs in your shell on the machine that the page shows. Empty: no button. |
+
 ## Commands
 
 `terminal.command` and the `command` of a profile are lists: the program, then its

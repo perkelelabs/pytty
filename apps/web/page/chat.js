@@ -30,11 +30,7 @@ const tools = new Map();
 const AGENTS = { claude: "Claude", codex: "Codex", agy: "Antigravity", antigravity: "Antigravity" };
 const agentName = () => AGENTS[focusedPane()?.agent];
 
-/** Only those of its own computer. */
-function hasChat() {
-  const machine = S.machines.find((each) => each.active);
-  return !!agentName() && (!machine || machine.link === "here");
-}
+const hasChat = () => !!agentName();
 
 export function chatButton() {
   if (!hasChat()) return null;

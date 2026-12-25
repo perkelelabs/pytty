@@ -12,7 +12,8 @@
 #   scripts/linux.sh test-as-user [cargo args] tests as a user that is not root (default: the
 #                                             restore tests of pytty-core)
 #   scripts/linux.sh cargo <args>             any cargo command
-#   scripts/linux.sh web                      the web version (docs/web.md) -> build/web/
+#   scripts/linux.sh web                      the files of the web page (docs/web.md) -> build/web/
+#   scripts/linux.sh headless                 pytty without a window (docs/web.md) -> build/headless/
 #   scripts/linux.sh shell                    interactive shell in the container
 #   scripts/linux.sh package [rpm|deb|flatpak] .rpm (Fedora 44), .deb (Ubuntu 26.04), .flatpak
 #                                             into build/linux/packages, install-tested
@@ -51,6 +52,7 @@ image() {
 # mounts at /src, so two worktrees that build at the same time need a volume each:
 # PYTTY_TARGET_VOLUME names it.
 TARGET_VOLUME="${PYTTY_TARGET_VOLUME:-pytty-target}"
+DEB_VOLUME="$TARGET_VOLUME-deb"
 # The Flatpak build state and the Flatpak installation of `package flatpak`, for the same
 # reason: PYTTY_FLATPAK_VOLUME and PYTTY_FLATPAK_SYSTEM_VOLUME name them.
 FLATPAK_VOLUME="${PYTTY_FLATPAK_VOLUME:-pytty-flatpak}"
@@ -100,9 +102,12 @@ case "$cmd" in
     build) run cargo build -p pytty-linux -p pytty-ptyd "$@" ;;
     test) run bash -c 'cargo test --workspace "$@" && desktop-file-validate apps/linux/data/*.desktop' _ "$@" ;;
     cargo) run cargo "$@" ;;
-    web)
-        # The page and its server, out of the target volume.
-        run bash -c 'apps/web/build.sh && mkdir -p build && rm -rf build/web && cp -r "$CARGO_TARGET_DIR/web" build/web'
+    web) run apps/web/build.sh build/web ;;
+    headless)
+        run apps/web/build.sh build/headless/share/pytty/web
+        # On the oldest system that it is for, so that its libraries are there.
+        build_image linux-deb.Dockerfile pytty-linux-deb:dev
+        IMAGE=pytty-linux-deb:dev TARGET_VOLUME="$DEB_VOLUME" run docker/headless.sh
         ;;
     test-as-user)
         # Tests run as a non-root user: built as root, run as a user of their own; only
@@ -125,11 +130,12 @@ case "$cmd" in
         # Only a package needs a version: other runs show `dev`, and a commit builds nothing again.
         export PYTTY_GIT_DESCRIBE="${PYTTY_GIT_DESCRIBE-$(git_describe)}"
         for kind in ${1:-rpm deb}; do
+            [[ "$kind" == flatpak ]] || run apps/web/build.sh build/web
             case "$kind" in
                 rpm) run docker/package.sh rpm ;;
                 deb)
                     build_image linux-deb.Dockerfile pytty-linux-deb:dev
-                    IMAGE=pytty-linux-deb:dev TARGET_VOLUME=pytty-target-deb run docker/package.sh deb
+                    IMAGE=pytty-linux-deb:dev TARGET_VOLUME="$DEB_VOLUME" run docker/package.sh deb
                     ;;
                 flatpak)
                     # Offline sources follow Cargo.lock, which changes often: refresh first.
@@ -192,7 +198,7 @@ case "$cmd" in
         run bash -c "cargo build --release -p pytty-linux -p pytty-ptyd && docker/bench.sh /src/$out"
         ;;
     *)
-        sed -n '2,18p' "$0"
+        sed -n '2,19p' "$0"
         exit 2
         ;;
 esac

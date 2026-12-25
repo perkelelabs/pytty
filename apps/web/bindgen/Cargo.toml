@@ -1,0 +1,16 @@
+[package]
+name = "pytty-web-bindgen"
+description = "Writes the JavaScript for the renderer of the web page"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+# As a program of the workspace and not as `wasm-bindgen` from outside: Cargo.lock then keeps it at
+# the version of the crate that the renderer uses, and the Flatpak builds it without a network.
+[dependencies]
+wasm-bindgen-cli-support = "0.2"
+
+[lints]
+workspace = true

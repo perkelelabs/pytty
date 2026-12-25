@@ -1,0 +1,14 @@
+# A systemd user unit for pytty without a window (docs/web.md#on-a-server). The files of
+# `just web build` are in /usr/local/lib/pytty.
+[Unit]
+Description=pytty without a window
+
+[Service]
+ExecStart=/usr/local/lib/pytty/bin/pytty-headless
+# The programs of the panes stay when pytty restarts, also those of its own daemon.
+KillMode=process
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=default.target

@@ -1,19 +1,26 @@
-//! Web servers of this computer for the browser. A program in a pane says `http://127.0.0.1:8094/`,
+//! Web servers of the machines for the browser. A program in a pane says `http://127.0.0.1:8094/`,
 //! and that address is another computer for the browser. So the page opens `/open?url=...`, which
-//! gives the port one of the ports of `--links` and sends the browser there: `tailscale serve`
-//! brings each of them to the tailnet, and the requests go on to the local port.
+//! gives the server one of the ports of `[web] link_ports` and sends the browser there:
+//! `tailscale serve` brings each of them to the tailnet, and the requests go on to the port of the
+//! machine.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::{Ipv4Addr, Ipv6Addr, Shutdown, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, Shutdown, TcpStream};
 use std::ops::RangeInclusive;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use crate::access::{Machines, Side};
 use crate::http::{Request, respond};
+use crate::port::Port;
+use crate::server::Door;
 
 const MAX_HEAD: u64 = 64 << 10;
 
-/// The ports for links, each with the local port that it shows. The one used last is at the end.
-pub struct Links(Mutex<Vec<(u16, Option<u16>)>>);
+/// A server on a machine.
+type Target = (Option<String>, u16);
+
+/// The ports for links, each with the server that it shows. The one used last is at the end.
+pub struct Links(Mutex<Vec<(u16, Option<Target>)>>);
 
 /// The local port and the rest of an address of this computer.
 fn local(url: &str) -> Option<(u16, &str)> {
@@ -31,46 +38,44 @@ fn local(url: &str) -> Option<(u16, &str)> {
 }
 
 impl Links {
-    /// Listens on `ports` for `owner`; `None` lets anyone in.
+    /// Listens on `ports` for those that `door` lets in. An error has its port.
     pub fn listen(
         ports: Option<RangeInclusive<u16>>,
-        owner: Option<String>,
-    ) -> io::Result<Arc<Self>> {
-        let table = ports.into_iter().flatten().map(|port| (port, None));
+        door: &Door,
+        machines: &Arc<Machines>,
+    ) -> Result<(Arc<Self>, Vec<Port>), (u16, io::Error)> {
+        let ports: Vec<u16> = ports.into_iter().flatten().collect();
+        let table = ports.iter().map(|port| (*port, None));
         let links = Arc::new(Self(Mutex::new(table.collect())));
-        let ports: Vec<u16> = links.table().iter().map(|(port, _)| *port).collect();
-        for port in ports {
-            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
-            let (links, owner) = (links.clone(), owner.clone());
-            std::thread::spawn(move || {
-                for stream in listener.incoming().flatten() {
-                    let (links, owner) = (links.clone(), owner.clone());
-                    std::thread::spawn(move || {
-                        let target = links.target(port);
-                        if let Err(err) = forward(&stream, target, owner.as_deref()) {
-                            log::debug!("link port {port}: {err}");
-                        }
-                    });
+        let listen = |port: u16| {
+            let (links, door, machines) = (links.clone(), door.clone(), machines.clone());
+            let serve = move |stream: TcpStream| {
+                let target = links.target(port);
+                if let Err(err) = forward(&stream, target, &door, &machines) {
+                    log::debug!("link port {port}: {err}");
                 }
-            });
-        }
-        Ok(links)
+            };
+            Port::listen(port, serve).map_err(|err| (port, err))
+        };
+        let listening = ports.into_iter().map(listen).collect::<Result<_, _>>()?;
+        Ok((links, listening))
     }
 
-    fn table(&self) -> std::sync::MutexGuard<'_, Vec<(u16, Option<u16>)>> {
+    fn table(&self) -> std::sync::MutexGuard<'_, Vec<(u16, Option<Target>)>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn target(&self, port: u16) -> Option<u16> {
+    fn target(&self, port: u16) -> Option<Target> {
         let table = self.table();
-        table.iter().find(|(p, _)| *p == port).and_then(|(_, t)| *t)
+        let found = table.iter().find(|(p, _)| *p == port);
+        found.and_then(|(_, target)| target.clone())
     }
 
-    /// The port of `--links` that shows the local port `target`: the same one each time, else the
-    /// one that nobody asked for the longest.
-    fn port_for(&self, target: u16) -> Option<u16> {
+    /// The port for links that shows `target`: the same one each time, else the one that nobody
+    /// asked for the longest.
+    fn port_for(&self, target: Target) -> Option<u16> {
         let mut table = self.table();
-        let index = table.iter().position(|(_, t)| *t == Some(target));
+        let index = table.iter().position(|(_, t)| t.as_ref() == Some(&target));
         let index = index.or_else(|| table.iter().position(|(_, t)| t.is_none()));
         let index = index.or((!table.is_empty()).then_some(0))?;
         let (port, _) = table.remove(index);
@@ -81,13 +86,14 @@ impl Links {
     /// `/open`: sends the browser to the address of the request.
     pub fn open(&self, stream: &TcpStream, request: &Request) -> io::Result<()> {
         let found = local(request.query("url"));
-        let place = found.and_then(|(target, path)| Some((self.port_for(target)?, path)));
+        let machine = request.machine().map(str::to_owned);
+        let place = found.and_then(|(port, path)| Some((self.port_for((machine, port))?, path)));
         let Some((port, path)) = place else {
             return respond(
                 stream,
                 "404 Not Found",
                 &[],
-                b"Not an address of this computer.\n",
+                b"Not an address of a server here, or no ports for links: [web] link_ports.\n",
             );
         };
         let host = request.header("host").unwrap_or("localhost");
@@ -180,17 +186,22 @@ fn for_browser(lines: &[String], target: u16) -> String {
     out + "\r\n"
 }
 
-fn forward(stream: &TcpStream, target: Option<u16>, owner: Option<&str>) -> io::Result<()> {
+fn forward(
+    stream: &TcpStream,
+    target: Option<Target>,
+    door: &Door,
+    machines: &Machines,
+) -> io::Result<()> {
     let mut reader = BufReader::new(stream);
     let lines = head(&mut reader)?;
     let request = Request::read(&mut (lines.join("\r\n") + "\r\n\r\n").as_bytes())?;
     // Another site can show a link, but its scripts cannot use the server behind it.
     let strange = request.header("sec-fetch-site") == Some("cross-site")
         && request.header("sec-fetch-mode") != Some("navigate");
-    if owner.is_some_and(|owner| !request.is_from(owner)) || strange {
+    if !door.lets_in(&request) || strange {
         return respond(stream, "403 Forbidden", &[], b"This is not your pytty.\n");
     }
-    let Some(target) = target else {
+    let Some((machine, target)) = target else {
         return respond(
             stream,
             "404 Not Found",
@@ -198,26 +209,36 @@ fn forward(stream: &TcpStream, target: Option<u16>, owner: Option<&str>) -> io::
             b"Open the link in pytty again.\n",
         );
     };
-    let server = TcpStream::connect((Ipv4Addr::LOCALHOST, target))
-        .or_else(|_| TcpStream::connect((Ipv6Addr::LOCALHOST, target)));
-    let Ok(server) = server else {
-        let text = format!("Nothing answers on port {target}. Does the program still run?\n");
-        return respond(stream, "502 Bad Gateway", &[], text.as_bytes());
+    let Some(server) = machines.get(machine.as_deref()) else {
+        return respond(
+            stream,
+            "502 Bad Gateway",
+            &[],
+            b"The machine is not there.\n",
+        );
     };
-    (&server).write_all(for_target(&lines, target).as_bytes())?;
+    let server = match server.connect(target) {
+        Ok(server) => server,
+        Err(err) => {
+            let text = format!("Nothing answers on port {target}: {err}\n");
+            return respond(stream, "502 Bad Gateway", &[], text.as_bytes());
+        }
+    };
+    let server = &*server;
+    Side(server).write_all(for_target(&lines, target).as_bytes())?;
     std::thread::scope(|scope| {
         scope.spawn(|| {
-            let _ = io::copy(&mut reader, &mut &server);
-            let _ = server.shutdown(Shutdown::Write);
+            let _ = io::copy(&mut reader, &mut Side(server));
+            server.end();
         });
-        let mut answer = BufReader::new(&server);
+        let mut answer = BufReader::new(Side(server));
         let result = head(&mut answer).and_then(|lines| {
             let mut to_browser = stream;
             to_browser.write_all(for_browser(&lines, target).as_bytes())?;
             io::copy(&mut answer, &mut to_browser)
         });
         let _ = stream.shutdown(Shutdown::Both);
-        let _ = server.shutdown(Shutdown::Both);
+        server.close();
         result.map(drop)
     })
 }
@@ -225,6 +246,7 @@ fn forward(stream: &TcpStream, target: Option<u16>, owner: Option<&str>) -> io::
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::TcpListener;
 
     #[test]
     fn addresses_of_this_computer() {
@@ -246,12 +268,14 @@ mod tests {
     #[test]
     fn a_target_keeps_its_port_and_the_oldest_goes() {
         let links = Links(Mutex::new(vec![(1, None), (2, None)]));
-        assert_eq!(links.port_for(80), Some(1));
-        assert_eq!(links.port_for(81), Some(2));
-        assert_eq!(links.port_for(80), Some(1));
-        assert_eq!(links.port_for(82), Some(2), "81 was used before 80");
-        assert_eq!((links.target(1), links.target(2)), (Some(80), Some(82)));
-        assert_eq!(Links(Mutex::new(Vec::new())).port_for(80), None);
+        let there = |port| (Some("main".to_owned()), port);
+        assert_eq!(links.port_for((None, 80)), Some(1));
+        assert_eq!(links.port_for(there(80)), Some(2), "another machine");
+        assert_eq!(links.port_for((None, 80)), Some(1));
+        assert_eq!(links.port_for((None, 82)), Some(2), "the oldest goes");
+        assert_eq!(links.target(1), Some((None, 80)));
+        assert_eq!(links.target(2), Some((None, 82)));
+        assert_eq!(Links(Mutex::new(Vec::new())).port_for((None, 80)), None);
     }
 
     /// A server that keeps what it gets and gives `answer`.
@@ -272,7 +296,9 @@ mod tests {
         let mut browser = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let (stream, _) = listener.accept().unwrap();
         write!(browser, "GET /a HTTP/1.1\r\n{headers}\r\n").unwrap();
-        let _ = forward(&stream, target, owner);
+        let door = owner.map_or(Door::Anyone, |me| Door::Owner(Some(me.into())));
+        let target = target.map(|port| (None, port));
+        let _ = forward(&stream, target, &door, &Machines::default());
         drop(stream);
         let mut answer = String::new();
         browser.read_to_string(&mut answer).unwrap();

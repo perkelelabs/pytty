@@ -186,6 +186,7 @@ mod tests {
                 "link",
                 &[
                     "links.open",
+                    "web.link_ports",
                     "terminal.cursor_blink",
                     "links.editor",
                     "links.editor_in_terminal",

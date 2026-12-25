@@ -1412,7 +1412,7 @@ manager keeps running: run `loginctl enable-linger` once if you want that.
 ### Terminals opened elsewhere
 
 With **Show terminals opened elsewhere** (`restore.show_new_sessions`, off by default) a terminal
-that starts in the [web version](web.md) or in pytty on another computer gets a tab here too. This
+that starts in pytty on another computer, or on its [web page](web.md), gets a tab here too. This
 is for the `tyttyy` sessions of this computer and of the `[[hosts]]`, also for those that run when
 pytty starts. The tab opens in the background, with the other terminals of its machine.
 

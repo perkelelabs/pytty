@@ -62,6 +62,11 @@ impl Request {
         found.map_or("", |(_, value)| value)
     }
 
+    /// The machine that the request is for; `None` for this computer.
+    pub fn machine(&self) -> Option<&str> {
+        Some(self.query("machine")).filter(|name| !name.is_empty())
+    }
+
     /// Whether the request comes from `owner`. `tailscale serve` sets the login header itself
     /// and removes one that a client sends; without it (a tagged device, Funnel) nobody gets in.
     pub fn is_from(&self, owner: &str) -> bool {

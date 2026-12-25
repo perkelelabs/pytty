@@ -1,5 +1,5 @@
 //! Files that the browser sends: a photo of the phone, or a file dropped on the page. They go to
-//! the state directory, and the page then types their paths in the pane.
+//! the state directory of the machine of the pane, and the page then types their paths in the pane.
 
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, Read};
@@ -10,6 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 
+use crate::access::Machines;
 use crate::http::{Request, respond};
 
 const MAX_SIZE: u64 = 100 << 20;
@@ -43,7 +44,7 @@ fn clean(folder: &Path) {
     }
 }
 
-fn store(folder: &Path, name: &str, body: &mut impl Read, size: u64) -> io::Result<PathBuf> {
+fn store(folder: &Path, name: &str, body: &mut dyn Read, size: u64) -> io::Result<PathBuf> {
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
     let place = folder.join(format!("{:x}", now.unwrap_or_default().as_nanos()));
     let mut builder = DirBuilder::new();
@@ -72,8 +73,23 @@ fn store(folder: &Path, name: &str, body: &mut impl Read, size: u64) -> io::Resu
     }
 }
 
-/// `POST /upload?name=<name>` with the file as its body. The answer is the path of the file.
-pub fn receive(stream: &TcpStream, request: &Request, body: &mut impl Read) -> io::Result<()> {
+/// Keeps a file of the browser on this computer.
+pub fn keep(name: &str, body: &mut dyn Read, size: u64) -> io::Result<String> {
+    let folder = pytty_core::Config::state_dir().ok_or(io::ErrorKind::NotFound)?;
+    let folder = folder.join("web-files");
+    clean(&folder);
+    let path = store(&folder, name, body, size)?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
+/// `POST /upload?name=<name>&machine=<name>` with the file as its body. The answer is the path
+/// of the file on the machine; without a machine it goes to this computer.
+pub fn receive(
+    stream: &TcpStream,
+    request: &Request,
+    body: &mut impl Read,
+    machines: &Machines,
+) -> io::Result<()> {
     if !request.is_same_origin() {
         return respond(stream, "403 Forbidden", &[], b"");
     }
@@ -84,19 +100,17 @@ pub fn receive(stream: &TcpStream, request: &Request, body: &mut impl Read) -> i
     if size > MAX_SIZE {
         return respond(stream, "413 Content Too Large", &[], b"");
     }
-    let Some(folder) = pytty_core::Config::state_dir().map(|dir| dir.join("web-files")) else {
-        return respond(stream, "500 Internal Server Error", &[], b"");
+    let text = [("Content-Type", "text/plain; charset=utf-8")];
+    let Some(machine) = machines.get(request.machine()) else {
+        return respond(stream, "404 Not Found", &text, b"the machine is not there");
     };
-    clean(&folder);
-    let path = match store(&folder, request.query("name"), body, size) {
-        Ok(path) => path,
+    match machine.put(request.query("name"), &mut body.take(size), size) {
+        Ok(path) => respond(stream, "200 OK", &text, path.as_bytes()),
         Err(err) => {
-            eprintln!("a file from the browser is not saved: {err}");
-            return respond(stream, "500 Internal Server Error", &[], b"");
+            log::warn!("a file from the browser is not saved: {err}");
+            respond(stream, "502 Bad Gateway", &text, err.to_string().as_bytes())
         }
-    };
-    let kind = [("Content-Type", "text/plain; charset=utf-8")];
-    respond(stream, "200 OK", &kind, path.to_string_lossy().as_bytes())
+    }
 }
 
 #[cfg(test)]

@@ -159,29 +159,53 @@ function newSlot() {
   return { box, canvas, veil, links, bar: null, screen: null, size: "" };
 }
 
-/** The address that opens a link of the server: its own computer is another one for the browser. */
-export function address(url) {
+/** The machine that a pane is on; `null` for the computer of the server. */
+export const machine = (pane) => layout.panes.find((each) => each.id === pane)?.machine ?? null;
+
+/** The address that opens a link in `pane`: its 127.0.0.1 is another computer for the browser. */
+export function address(url, pane) {
   const local = /^http:\/\/(localhost|[^/:]*\.localhost|127(\.\d+){3}|0\.0\.0\.0|\[::1?\])([:/?#]|$)/i.test(url);
-  return local ? `/open?url=${encodeURIComponent(url)}` : url;
+  return local ? `/open?url=${encodeURIComponent(url)}&machine=${encodeURIComponent(machine(pane) ?? "")}` : url;
 }
 
-function showLinks(slot, links) {
-  const key = JSON.stringify([links, slot.top, look.padding, cell, scale]);
+function showLinks(slot, links, pane) {
+  const key = JSON.stringify([links, slot.top, look.padding, cell, scale, slot.fit]);
   if (slot.linkKey === key) return;
   slot.linkKey = key;
-  const [cw, ch] = cellSize();
+  const [cw, ch] = cellSize().map((v) => v * slot.fit);
+  const pad = look.padding * slot.fit;
   slot.links.replaceChildren(...(links ?? []).flatMap(({ url, cells }) =>
     cells.map(([row, first, last]) => {
-      const link = el("a.link", { href: address(url), target: "_blank", rel: "noopener", ariaLabel: url, draggable: false });
+      const link = el("a.link", { href: address(url, pane), target: "_blank", rel: "noopener", ariaLabel: url, draggable: false });
       Object.assign(link.style, {
-        left: `${look.padding + first * cw}px`, top: `${slot.top + look.padding + row * ch}px`,
+        left: `${pad + first * cw}px`, top: `${slot.top + pad + row * ch}px`,
         width: `${(last - first + 1) * cw}px`, height: `${ch}px`,
       });
       return link;
     })));
 }
 
+let again = 0;
+/** A terminal has one size, the one of the window that was used last. In another window it can be
+ * too large for its place, and then shows smaller. The answer is the size in device pixels, or
+ * `null` when it fits. For a moment after a change of this window it is the old size: no jump. */
+function misfit(slot, pane, room) {
+  const size = pane.grid?.map((cells, i) => Math.ceil(cells * cell[i] + 2 * Math.round(look.padding * scale)));
+  if (!size || pane.strip || size.every((length, i) => length <= room[i])) {
+    slot.since = 0;
+    return null;
+  }
+  slot.since ||= performance.now();
+  const wait = 300 - (performance.now() - slot.since);
+  if (wait <= 0) return size;
+  clearTimeout(again);
+  again = setTimeout(() => arrange(...arranged), wait + 5);
+  return null;
+}
+
+let arranged = null;
 export function arrange(now, focus, actions) {
+  arranged = [now, focus, actions];
   layout = now;
   const box = $("panes");
   const shown = new Set(now.panes.map((pane) => pane.id));
@@ -191,11 +215,6 @@ export function arrange(now, focus, actions) {
     slot.box.remove();
     spare.push(slot);
   }
-  // A window of another size than the last used one shows the same picture, smaller.
-  const [width, height] = now.size ?? [box.clientWidth, box.clientHeight];
-  const fit = Math.min(1, box.clientWidth / width, box.clientHeight / height);
-  box.style.transform = fit < 0.999 ? `scale(${fit})` : "";
-  box.style.transformOrigin = "0 0";
   const near = now.one ? now.order : null;
   const many = !now.one && now.panes.filter((pane) => !pane.strip).length > 1;
   for (const pane of now.panes) {
@@ -221,10 +240,12 @@ export function arrange(now, focus, actions) {
     slot.box.className = `pane${pane.strip ? ` strip ${pane.strip}` : ""}`;
     slot.canvas.hidden = !!pane.strip;
     slot.canvas.style.top = `${slot.top}px`;
-    slot.canvas.style.width = `${w}px`;
-    slot.canvas.style.height = `${h - slot.top}px`;
     slot.canvas.style.cursor = pane.pointer ?? "text";
-    const size = [Math.round(w * scale), Math.round((h - slot.top) * scale)].map((v) => Math.max(1, v));
+    const room = [Math.round(w * scale), Math.round((h - slot.top) * scale)].map((v) => Math.max(1, v));
+    const size = misfit(slot, pane, room) ?? room;
+    slot.fit = Math.min(1, room[0] / size[0], room[1] / size[1]);
+    slot.canvas.style.width = `${(size[0] / scale) * slot.fit}px`;
+    slot.canvas.style.height = `${(size[1] / scale) * slot.fit}px`;
     if (slot.width !== size[0] || slot.height !== size[1]) {
       [slot.width, slot.height] = size;
       dirty.add(pane.id);
@@ -235,7 +256,7 @@ export function arrange(now, focus, actions) {
     slot.veil.hidden = !many || slot.focused || !!pane.strip;
     slot.veil.style.top = `${slot.top}px`;
     slot.veil.style.opacity = look?.inactive ?? 0;
-    showLinks(slot, pane.links);
+    showLinks(slot, pane.links, pane.id);
     bar(slot, pane, now.bars || !!pane.strip, actions);
   }
   dividers(now.dividers);
@@ -310,6 +331,7 @@ export function cursorPlace(id) {
   const at = contents.get(id)?.cursor();
   if (!slot || !at?.length) return null;
   const area = slot.canvas.getBoundingClientRect();
-  const [cw, ch] = cellSize();
-  return { x: area.left + look.padding + at[0] * cw, y: area.top + look.padding + at[1] * ch, height: ch };
+  const [cw, ch] = cellSize().map((v) => v * slot.fit);
+  const pad = look.padding * slot.fit;
+  return { x: area.left + pad + at[0] * cw, y: area.top + pad + at[1] * ch, height: ch };
 }

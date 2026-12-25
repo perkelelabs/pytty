@@ -1,53 +1,35 @@
 //! Antigravity CLI. It keeps a file open whose name has the id of the conversation.
 
 use std::collections::VecDeque;
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::io;
 
 use serde_json::{Map, Value, json};
+
+use crate::access::{Found, Machine};
 
 use super::{MAX_TOOL, about, short, tool};
 
 /// The file of the conversation that the program with this `pid` has open. There is none before
 /// the first message.
-pub fn conversation(pid: u32) -> Option<PathBuf> {
-    let logs = open_files(pid).into_iter().filter_map(|path| log_of(&path));
-    let written = logs.filter_map(|path| Some((fs::metadata(&path).ok()?.modified().ok()?, path)));
-    written.max().map(|(_, path)| path)
+pub fn conversation(machine: &dyn Machine, pid: u32) -> io::Result<Option<Found>> {
+    let open = machine.open_files(pid)?;
+    let logs: Vec<String> = open.iter().filter_map(|path| log_of(path)).collect();
+    if logs.is_empty() {
+        return Ok(None);
+    }
+    let logs: Vec<&str> = logs.iter().map(String::as_str).collect();
+    let found = machine.find(&logs)?;
+    Ok(found.into_iter().max_by_key(|file| file.modified_ms))
 }
 
 /// `<data>/presence/<id>.lock` is open while the program shows a conversation.
-fn log_of(open: &Path) -> Option<PathBuf> {
-    let folder = open.parent()?;
-    if open.extension()? != "lock" || folder.file_name()? != "presence" {
-        return None;
-    }
-    let brain = folder.parent()?.join("brain").join(open.file_stem()?);
-    Some(brain.join(".system_generated/logs/transcript.jsonl"))
-}
-
-#[cfg(target_os = "linux")]
-fn open_files(pid: u32) -> Vec<PathBuf> {
-    let files = fs::read_dir(format!("/proc/{pid}/fd"));
-    let files = files.into_iter().flatten().flatten();
-    files.filter_map(|f| fs::read_link(f.path()).ok()).collect()
-}
-
-#[cfg(target_os = "macos")]
-fn open_files(pid: u32) -> Vec<PathBuf> {
-    let pid = pid.to_string();
-    let output = std::process::Command::new("/usr/sbin/lsof")
-        .args(["-n", "-P", "-Fn", "-p", &pid])
-        .output();
-    let output = output.map(|output| output.stdout).unwrap_or_default();
-    let lines = String::from_utf8_lossy(&output);
-    let names = lines.lines().filter_map(|line| line.strip_prefix('n'));
-    names.map(PathBuf::from).collect()
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn open_files(_pid: u32) -> Vec<PathBuf> {
-    Vec::new()
+fn log_of(open: &str) -> Option<String> {
+    let (folder, name) = open.rsplit_once('/')?;
+    let id = name.strip_suffix(".lock")?;
+    let data = folder.strip_suffix("/presence")?;
+    // A `*` would be a pattern.
+    let log = format!("{data}/brain/{id}/.system_generated/logs/transcript.jsonl");
+    (!log.contains('*')).then_some(log)
 }
 
 /// Adds what an entry of the file shows in the chat. The results come in the order of the tools
@@ -117,24 +99,26 @@ mod tests {
     #[test]
     fn the_open_file_names_the_conversation() {
         let log = "/h/agy/brain/ab-1/.system_generated/logs/transcript.jsonl";
-        let of = |path: &str| log_of(Path::new(path));
-        assert_eq!(of("/h/agy/presence/ab-1.lock"), Some(PathBuf::from(log)));
-        assert_eq!(of("/h/agy/conversations/ab-1.db"), None);
-        assert_eq!(of("/dev/null"), None);
+        assert_eq!(log_of("/h/agy/presence/ab-1.lock").as_deref(), Some(log));
+        assert_eq!(log_of("/h/agy/conversations/ab-1.db"), None);
+        assert_eq!(log_of("/dev/null"), None);
     }
 
     #[cfg(target_os = "linux")]
     #[test]
     fn the_log_of_a_running_program() {
+        use crate::access::tests::here;
+        use std::fs;
         let folder = std::env::temp_dir().join(format!("pytty-agy-{}", std::process::id()));
         let logs = folder.join("brain/ab-1/.system_generated/logs");
         fs::create_dir_all(&logs).unwrap();
         fs::create_dir_all(folder.join("presence")).unwrap();
         let _lock = fs::File::create(folder.join("presence/ab-1.lock")).unwrap();
-        assert_eq!(conversation(std::process::id()), None);
+        let of = || conversation(&*here(), std::process::id()).unwrap();
+        assert_eq!(of(), None);
         let log = logs.join("transcript.jsonl");
         fs::write(&log, "").unwrap();
-        assert_eq!(conversation(std::process::id()), Some(log));
+        assert_eq!(of().unwrap().path, log.to_string_lossy());
         fs::remove_dir_all(folder).unwrap();
     }
 
