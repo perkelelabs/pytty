@@ -83,10 +83,15 @@ pub fn serve(stream: &TcpStream, request: &Request, folder: &Path) -> io::Result
     let Some((path, source, tag, zip)) = found else {
         return respond(stream, "404 Not Found", &[], b"");
     };
+    // The browser asks each time if its copy is the current one. Not for the icons: they would be
+    // away while it asks, or when the page draws one without a connection.
+    let cache = match request.path.starts_with("/icons/") {
+        true => "private, max-age=604800",
+        false => "no-cache",
+    };
     let mut headers = vec![
         ("Content-Type", kind(&path)),
-        // The browser asks each time if its copy is the current one.
-        ("Cache-Control", "no-cache"),
+        ("Cache-Control", cache),
         ("Vary", "Accept-Encoding"),
         ("ETag", &tag),
     ];

@@ -17,6 +17,8 @@ finish-args:
   # and Tailscale on the host says who the user is
   - --share=network
   - --filesystem=/run/tailscale:ro
+  # The devices that can connect (docs/cluster.md)
+  - --filesystem=xdg-config/tyttyy:ro
   - --socket=wayland
   - --socket=fallback-x11
   # Terminals run the user's shell on the host: Development portal (HostCommand),

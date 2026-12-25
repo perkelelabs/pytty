@@ -98,6 +98,10 @@ export function frame(data) {
   schedule();
 }
 
+/** WebKit can show the picture before the last one until the next draw: an empty terminal after a
+ * change of its size. So a pane that gets nothing new is drawn once more. */
+const LATE = /AppleWebKit/.test(navigator.userAgent) && !/Chrom/.test(navigator.userAgent);
+const repeated = new Set();
 let scheduled = false;
 function schedule() {
   if (scheduled) return;
@@ -107,7 +111,10 @@ function schedule() {
 
 function draw() {
   if (!font) return;
-  for (const id of dirty) {
+  const repeats = new Set([...repeated].filter((id) => !dirty.has(id)));
+  repeated.clear();
+  if (LATE) dirty.forEach((id) => repeated.add(id));
+  for (const id of [...dirty, ...repeats]) {
     const slot = slots.get(id);
     const pane = contents.get(id);
     if (!slot || !pane || slot.strip) continue;
@@ -130,6 +137,7 @@ function draw() {
     }
   }
   dirty.clear();
+  if (repeated.size) schedule();
   // The server sends no more frames than the browser draws.
   for (; owed > 0; owed -= 1) send("ack");
   loadMissing();

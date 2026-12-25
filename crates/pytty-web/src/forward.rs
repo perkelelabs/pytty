@@ -202,6 +202,7 @@ fn forward(
     if !door.lets_in(&request) || strange {
         return respond(stream, "403 Forbidden", &[], b"This is not your pytty.\n");
     }
+    let _watched = door.watch(stream, &request)?;
     let Some((machine, target)) = target else {
         return respond(
             stream,
