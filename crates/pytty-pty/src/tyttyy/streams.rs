@@ -1,4 +1,4 @@
-//! Streams inside the connection to a `tyttyy`: a TCP port of its machine. Each side
+//! Streams inside the connection to a `tyttyy`: a TCP port or a file of its machine. Each side
 //! sends only what the other one allowed, so a large download does not fill the connection that
 //! the terminals use too. All functions here wait for the network: not on the UI thread.
 
@@ -14,6 +14,8 @@ use super::{Enc, Reply, TyttyyConnection};
 
 /// First minor version with streams and pings.
 pub const STREAMS_MINOR: u16 = 3;
+/// First minor version with the files of the machine.
+pub const FILES_MINOR: u16 = 4;
 /// What the other side of one stream can send ahead.
 const WINDOW: u32 = 256 << 10;
 /// What all streams together can, roughly: the output of a terminal waits behind it.
@@ -28,6 +30,20 @@ const DATA: u8 = 21;
 const CREDIT: u8 = 22;
 const END: u8 = 23;
 pub(super) const PONG: u8 = 24;
+const OPEN_FILE: u8 = 25;
+const FIND: u8 = 26;
+const OPEN_FILES: u8 = 27;
+
+/// A file or a folder of the machine of a connection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteFile {
+    /// Absolute.
+    pub path: String,
+    pub is_dir: bool,
+    pub size: u64,
+    /// Since 1970.
+    pub modified_ms: u64,
+}
 
 #[derive(Default)]
 struct State {
@@ -61,6 +77,7 @@ impl Shared {
 struct Handle {
     conn: Arc<TyttyyConnection>,
     id: u32,
+    size: u64,
     shared: Arc<Shared>,
 }
 
@@ -79,6 +96,11 @@ impl RemoteStream {
     #[must_use]
     pub fn try_clone(&self) -> Self {
         Self(self.0.clone())
+    }
+
+    /// The size of the file when it was opened.
+    pub fn size(&self) -> u64 {
+        self.0.size
     }
 
     /// The longest wait of a read, which then gives `TimedOut`; `None` waits for ever.
@@ -300,36 +322,49 @@ impl TyttyyConnection {
         }
     }
 
-    /// Connects to `port` on the loopback of the machine. `Unsupported`: the `tyttyy` there is
-    /// too old.
-    pub fn open_port(self: &Arc<Self>, port: u16) -> io::Result<RemoteStream> {
-        if self.is_connected() && !self.supports_streams() {
+    fn check(&self, minor: u16) -> io::Result<()> {
+        if self.is_connected() && self.server_minor.load(Ordering::Relaxed) < minor {
             let why = format!("the tyttyy of {} is too old", self.host);
             return Err(io::Error::new(io::ErrorKind::Unsupported, why));
         }
+        Ok(())
+    }
+
+    fn open_stream(
+        self: &Arc<Self>,
+        tag: u8,
+        target: impl FnOnce(&mut Enc),
+    ) -> io::Result<RemoteStream> {
+        let writes = tag == OPEN_PORT;
+        self.check(if writes { STREAMS_MINOR } else { FILES_MINOR })?;
         let id = self.next_stream.fetch_add(1, Ordering::Relaxed);
         let mut streams = self.streams.lock();
         let window = (ALL_WINDOWS / (streams.len() as u32 + 1)).clamp(MIN_WINDOW, WINDOW);
         let shared = Arc::new(Shared {
             window,
-            state: Mutex::default(),
+            state: Mutex::new(State {
+                write_ended: !writes,
+                ..State::default()
+            }),
             changed: Condvar::new(),
         });
         // Before the request: the data can come right after the reply.
         streams.insert(id, shared.clone());
         drop(streams);
-        // Closes the stream also when the answer does not come.
-        let stream = Handle {
-            conn: self.clone(),
-            id,
-            shared,
-        };
         let mut e = Enc::new();
         e.u32(id);
         e.u32(window);
-        e.u16(port);
-        match self.call_within(OPEN_PORT, &e.0, ANSWER_WAIT)? {
-            Reply::Opened { window } => {
+        target(&mut e);
+        // Closes the stream also when the answer does not come.
+        let mut stream = Handle {
+            conn: self.clone(),
+            id,
+            size: 0,
+            shared,
+        };
+        match self.call_within(tag, &e.0, ANSWER_WAIT)? {
+            Reply::Opened { window, size } => {
+                stream.size = size;
                 stream.shared.state.lock().credit += u64::from(window);
                 Ok(RemoteStream(Arc::new(stream)))
             }
@@ -339,6 +374,67 @@ impl TyttyyConnection {
                 Err(failed(msg))
             }
             _ => Err(io::Error::other("unexpected stream reply")),
+        }
+    }
+
+    /// Connects to `port` on the loopback of the machine.
+    pub fn open_port(self: &Arc<Self>, port: u16) -> io::Result<RemoteStream> {
+        self.open_stream(OPEN_PORT, |e| e.u16(port))
+    }
+
+    fn open_file(
+        self: &Arc<Self>,
+        path: &str,
+        from: u64,
+        len: u64,
+        follow: bool,
+    ) -> io::Result<RemoteStream> {
+        self.open_stream(OPEN_FILE, |e| {
+            e.str(path);
+            e.u64(from);
+            e.u64(len);
+            e.bool(follow);
+        })
+    }
+
+    /// `len` bytes of a file from the byte `from`, or what there is: `u64::MAX` for all. A path
+    /// can start with `~`, or with `$NAME` for a variable of the `tyttyy` there.
+    pub fn read_file(
+        self: &Arc<Self>,
+        path: &str,
+        from: u64,
+        len: u64,
+    ) -> io::Result<RemoteStream> {
+        self.open_file(path, from, len, false)
+    }
+
+    /// A file from the byte `from`: a read at its end waits until it grows. When another file
+    /// takes its place or it gets shorter, a read gives an error.
+    pub fn follow_file(self: &Arc<Self>, path: &str, from: u64) -> io::Result<RemoteStream> {
+        self.open_file(path, from, u64::MAX, true)
+    }
+
+    /// The files and folders that one of `patterns` names; `*` stands for any part of a name.
+    /// They start as in [`Self::read_file`].
+    pub fn find_files(self: &Arc<Self>, patterns: &[&str]) -> io::Result<Vec<RemoteFile>> {
+        let mut e = Enc::new();
+        e.str_vec(&patterns.iter().map(|p| (*p).to_owned()).collect::<Vec<_>>());
+        self.files(FIND, &e)
+    }
+
+    /// The regular files that the process `pid` of the machine has open.
+    pub fn open_files(self: &Arc<Self>, pid: u32) -> io::Result<Vec<RemoteFile>> {
+        let mut e = Enc::new();
+        e.u32(pid);
+        self.files(OPEN_FILES, &e)
+    }
+
+    fn files(self: &Arc<Self>, tag: u8, e: &Enc) -> io::Result<Vec<RemoteFile>> {
+        self.check(FILES_MINOR)?;
+        match self.call_within(tag, &e.0, ANSWER_WAIT)? {
+            Reply::Files(files) => Ok(files),
+            Reply::Failed(msg) => Err(failed(msg)),
+            _ => Err(io::Error::other("unexpected files reply")),
         }
     }
 }

@@ -26,7 +26,7 @@ mod streams;
 #[cfg(unix)]
 pub use migrate::{TyttyyAdoptRequest, TyttyyHandedOff, adopt_into_tyttyy, handoff_from_tyttyy};
 use streams::StreamEvent;
-pub use streams::{RemoteStream, STREAMS_MINOR};
+pub use streams::{FILES_MINOR, RemoteFile, RemoteStream, STREAMS_MINOR};
 
 #[cfg_attr(unix, path = "tyttyy/transport_unix.rs")]
 #[cfg_attr(windows, path = "tyttyy/transport_windows.rs")]
@@ -34,7 +34,7 @@ mod transport;
 use transport::{Input, Process};
 
 pub const PROTOCOL_MAJOR: u16 = 1;
-pub const PROTOCOL_MINOR: u16 = 3;
+pub const PROTOCOL_MINOR: u16 = 4;
 /// First minor version supporting live session migration (`adopt` / `handoff`).
 pub const MIGRATE_MINOR: u16 = 1;
 /// First minor version supporting `ProcessInfo` and `child_pid` on `Attached`.
@@ -439,7 +439,9 @@ enum Reply {
     AttachedChanged,
     Opened {
         window: u32,
+        size: u64,
     },
+    Files(Vec<RemoteFile>),
     Stream(u32, StreamEvent),
     Ping,
 }
@@ -494,7 +496,24 @@ fn decode_reply(tag: u8, body: &[u8]) -> io::Result<Option<Reply>> {
                 cwd,
             }
         }
-        20 => Reply::Opened { window: d.u32()? },
+        20 => Reply::Opened {
+            window: d.u32()?,
+            // Version 1.3 does not send it.
+            size: d.u64().unwrap_or(0),
+        },
+        21 => {
+            let count = d.u32()? as usize;
+            let mut files = Vec::with_capacity(count.min(1024));
+            for _ in 0..count {
+                files.push(RemoteFile {
+                    path: d.str()?,
+                    is_dir: d.bool()?,
+                    size: d.u64()?,
+                    modified_ms: d.u64()?,
+                });
+            }
+            Reply::Files(files)
+        }
         110 => Reply::Stream(d.u32()?, StreamEvent::Data(d.bytes()?)),
         111 => Reply::Stream(d.u32()?, StreamEvent::Credit(d.u32()?)),
         112 => Reply::Stream(d.u32()?, StreamEvent::End(d.opt_str()?)),
