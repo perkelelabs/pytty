@@ -1,6 +1,7 @@
 //! What an agent shows only on its screen: what it does now, and how much of the limits of the
-//! account is used.
+//! account is used, and the keys that send a waiting message at once.
 
+use pytty_core::{KeyCode, KeyEvent, Mods};
 use serde_json::{Value, json};
 
 use super::Agent;
@@ -85,6 +86,59 @@ fn without_hint(about: &str) -> String {
     kept.join(" · ")
 }
 
+/// The keys that make the agent read the messages that wait at once, as its screen names them:
+/// they can be other ones in the settings of the agent, and Claude Code has others for a terminal
+/// that cannot report Ctrl+Enter. `None` when no message waits.
+pub fn send_now(agent: Agent, screen: &str) -> Option<Vec<KeyEvent>> {
+    let rows = screen.trim_end().lines().rev().take(WORK_ROWS);
+    let keys = rows.map(str::trim).find_map(|row| match agent {
+        // `⎿  Queued · ctrl+enter to send now`
+        Agent::Claude => {
+            let hint = row.strip_prefix('⎿')?.trim().strip_prefix("Queued · ")?;
+            hint.strip_suffix(" to send now")
+        }
+        // `Messages to be submitted after next tool call (press esc to interrupt and send
+        // immediately)`
+        Agent::Codex => {
+            let (before, _) = row.split_once(" to interrupt and send immediately")?;
+            Some(before.rsplit_once("press ")?.1)
+        }
+        // `▸ the message (alt+m to send immediately)`
+        Agent::Antigravity => {
+            let hint = row.strip_suffix(" to send immediately)")?;
+            Some(hint.rsplit_once('(')?.1)
+        }
+    })?;
+    keys.split_whitespace().map(chord).collect()
+}
+
+/// `ctrl+enter`, `alt+m`
+fn chord(name: &str) -> Option<KeyEvent> {
+    let name = name.to_lowercase();
+    let mut parts: Vec<&str> = name.split('+').collect();
+    let key = parts.pop()?;
+    let mut mods = Mods::empty();
+    for part in parts {
+        mods |= match part {
+            "ctrl" | "control" => Mods::CTRL,
+            "alt" | "option" | "opt" | "meta" => Mods::ALT,
+            "shift" => Mods::SHIFT,
+            _ => return None,
+        };
+    }
+    let code = match key {
+        "enter" | "return" => KeyCode::Enter,
+        "esc" | "escape" => KeyCode::Escape,
+        "tab" => KeyCode::Tab,
+        letter if letter.len() == 1 => {
+            let code = KeyCode::from_w3c(&format!("Key{}", letter.to_uppercase()))?;
+            return Some(KeyEvent::text(code, mods, letter));
+        }
+        _ => return None,
+    };
+    Some(KeyEvent::press(code, mods))
+}
+
 /// The limits in a status line that shows them as `5h ▉░░░ 12% ↻3h31m` or `5h 12% resets in
 /// 3h31m`, with the name
 /// of a group of models before the window for some agents: `gemini:7d`.
@@ -156,6 +210,40 @@ mod tests {
             pair("Generating…", "")
         );
         assert_eq!(work_of(Agent::Antigravity, "Wait... what is this"), None);
+    }
+
+    #[test]
+    fn the_keys_that_send_now() {
+        let keys = |agent, screen: &str| {
+            let events = send_now(agent, screen)?.into_iter();
+            Some(events.map(|e| (e.code, e.mods, e.text)).collect::<Vec<_>>())
+        };
+        let claude = "❯ next\n  ⎿  Queued · ctrl+enter to send now\n────\n❯ \n";
+        let enter = (KeyCode::Enter, Mods::CTRL, None);
+        assert_eq!(keys(Agent::Claude, claude), Some(vec![enter]));
+        let two = "❯ next\n  ⎿  Queued · ctrl+x ctrl+s to send now\n";
+        let letter = |code, text: &str| (code, Mods::CTRL, Some(text.to_owned()));
+        assert_eq!(
+            keys(Agent::Claude, two),
+            Some(vec![letter(KeyCode::KeyX, "x"), letter(KeyCode::KeyS, "s")])
+        );
+        let agy = "▸ Say (it) now. (alt+m to send immediately)\n────\n>";
+        assert_eq!(
+            keys(Agent::Antigravity, agy),
+            Some(vec![(KeyCode::KeyM, Mods::ALT, Some("m".to_owned()))])
+        );
+        let codex = "• Messages to be submitted after next tool call (press esc to interrupt and \
+            send immediately)\n  ↳ next";
+        assert_eq!(
+            keys(Agent::Codex, codex),
+            Some(vec![(KeyCode::Escape, Mods::empty(), None)])
+        );
+        // A text about it is not a message that waits.
+        assert_eq!(keys(Agent::Claude, "press ctrl+enter to send now"), None);
+        assert_eq!(
+            keys(Agent::Codex, "• Working (5s • esc to interrupt)"),
+            None
+        );
     }
 
     #[test]

@@ -1,7 +1,7 @@
 // The conversation of an agent as a chat, over its pane.
 
-import { $, el, icon, iconButton, toast } from "./dom.js";
-import { chooseFiles, uploadFiles } from "./files.js";
+import { $, dialog, el, icon, iconButton, toast } from "./dom.js";
+import { chooseFiles, preview, uploadFiles } from "./files.js";
 import { focusInput, press } from "./input.js";
 import { connected, send } from "./link.js";
 import { focusedPane, isHand, S } from "./main.js";
@@ -97,19 +97,30 @@ export async function attach(files, pane = open) {
   const mine = draft(pane);
   mine.sending += 1;
   try {
-    mine.files.push(...await uploadFiles(files));
+    const sent = await uploadFiles(files);
+    mine.files.push(...sent.map(({ name, path, file }) => ({ name, path, picture: preview(file) })));
   } finally {
     mine.sending -= 1;
   }
   if (pane === open) showFiles();
 }
 
+const forget = ({ picture }) => { if (picture) URL.revokeObjectURL(picture.src); };
+
+function showPicture({ name, picture }) {
+  const shown = dialog("picture", el("img", { alt: name, src: picture.src }), el("p", {}, name));
+  shown.addEventListener("click", () => shown.close());
+}
+
 function showFiles() {
   const { files } = draft(open);
   box.querySelector(".files").replaceChildren(...files.map((file) =>
-    el("span.file", { title: file.path }, el("span", {}, file.name),
+    el("span.file", { title: file.path },
+      file.picture ? el("button.look", { title: "Show the Picture", ariaLabel: `Show ${file.name}`, onclick: () => showPicture(file) }, file.picture) : null,
+      el("span.name", {}, file.name),
       iconButton("window-close", `Remove ${file.name}`, () => {
         files.splice(files.indexOf(file), 1);
+        forget(file);
         showFiles();
         focusInput();
       }))));
@@ -125,16 +136,17 @@ function field(pane) {
     text.style.height = "auto";
     text.style.height = `${Math.min(200, text.scrollHeight)}px`;
   };
-  const submit = () => {
+  const submit = (now = false) => {
     if (mine.sending) { toast("The files are not there yet"); return; }
     const paths = mine.files.map((file) => quoted(file.path)).join(" ");
     const whole = [paths, text.value].filter((part) => part.trim()).join("\n");
-    if (!whole) return;
+    if (!whole) { if (now) sendNow(); return; }
     if (!connected()) { toast("No connection: send the message again"); return; }
-    send("compose", { pane, text: whole, submit: true });
+    send("compose", { pane, text: whole, submit: true, now });
     chatSent(whole);
     text.value = "";
     mine.text = "";
+    mine.files.forEach(forget);
     mine.files.length = 0;
     showFiles();
     grow();
@@ -151,7 +163,7 @@ function field(pane) {
     },
     onkeydown: (event) => {
       if (event.isComposing) return;
-      if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); submit(); }
+      if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); submit(event.ctrlKey || event.metaKey); }
       // Stops the agent, as in the terminal.
       if (event.key === "Escape") { event.preventDefault(); press("Escape"); }
     },
@@ -198,6 +210,11 @@ export function chatStatus({ pane, work: now, limits: used }) {
 
 // Messages that wait
 
+/** The agent stops what it does and reads the messages that wait. */
+function sendNow() {
+  if (["working", "blocked"].includes(focusedPane()?.state)) send("send_now", { pane: open });
+}
+
 const plain = (text) => text.replace(/\s+/g, " ").trim();
 
 /** Only a file of Claude tells what waits. For another agent it is what went from here. */
@@ -223,6 +240,7 @@ function showQueue() {
   if (list.dataset.key === key) return;
   list.dataset.key = key;
   list.replaceChildren(...waits.map((each) => el("div.me", {}, each.text, el("small", {}, "Queued"))));
+  if (waits.length) list.append(el("button.pill", { title: "Send Now (Ctrl+Enter)", onclick: () => { sendNow(); focusInput(); } }, "Send Now"));
 }
 
 // Limits of the account
