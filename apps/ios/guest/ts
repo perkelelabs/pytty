@@ -1,5 +1,5 @@
 #!/bin/bash
-# ts: SSH to the machines of the tailnet with little typing. It logs in to Tailscale and makes
+# ts: SSH to the machines of the tailnet with little typing, for those without tyttyy. It logs in to Tailscale and makes
 # the key when they are missing.
 set -euo pipefail
 usage="ts me@box:2222  connect, and remember it
@@ -14,13 +14,14 @@ backend() { tailscale status --json --peers=false 2>/dev/null | jq -r '.BackendS
 
 login() {
     local now line
+    systemctl is-active -q pytty-tailscale || sudo systemctl start pytty-tailscale
     for _ in $(seq 40); do
         now=$(backend) || true
         [[ $now == Running ]] && return
         [[ $now == NeedsLogin || $now == Stopped ]] && break
         sleep 0.5
     done
-    [[ -n $now ]] || { echo "ts: tailscaled does not run (sudo cat /run/tailscaled.log)" >&2; exit 1; }
+    [[ -n $now ]] || { echo "ts: tailscaled does not run (journalctl -u pytty-tailscale)" >&2; exit 1; }
     sudo tailscale up 2>&1 | while IFS= read -r line; do
         if [[ $line =~ https://[^[:space:]]+ ]]; then
             # OSC 52 puts the link on the clipboard of the phone.

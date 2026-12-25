@@ -15,7 +15,7 @@ export IPHONEOS_DEPLOYMENT_TARGET=26.0 CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$rep
 source "$repo/scripts/ci/lib.sh"
 export PYTTY_GIT_DESCRIBE="${PYTTY_GIT_DESCRIBE-$(git_describe)}"
 
-[[ -f $ios/build/guest/vmlinuz ]] || { echo "no Linux yet: just ios guest <folder of tyttyy>" >&2; exit 1; }
+[[ -f $ios/build/guest/host.img ]] || { echo "no Linux yet: just ios guest" >&2; exit 1; }
 "$ios/scripts/fetch-qemu.sh"
 cargo build --manifest-path "$repo/Cargo.toml" -p pytty-ffi --release --target "$target"
 cbindgen --quiet --config "$repo/crates/pytty-ffi/cbindgen.toml" --crate pytty-ffi \

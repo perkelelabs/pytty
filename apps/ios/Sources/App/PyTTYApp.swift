@@ -157,13 +157,21 @@ private struct StartView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .frame(maxHeight: 260)
+            case .needsSystem:
+                SystemImageView()
+                    .onChange(of: SystemImage.shared.next) { _, next in if next != nil { machine.start() } }
             case .waitingForJIT:
                 ProgressView()
                 Text("Waiting for StikDebug").font(.headline)
                 Text("It lets Linux run fast. StikDebug needs its VPN and a pairing file.")
                     .foregroundStyle(.secondary).multilineTextAlignment(.center)
                 Button("Start Without It") { machine.startWithoutJIT() }.buttonStyle(.bordered)
-            default:
+            case .off:
+                Button("Start Linux") { machine.start() }.buttonStyle(.borderedProminent)
+            case .stopping:
+                ProgressView()
+                Text("Stopping Linux").font(.headline)
+            case .booting, .running:
                 ProgressView()
                 Text("Starting Linux").font(.headline)
             }
