@@ -306,7 +306,7 @@ const fold = (kind, title, text) =>
 // Markdown, as much as agents use. It makes elements and never HTML from text: a conversation can
 // have text from anywhere.
 
-const INLINE = /(`+)(.+?)\1|\*\*(.+?)\*\*|\*([^\s*](?:[^*]*[^\s*])?)\*|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>`"')\]]+[^\s<>`"')\].,;:!?])/;
+const INLINE = /(`+)(.+?)\1|\*\*(.+?)\*\*|\*([^\s*](?:[^*]*[^\s*])?)\*|\[([^\]]+)\]\((?:(https?:\/\/[^\s)]+)|((?:file:\/)?\/[^)\n]+))\)|(https?:\/\/[^\s<>`"')\]]+[^\s<>`"')\].,;:!?])/;
 
 function inline(text) {
   const parts = [];
@@ -314,10 +314,12 @@ function inline(text) {
     const found = INLINE.exec(rest);
     if (!found) { parts.push(rest); break; }
     if (found.index) parts.push(rest.slice(0, found.index));
-    const [all, , code, bold, slanted, name, address, bare] = found;
+    const [all, , code, bold, slanted, name, address, file, bare] = found;
     if (code !== undefined) parts.push(el("code", {}, code));
     else if (bold !== undefined) parts.push(el("b", {}, inline(bold)));
     else if (slanted !== undefined) parts.push(el("i", {}, inline(slanted)));
+    // The file is on the computer of the agent, so the browser cannot open it.
+    else if (file !== undefined) parts.push(el("code", { title: file }, name.replaceAll("`", "")));
     else parts.push(el("a", { href: address ?? bare, target: "_blank", rel: "noopener noreferrer" }, name ?? bare));
     rest = rest.slice(found.index + all.length);
   }
