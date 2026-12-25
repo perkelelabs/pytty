@@ -80,6 +80,10 @@ final class AppModel {
                     try? await Task.sleep(for: .milliseconds(100))
                 }
             }
+            // The first connection to another computer.
+            for _ in 0..<100 where machines.first(where: { $0.id == machine })?.link == PY_TTY_MACHINE_LINK_CONNECTING {
+                try? await Task.sleep(for: .milliseconds(100))
+            }
             // `tyttyy` in the Linux answers a moment after the start, and later on a busy phone.
             for _ in 0..<(machine == Core.machine ? 150 : 1) {
                 if open(on: machine, in: space) {
@@ -156,6 +160,12 @@ final class AppModel {
         _ = pytty_app_rename_space(core.handle, space.id, name)
         core.poll()
         refresh()
+    }
+
+    /// The tailnet answers (again).
+    func reconnect() {
+        guard let core else { return }
+        pytty_app_reconnect_machines(core.handle)
     }
 
     func deviceNameChanged() {

@@ -63,3 +63,13 @@ pub unsafe extern "C" fn pytty_app_set_own_machine(
     });
     unsafe { self::app(app) }.ws.set_own_machine(own);
 }
+
+/// The app is in the network (again): connects to the machines that do not answer now, not at
+/// the next attempt.
+///
+/// # Safety
+/// `app` is a live `PyTTYApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pytty_app_reconnect_machines(app: *mut PyTTYApp) {
+    unsafe { self::app(app) }.ws.reconnect_machines();
+}

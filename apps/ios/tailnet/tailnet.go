@@ -273,17 +273,35 @@ func dial(address string, timeout time.Duration) (int, error) {
 	case <-ctx.Done():
 		return -1, errNotStarted
 	}
-	mu.Lock()
-	waitsForUser := current.State == ipn.NeedsLogin.String() || current.State == ipn.NeedsMachineAuth.String()
-	mu.Unlock()
-	if waitsForUser {
-		return -1, errNotStarted
+	if err := joined(ctx); err != nil {
+		return -1, err
 	}
 	conn, err := server.Dial(ctx, "tcp", address)
 	if err != nil {
 		return -1, err
 	}
 	return bridge(conn)
+}
+
+// joined waits until the start is over, but not for the user: a login can take minutes. tsnet itself
+// refuses a connection in the first moment.
+func joined(ctx context.Context) error {
+	for {
+		mu.Lock()
+		state, url := current.State, current.LoginURL
+		mu.Unlock()
+		if state == ipn.Running.String() {
+			return nil
+		}
+		if url != "" || state == ipn.NeedsMachineAuth.String() || state == ipn.Stopped.String() {
+			return errNotStarted
+		}
+		select {
+		case <-time.After(50 * time.Millisecond):
+		case <-ctx.Done():
+			return errNotStarted
+		}
+	}
 }
 
 // openConns has a pointer to the function that ends each connection of bridge.

@@ -73,7 +73,9 @@ final class Tailnet: NSObject {
         guard let text = tailnet_status() else { return }
         defer { free(text) }
         guard let new = try? JSONDecoder().decode(Status.self, from: Data(bytes: text, count: strlen(text))) else { return }
+        let joined = !isRunning && new.state == "Running"
         if new != status { status = new }
+        if joined { AppModel.shared.reconnect() }
         if isRunning {
             isLoggingIn = false
             page?.cancel()
@@ -112,7 +114,9 @@ final class Tailnet: NSObject {
 
     /// iOS ends the sockets of an app that sleeps, and after a minute the other side gave up.
     func wake(after sleep: TimeInterval) {
-        if isStarted { tailnet_wake(sleep > 60 ? 1 : 0) }
+        guard isStarted else { return }
+        tailnet_wake(sleep > 60 ? 1 : 0)
+        AppModel.shared.reconnect()
     }
 
     /// For `URLSession`, which does not see the tailnet. Read it for each session.
