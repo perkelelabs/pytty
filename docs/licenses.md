@@ -47,7 +47,8 @@ MIT License, Copyright (c) Microsoft Corporation.
 
 ## Fonts and icons of the web page
 
-The web page ([web.md](web.md)) has these files, unmodified:
+The web page ([web.md](web.md)) has these files, unmodified but for `AdwaitaMono-First.ttf`, which
+is Adwaita Mono with fewer characters (`apps/web/fonts/subset.sh`):
 
 - `fonts/`: Symbols Nerd Font (above), and Adwaita Mono of GNOME
   (https://gitlab.gnome.org/GNOME/adwaita-fonts), SIL OFL 1.1 (the text below), Copyright (c)
