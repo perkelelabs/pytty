@@ -2,7 +2,7 @@
 # In the container: pytty without a window, with a false agent, and with other machines when
 # tyttyy is there.
 export HOME=/root SHELL=/bin/bash LANG=C.UTF-8 PYTTY_LOG=${PYTTY_LOG:-warn}
-apt-get update -qq >/dev/null && apt-get install -y -qq fontconfig >/dev/null 2>&1
+apt-get update -qq >/dev/null && apt-get install -y -qq fontconfig ${PYTTY_TEST_EXTRA:-} >/dev/null 2>&1
 mkdir -p ~/.config/pytty ~/bin ~/work/garden ~/work/kitchen /run/user/0
 export XDG_RUNTIME_DIR=/run/user/0 PATH=$HOME/bin:$PATH
 cat > ~/.bashrc <<'RC'

@@ -6,6 +6,7 @@ import * as panes from "./panes.js";
 import { focusInput, startInput } from "./input.js";
 import { showHand, startHand } from "./hand.js";
 import { showScroll } from "./scroll.js";
+import { copy, paste, readClipboard } from "./clipboard.js";
 
 /** The state of the server's window. */
 export const S = {};
@@ -13,7 +14,8 @@ export const S = {};
 const phone = matchMedia("(pointer: coarse) and (max-width: 760px), (pointer: coarse) and (max-height: 500px)");
 export const isHand = () => phone.matches;
 
-export const run = (id, pane = S.focus) => send("do", { id, pane });
+/** Paste stays here: after a way to the server the browser would not give the clipboard. */
+export const run = (id, pane = S.focus) => (id === "paste" ? paste(pane) : send("do", { id, pane }));
 export const go = (pane) => { send("go", { pane }); closeDrawer(); focusInput(); };
 
 function sendView() {
@@ -403,34 +405,6 @@ function found({ status }) {
   else count.textContent = `${(status.selected ?? 0) + 1} of ${status.total}${status.complete ? "" : "+"}`;
 }
 
-// The clipboard
-
-let copied = null;
-async function copy(text) {
-  try {
-    await navigator.clipboard.writeText(text);
-  } catch {
-    // A browser lets a page write only soon after a click or a key.
-    copied = text;
-    toast("The program copied text", { title: "Copy", run: () => navigator.clipboard.writeText(copied) });
-  }
-}
-
-export async function paste(pane = S.focus) {
-  try {
-    const text = await navigator.clipboard.readText();
-    if (text) send("paste", { pane, text });
-  } catch {
-    toast(isHand() ? "The browser did not give the clipboard" : "Paste with Ctrl+Shift+V");
-  }
-}
-
-async function readClipboard({ pane, confirm }) {
-  const yes = !confirm || await ask({ title: "Let the Program Read the Clipboard?", text: "The program in this terminal asks for its text.", confirm: "Allow" });
-  const text = yes ? await navigator.clipboard.readText().catch(() => null) : null;
-  send("answer", { pane, text });
-}
-
 // Messages of the server
 
 let moving = null;
@@ -450,7 +424,7 @@ const messages = {
   paste: ({ pane }) => paste(pane),
   read_clipboard: readClipboard,
   async ask_paste({ pane, text }) {
-    const lines = text.split("\n").length;
+    const lines = text.trimEnd().split("\n").length;
     if (await ask({ title: "Paste This Text?", text: `${lines} lines can run as commands:\n\n${text.slice(0, 400)}`, confirm: "Paste" })) {
       send("paste", { pane, text, sure: true });
     }

@@ -101,8 +101,13 @@ Add the page to the home screen: it then opens without the bars of the browser.
 - `+`: a new agent (`agent` of `[web]`) on the machine that shows; the box with a plus: a new terminal.
 - The field at the bottom sends its text and Enter. Each pane keeps its own text that is not sent.
 - With an agent, the keys are: the previous and the next message of yours, Esc, arrows, Enter,
-  Ctrl+Enter, Shift+Tab, Tab, Ctrl+C, Ctrl+O and paste. With a shell, those of a shell.
-- A tap opens a link. A long press selects a word, and then a drag selects more; Copy is above.
+  paste, Backspace, Ctrl+Enter, Shift+Tab, Tab, Ctrl+C and Ctrl+O. With a shell, those of a shell.
+  The arrows and Backspace repeat while you hold them.
+- Backspace of the keyboard of the phone deletes in the terminal when the field is empty, also held.
+- A tap opens a link. A long press selects a word, and then a drag selects more; Copy, Paste and
+  Select All are above.
+- Paste takes text, links and images; an image goes as a file. Safari shows a small "Paste" of its own
+  after the tap: tap that too. A page without https gets no clipboard.
 
 ## Files and photos
 
@@ -139,3 +144,6 @@ in an agent also Ctrl+V.
 `just web test` opens the page of a real pytty in a browser in Docker, as a phone and as a computer,
 does what a user does, and keeps screenshots in `build/web-test/`. `just web test webkit` takes the
 engine of Safari. `PYTTY_TEST_TYTTYY=<a static tyttyy>` adds other machines, one of them offline.
+
+`apps/web/test/safari/run.sh` on a Mac uses the page in the Safari of an iOS simulator, with touches,
+the keyboard and the clipboard of iOS; `serve.sh` next to it starts the server on a machine with Docker.

@@ -1,11 +1,12 @@
 // A phone: swipes between the panes, keys for agents and shells, and a field for text.
 
 import { $, el, icon } from "./dom.js";
-import { chooseFiles } from "./files.js";
+import { chooseFiles, sendFiles } from "./files.js";
 import { send } from "./link.js";
 import * as panes from "./panes.js";
-import { closeDrawer, focusedPane, isHand, paste, run, S } from "./main.js";
-import { press } from "./input.js";
+import { closeDrawer, focusedPane, isHand, run, S } from "./main.js";
+import { eventContents, paste } from "./clipboard.js";
+import { erase, press } from "./input.js";
 
 // [text, name, what it does]
 const AGENT_KEYS = [
@@ -15,6 +16,8 @@ const AGENT_KEYS = [
   ["↑", "Up", () => press("ArrowUp")],
   ["↓", "Down", () => press("ArrowDown")],
   ["↵", "Enter", () => press("Enter")],
+  ["Paste", "Paste", () => paste()],
+  ["⌫", "Backspace", () => press("Backspace")],
   ["⌃↵", "Control Enter", () => press("Enter", 2)],
   ["⇧Tab", "Shift Tab", () => press("Tab", 1)],
   ["Tab", "Tab", () => press("Tab")],
@@ -22,11 +25,12 @@ const AGENT_KEYS = [
   ["→", "Right", () => press("ArrowRight")],
   ["⌃C", "Control C", () => press("KeyC", 2, "c")],
   ["⌃O", "Control O", () => press("KeyO", 2, "o")],
-  ["Paste", "Paste", () => paste()],
 ];
 const SHELL_KEYS = [
   ["Esc", "Escape", () => press("Escape")],
   ["Tab", "Tab", () => press("Tab")],
+  ["Paste", "Paste", () => paste()],
+  ["⌫", "Backspace", () => press("Backspace")],
   ["↑", "Up", () => press("ArrowUp")],
   ["↓", "Down", () => press("ArrowDown")],
   ["←", "Left", () => press("ArrowLeft")],
@@ -36,7 +40,6 @@ const SHELL_KEYS = [
   ["⌃D", "Control D", () => press("KeyD", 2, "d")],
   ["⌃R", "Control R", () => press("KeyR", 2, "r")],
   ["⌃Z", "Control Z", () => press("KeyZ", 2, "z")],
-  ["Paste", "Paste", () => paste()],
 ];
 
 let shown = null;
@@ -46,7 +49,7 @@ let draftOf = null;
 /** A button of the key row: the field for text keeps the focus, so the keyboard stays. */
 function key([text, name, act, extra]) {
   const button = el(`button${extra ? `.${extra}` : ""}`, { ariaLabel: name, tabIndex: -1 }, text);
-  const repeats = /^[↑↓←→]$/.test(text);
+  const repeats = /^[↑↓←→⌫]$/.test(text);
   let repeat = 0;
   let repeated = false;
   // No preventDefault here: WebKit then sends no click.
@@ -69,43 +72,103 @@ export function showHand() {
     $("keys").replaceChildren(...(agent ? AGENT_KEYS : SHELL_KEYS).map(key));
     $("keys").scrollLeft = 0;
   }
-  const field = $("text");
   if (draftOf !== S.focus) {
     // Each pane has its own text that is not sent yet.
-    if (draftOf !== null) drafts.set(draftOf, field.value);
-    field.value = drafts.get(S.focus) ?? "";
+    if (draftOf !== null) drafts.set(draftOf, draft());
+    setDraft(drafts.get(S.focus) ?? "");
     draftOf = S.focus;
-    grow();
   }
-  field.placeholder = agent ? `Message to ${focusedPane().agent}` : "Command";
+  const field = $("text");
+  // A command is no sentence.
+  field.setAttribute("autocapitalize", agent ? "sentences" : "none");
+  field.setAttribute("autocorrect", agent ? "on" : "off");
+  field.spellcheck = agent;
+  $("hint").textContent = agent ? `Message to ${focusedPane().agent}` : "Command";
   bubble();
   settle();
 }
 
+// The text of the field has characters without a width in front. With them iOS repeats a held
+// Backspace also in an empty field, where it deletes in the terminal.
+const FILLER = "\u200b".repeat(24);
+const filled = (value) => /^\u200b*/.exec(value)[0].length;
+const draft = () => $("text").value.replaceAll("\u200b", "");
+let erased = -Infinity;
+
+function setDraft(text, caret = text.length) {
+  const field = $("text");
+  field.value = FILLER + text;
+  // Only in a field with the focus: elsewhere Safari would take the focus for it.
+  if (document.activeElement === field) field.setSelectionRange(FILLER.length + caret, FILLER.length + caret);
+  grow();
+}
+
+function changed(event) {
+  const field = event.target;
+  if (event.inputType?.startsWith("delete")) erased = event.timeStamp;
+  if (!event.isComposing && filled(field.value) < FILLER.length) {
+    const before = field.value.slice(0, field.selectionStart).replaceAll("\u200b", "");
+    setDraft(draft(), before.length);
+  } else grow();
+}
+
+/** A deletion at the start of the field is for the terminal when the field is empty. */
+function deletes(event) {
+  const field = event.target;
+  const { selectionStart: at, selectionEnd: end } = field;
+  if (!/^delete.*Backward$/.test(event.inputType) || event.isComposing || at !== end || at > filled(field.value)) return;
+  event.preventDefault();
+  // The key that is still held after it took the last of the draft does not go on in the terminal.
+  if (draft() || event.timeStamp - erased < 700) erased = event.timeStamp;
+  else erase(event.inputType);
+}
+
+/** The caret does not go between the characters that nobody sees. */
+function keepCaret() {
+  const field = $("text");
+  const start = filled(field.value);
+  if (document.activeElement !== field || field.selectionStart !== field.selectionEnd || field.selectionStart >= start) return;
+  field.setSelectionRange(start, start);
+}
+
 function grow() {
   const field = $("text");
+  $("hint").hidden = !!draft();
   field.style.height = "auto";
   field.style.height = `${Math.min(132, field.scrollHeight)}px`;
 }
 
 function submit() {
-  const field = $("text");
-  if (field.value) {
-    send("compose", { pane: S.focus, text: field.value, submit: true });
-  } else press("Enter");
-  field.value = "";
-  grow();
+  const text = draft();
+  if (text) send("compose", { pane: S.focus, text, submit: true });
+  else press("Enter");
+  setDraft("");
 }
 
-/** The button over a selection. */
+/** The pane of the last long press. */
+let held = null;
+let bubbleKey = "";
+
+/** The buttons over a selection or after a long press. It stays the same element while nothing
+ * changes: else a tap on it during output would be lost. */
 function bubble() {
+  const selected = !!focusedPane()?.selected;
+  const key = selected || held === S.focus ? `${S.focus} ${selected}` : "";
+  if (key === bubbleKey) return;
+  bubbleKey = key;
   document.querySelector(".bubble")?.remove();
-  if (!focusedPane()?.selected) return;
-  const act = (id) => () => { run(id); document.querySelector(".bubble")?.remove(); };
-  const box = el("div.bubble.osd", {}, el("button", { onclick: act("copy") }, "Copy"), el("button", { onclick: act("select_all") }, "Select All"));
-  box.style.left = "50%";
-  box.style.top = "10px";
-  $("area").append(box);
+  if (!key) return;
+  const button = (title, id) => {
+    const each = el("button", { onclick: () => { run(id); hold(null); } }, title);
+    each.addEventListener("mousedown", (event) => event.preventDefault());
+    return each;
+  };
+  $("area").append(el("div.bubble.osd", {}, selected ? button("Copy", "copy") : null, button("Paste", "paste"), button("Select All", "select_all")));
+}
+
+function hold(pane) {
+  held = pane;
+  bubble();
 }
 
 // Touch
@@ -140,6 +203,7 @@ function startTouch() {
     const at = panes.at(event);
     if (!at || target !== null) return;
     send("scroll", { pane: at.pane, lines: 0 });
+    hold(null);
     touch = { id: event.pointerId, x: event.clientX, y: event.clientY, at, way: null, last: event.clientY, time: event.timeStamp, speed: 0, left: 0 };
     touch.press = setTimeout(() => {
       if (!touch || touch.way) return;
@@ -195,6 +259,7 @@ function startTouch() {
     } else if (way === "select") {
       const to = panes.at(event, at.pane) ?? at;
       send("mouse", { pane: at.pane, action: "release", button: 0, mods: 1, x: to.x, y: to.y });
+      hold(at.pane);
     } else if (event.type === "pointerup" && !event.target.closest("a")) {
       for (const action of ["press", "release"]) send("mouse", { pane: at.pane, action, button: 0, mods: 0, x: at.x, y: at.y });
     }
@@ -210,14 +275,31 @@ function startTouch() {
 }
 
 export function startHand() {
-  const field = el("textarea.entry", { id: "text", rows: 1, enterKeyHint: "enter", ariaLabel: "Text for the terminal", oninput: grow });
+  const field = el("textarea.entry", { id: "text", rows: 1, enterKeyHint: "enter", ariaLabel: "Text for the terminal", oninput: changed });
   // The return key of an attached keyboard sends, that of the phone makes a new line.
   field.addEventListener("keydown", (event) => {
     if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) { event.preventDefault(); submit(); }
   });
+  field.addEventListener("beforeinput", deletes);
+  document.addEventListener("selectionchange", keepCaret);
+  for (const type of ["copy", "cut"]) {
+    field.addEventListener(type, (event) => {
+      const text = field.value.slice(field.selectionStart, field.selectionEnd).replaceAll("\u200b", "");
+      event.preventDefault();
+      event.clipboardData.setData("text/plain", text);
+      if (type === "cut") { field.setRangeText(""); changed({ target: field }); }
+    });
+  }
+  // Text goes into the field; an image would go nowhere.
+  field.addEventListener("paste", (event) => {
+    const { text, files } = eventContents(event.clipboardData);
+    if (text || !files.length) return;
+    event.preventDefault();
+    sendFiles(files);
+  });
   const button = el("button.send", { ariaLabel: "Send", onclick: submit }, icon("go-up"));
   button.addEventListener("mousedown", (event) => event.preventDefault());
   const attach = el("button.attach", { ariaLabel: "Send Files", onclick: () => chooseFiles() }, icon("list-add"));
-  $("hand").append(el("div", { id: "keys" }), el("div", { id: "write" }, attach, field, button));
+  $("hand").append(el("div", { id: "keys" }), el("div", { id: "write" }, attach, el("div.field", {}, field, el("span", { id: "hint" })), button));
   startTouch();
 }

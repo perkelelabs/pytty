@@ -1,7 +1,7 @@
 // Files from the browser to the computer: from the phone, dropped on a pane, or pasted.
 
 import { el, toast } from "./dom.js";
-import { connected, send } from "./link.js";
+import { sendLater } from "./link.js";
 import * as panes from "./panes.js";
 import { S } from "./main.js";
 
@@ -33,13 +33,8 @@ export async function uploadFiles(files, pane = S.focus) {
 /** Sends the files and types their paths in the pane that has the focus now. */
 export async function sendFiles(files, pane = S.focus) {
   const paths = (await uploadFiles(files, pane)).map((file) => file.path);
-  // A phone ends the connection while its picker or camera covers the page.
-  for (let tries = 0; paths.length && !connected() && tries < 100; tries += 1) {
-    await new Promise((resolve) => { setTimeout(resolve, 200); });
-  }
   if (!paths.length) return;
-  if (!connected()) { toast("No connection: send the files again"); return; }
-  send("files", { pane, paths });
+  if (!await sendLater("files", { pane, paths })) { toast("No connection: send the files again"); return; }
   toast(paths.length === 1 ? "The file is in the prompt" : `${paths.length} files are in the prompt`);
 }
 
