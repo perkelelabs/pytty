@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use parking_lot::{Condvar, Mutex};
 use serde::{Deserialize, Serialize};
 
+use super::views::ViewKind;
 use super::{
     PaneStart, SIDEBAR_SPLIT_MAX, SIDEBAR_SPLIT_MIN, SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN,
     SpawnOptions, Window, WindowFrame, WindowState, Workspace, WorkspaceEvent,
@@ -1450,6 +1451,12 @@ impl Workspace {
             .iter()
             .filter(|window| self.is_saved(window))
             .collect();
+        // One window has the set that several show, a native one when there is one.
+        let shares = |window: &&&Window| self.shares(window.id);
+        let native = |window: &&&Window| (window.kind == ViewKind::Window, window.used);
+        let shown = windows.iter().filter(shares).max_by_key(native);
+        let shown = shown.map(|window| window.id);
+        windows.retain(|window| !self.shares(window.id) || Some(window.id) == shown);
         windows.sort_by_key(|window| window.focused_at);
         windows
     }

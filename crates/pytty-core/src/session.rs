@@ -2067,6 +2067,11 @@ impl Session {
         self.shared.mark_dirty();
     }
 
+    #[cfg(test)]
+    pub(crate) fn is_focused(&self) -> bool {
+        self.shared.focused.load(Ordering::Acquire)
+    }
+
     /// Show the text an input method is composing at the cursor (underlined, over the
     /// cells), with the caret at byte `caret` of it; `None` when the composition ends.
     /// Frames carry it as `Frame::preedit`.

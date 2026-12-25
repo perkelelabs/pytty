@@ -287,7 +287,7 @@ impl UndoClose {
         self.timer.clear();
     }
 
-    fn remap_window(&mut self, old: WindowId, new: WindowId) {
+    pub(super) fn remap_window(&mut self, old: WindowId, new: WindowId) {
         for entry in &mut self.entries {
             match &mut entry.kind {
                 UndoKind::Pane { window, .. }
@@ -556,6 +556,8 @@ impl Workspace {
             // on the next launch (matches `close_pane`).
             self.closed_window = None;
             let w = self.windows.remove(pos);
+            // The others that show the same set.
+            self.close_empty_window(window);
             let mut panes = Vec::new();
             for pane in w.layout.panes() {
                 if let Some(parked) = self.park_pane(pane) {
@@ -628,6 +630,14 @@ impl Workspace {
         let Some((space, spaces)) = space else {
             return;
         };
+        if spaces == 1 && self.shares(window) {
+            // The window stays open for the others, but the user closed the tabs.
+            let panes = self.window(window).map(|w| w.layout.panes());
+            for pane in panes.unwrap_or_default() {
+                self.close_pane(pane);
+            }
+            return;
+        }
         if spaces == 1 {
             return match timeout {
                 Some(timeout) => self.close_window_undoable(window, timeout),
@@ -678,6 +688,9 @@ impl Workspace {
     pub(super) fn close_window_undoable(&mut self, window: WindowId, timeout: Duration) {
         if self.hotkey_window == Some(window) {
             self.close_window(window);
+            return;
+        }
+        if self.close_shared_window(window) {
             return;
         }
         self.detach_tmux_in(window);
@@ -846,6 +859,7 @@ impl Workspace {
                 for (pane_id, pane) in panes {
                     self.unpark_pane(pane_id, pane, id);
                 }
+                window.kind = super::views::ViewKind::Window;
                 self.windows.push(window);
                 self.push(WorkspaceEvent::WindowOpened(id));
                 self.layout_changed(id);

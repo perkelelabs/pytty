@@ -748,13 +748,11 @@ impl Workspace {
         // The rows name their windows when two or more normal windows (not the hotkey
         // window) are open. The hotkey window keeps its number, as in the place texts of the
         // palette.
-        let normal = self
-            .windows
-            .iter()
-            .filter(|w| Some(w.id) != self.hotkey_window);
+        let listed = self.listed_windows(Some(window));
+        let normal = listed.iter().filter(|w| Some(w.id) != self.hotkey_window);
         let named = scope == AgentsScope::All && normal.count() > 1;
         let mut groups = Vec::new();
-        for (number, w) in self.windows.iter().enumerate() {
+        for (number, w) in listed.into_iter().enumerate() {
             if scope != AgentsScope::All && w.id != window {
                 continue;
             }

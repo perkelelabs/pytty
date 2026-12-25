@@ -26,11 +26,13 @@ mod relaunch;
 mod restore;
 mod send_files;
 mod servers;
+mod shared;
 mod sidebar_look;
 mod space_name;
 mod spaces;
 mod tmux;
 mod undo;
+mod views;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
@@ -602,6 +604,11 @@ struct Window {
     agents_sort: Option<AgentsSort>,
     /// The space that the window showed last on each machine (`None`: this computer).
     machine_spaces: BTreeMap<Option<String>, SpaceId>,
+    kind: views::ViewKind,
+    /// The last value of [`Workspace::used_count`] when the user used it; 0: never.
+    used: u64,
+    /// The room for the terminals in it ([`Workspace::set_view_size`]).
+    sizes: HashMap<PaneId, GridSize>,
 }
 
 impl Window {
@@ -621,6 +628,9 @@ impl Window {
             sidebar_split: None,
             agents_sort: None,
             machine_spaces: BTreeMap::new(),
+            kind: views::ViewKind::Window,
+            used: 0,
+            sizes: HashMap::new(),
         }
     }
 }
@@ -702,6 +712,10 @@ pub struct Workspace {
     bindings: KeyBindings,
     profile_send_bindings: BTreeMap<String, ProfileSendBindings>,
     windows: Vec<Window>,
+    /// All windows but the hotkey window show one set of spaces ([`Workspace::open_view`]).
+    shares_windows: bool,
+    /// Counts [`Workspace::use_view`].
+    used_count: u64,
     /// The frontend's hotkey window ([`Workspace::set_hotkey_window`]), never saved.
     hotkey_window: Option<WindowId>,
     /// The last saved window, as the user closed it ([`Workspace::save_session`]).
@@ -845,6 +859,8 @@ impl Workspace {
             bindings,
             profile_send_bindings,
             windows: Vec::new(),
+            shares_windows: false,
+            used_count: 0,
             hotkey_window: None,
             closed_window: None,
             panes: HashMap::new(),
@@ -1618,7 +1634,9 @@ impl Workspace {
 
     /// The window with keyboard focus, if any.
     pub fn focused_window(&self) -> Option<WindowId> {
-        self.windows.iter().find(|w| w.focused).map(|w| w.id)
+        let native = |w: &&Window| w.kind == views::ViewKind::Window;
+        let mut windows = self.windows.iter().filter(native);
+        windows.find(|w| w.focused).map(|w| w.id)
     }
 
     /// The notifier, for services that wake the UI thread the same way (IPC).
@@ -1681,6 +1699,9 @@ impl Workspace {
     ) -> Result<WindowId> {
         let size = size
             .unwrap_or_else(|| GridSize::new(self.config.window.columns, self.config.window.rows));
+        if let Some(opened) = self.open_shared_window(size, spawn) {
+            return opened;
+        }
         let window = WindowId::new();
         let machine = Self::machine_of_spawn(None, spawn);
         let pane = self.spawn_pane(machine.clone(), window, size, None, spawn)?;
@@ -1869,8 +1890,10 @@ impl Workspace {
         }
     }
 
+    /// The native windows, without the views ([`Workspace::open_view`]).
     pub fn windows(&self) -> Vec<WindowId> {
-        self.windows.iter().map(|w| w.id).collect()
+        let native = |w: &&Window| w.kind == views::ViewKind::Window;
+        self.windows.iter().filter(native).map(|w| w.id).collect()
     }
 
     pub fn snapshot(&self, window: WindowId) -> Option<WindowSnapshot> {
@@ -2028,8 +2051,7 @@ impl Workspace {
         }
         if source != destination {
             if self.window(source).is_some_and(|w| w.layout.is_empty()) {
-                self.windows.retain(|w| w.id != source);
-                self.push(WorkspaceEvent::WindowClosed(source));
+                self.close_empty_window(source);
             } else {
                 self.layout_changed(source);
             }
@@ -2069,6 +2091,9 @@ impl Workspace {
         }
         if focused {
             self.release_first_agent_outside(window);
+            if self.shares(window) {
+                self.use_view(window);
+            }
         }
         // After the window lost the focus: the end of the mode does not see the pane that the
         // mode only showed.
@@ -2076,7 +2101,10 @@ impl Workspace {
             self.end_sidebar_navigation();
         }
         if let Some(pane) = self.focused_pane(window) {
-            self.with_session(pane, |s| s.focus(focused));
+            // Another window can have the focus in the same pane.
+            if focused || !self.keyboard_focus(&self.all_windows()).contains(&pane) {
+                self.with_session(pane, |s| s.focus(focused));
+            }
             if focused {
                 self.withdraw_notifications(pane);
                 self.record_window_focus(pane);
@@ -2088,6 +2116,9 @@ impl Workspace {
     /// Close a window and hang up all its panes. The last window saved with the session
     /// is kept for [`Workspace::save_session`] (not on macOS).
     pub fn close_window(&mut self, window: WindowId) {
+        if self.close_shared_window(window) {
+            return;
+        }
         self.detach_tmux_in(window);
         let Some(index) = self.windows.iter().position(|w| w.id == window) else {
             return;
@@ -2115,8 +2146,12 @@ impl Workspace {
         self.panes.get(&pane).map(|p| p.session.clone())
     }
 
+    /// The window of `pane`. Windows that show one set of spaces all have it: then the last
+    /// used one ([`Workspace::current_view`]).
     pub fn window_of(&self, pane: PaneId) -> Option<WindowId> {
-        self.panes.get(&pane).map(|p| p.window)
+        let window = self.panes.get(&pane)?.window;
+        let shown = self.current_view().filter(|_| self.shares(window));
+        Some(shown.unwrap_or(window))
     }
 
     /// The pane with a window's focus: the focused pane of its active tab, or its pinned
@@ -2262,9 +2297,13 @@ impl Workspace {
         window: Option<WindowId>,
         index: usize,
     ) -> Option<WindowId> {
-        let source = self.window_of_tab(tab)?;
+        let mut source = self.window_of_tab(tab)?;
         if window.is_some_and(|w| self.window(w).is_none()) {
             return None;
+        }
+        // Windows that show one set all have the tab.
+        if let Some(window) = window.filter(|&w| self.shares(w) && self.shares(source)) {
+            source = window;
         }
         if window == Some(source) {
             let order = self.config.window.tab_order;
@@ -2294,6 +2333,9 @@ impl Workspace {
         source: WindowId,
         to: Option<(WindowId, TabPlace)>,
     ) -> Option<WindowId> {
+        if self.shares(source) && to.is_none_or(|(to, _)| self.shares(to)) {
+            return self.show_tab_in(tab, source, to);
+        }
         let touched: Vec<WindowId> = std::iter::once(source).chain(to.map(|(w, _)| w)).collect();
         let focused_before = self.keyboard_focus(&touched);
         let font_size = self.window(source)?.font_size;
@@ -2340,8 +2382,7 @@ impl Workspace {
         self.sync_broadcast(destination);
         if source != destination {
             if self.window(source).is_some_and(|w| w.layout.is_empty()) {
-                self.windows.retain(|w| w.id != source);
-                self.push(WorkspaceEvent::WindowClosed(source));
+                self.close_empty_window(source);
             } else {
                 self.layout_changed(source);
             }
@@ -2354,7 +2395,8 @@ impl Workspace {
     /// Move a divider: set its split's ratio (0..1, clamped away from the edges). Use
     /// [`crate::DividerRect::ratio_at`] to turn a pointer position into a ratio.
     pub fn set_split_ratio(&mut self, split: SplitId, ratio: f32) -> bool {
-        let Some(w) = self.windows.iter().find(|w| w.layout.has_split(split)) else {
+        let found = self.windows_by_use().find(|w| w.layout.has_split(split));
+        let Some(w) = found else {
             return false;
         };
         let window = w.id;
@@ -2385,12 +2427,11 @@ impl Workspace {
             layout.close_pane(pane).is_some() || layout.is_empty()
         });
         if self.window(window).is_some_and(|w| w.layout.is_empty()) {
-            self.windows.retain(|w| w.id != window);
             // Ended with its last pane: neither it nor a window closed before comes back.
             if self.hotkey_window != Some(window) {
                 self.closed_window = None;
             }
-            self.push(WorkspaceEvent::WindowClosed(window));
+            self.close_empty_window(window);
         }
     }
 
@@ -3161,7 +3202,7 @@ impl Workspace {
     /// Every pane with a search, in window, tab and split order, with its matches so far.
     pub fn search_results(&self) -> Vec<PaneMatches> {
         let mut results = Vec::new();
-        for window in &self.windows {
+        for window in self.listed_windows(None) {
             let layout = &window.layout;
             // The pinned pane is found in the tab on screen.
             let pinned = layout
@@ -3263,8 +3304,16 @@ impl Workspace {
                 .map(|p| p.panes())
                 .unwrap_or_default()
         };
-        self.windows
-            .iter()
+        let window = match scope {
+            // Closing it ends nothing while others show the same.
+            PaneScope::Window(id) if self.shares(id) && !self.ends_with_window(id) => {
+                return Vec::new();
+            }
+            PaneScope::Window(id) => Some(id),
+            _ => None,
+        };
+        self.listed_windows(window)
+            .into_iter()
             .flat_map(|w| {
                 let spaces = w.layout.spaces().iter();
                 let tabs = spaces.flat_map(move |space| {
@@ -3440,7 +3489,8 @@ impl Workspace {
     }
 
     fn panes_in_order(&self) -> Vec<PaneId> {
-        self.windows.iter().flat_map(|w| w.layout.panes()).collect()
+        let windows = self.listed_windows(None).into_iter();
+        windows.flat_map(|w| w.layout.panes()).collect()
     }
 
     // ---- actions ------------------------------------------------------------------
@@ -4124,7 +4174,7 @@ impl Workspace {
         let in_view = if self.focus_history_paused() {
             Vec::new()
         } else {
-            self.keyboard_focus(&self.windows())
+            self.keyboard_focus(&self.all_windows())
         };
         let mut seen = Vec::new();
         for (&pane, state) in &mut self.panes {
@@ -4154,7 +4204,7 @@ impl Workspace {
                         if std::mem::replace(&mut state.attention, group) != group
                             && self.config.window.tab_order == TabOrder::Attention
                         {
-                            regroup.insert(state.window);
+                            regroup.insert(pane);
                         }
                     }
                     Event::ChildExited(status) => exited.push((pane, *status)),
@@ -4210,7 +4260,17 @@ impl Workspace {
             }
         }
         self.poll_tmux();
-        for window in regroup {
+        let mut windows: Vec<WindowId> = Vec::new();
+        for window in regroup.into_iter().filter_map(|pane| self.window_of(pane)) {
+            if self.shares(window) {
+                windows.extend(self.all_windows().into_iter().filter(|&w| self.shares(w)));
+            } else {
+                windows.push(window);
+            }
+        }
+        windows.sort_unstable();
+        windows.dedup();
+        for window in windows {
             self.refresh_tab_order(window);
         }
         self.update_agent_panes();
@@ -4238,15 +4298,13 @@ impl Workspace {
     }
 
     fn window_of_tab(&self, tab: TabId) -> Option<WindowId> {
-        self.windows
-            .iter()
+        self.windows_by_use()
             .find(|w| w.layout.tab_index(tab).is_some())
             .map(|w| w.id)
     }
 
     fn find_tab(&self, tab: TabId) -> Option<&Tab> {
-        self.windows
-            .iter()
+        self.windows_by_use()
             .flat_map(|w| w.layout.all_tabs())
             .find(|t| t.id() == tab)
     }
@@ -4371,6 +4429,7 @@ impl Workspace {
             self.order_tabs(window);
         }
         self.push(WorkspaceEvent::LayoutChanged(window));
+        self.share_layout(window);
     }
 
     /// Mutate a window's layout. When `f` reports a change, focus moves between sessions
@@ -4413,7 +4472,8 @@ impl Workspace {
         {
             self.end_key_sequence();
         }
-        for pane in before.iter().filter(|p| !after.contains(p)) {
+        let still = self.keyboard_focus(&self.all_windows());
+        for pane in before.iter().filter(|p| !still.contains(p)) {
             self.with_session(*pane, |s| s.focus(false));
         }
         for pane in after.iter().filter(|p| !before.contains(p)) {
@@ -4690,7 +4750,10 @@ impl Workspace {
     pub fn diagnostics(&self, reset: bool) -> crate::diagnostics::DiagnosticsSnapshot {
         let (uptime_ms, process, active_ui_phase, ops, recent_stalls, log_path) =
             crate::diagnostics::global_snapshot();
-        let tab_count = self.windows.iter().map(|w| w.layout.tab_count()).sum();
+        let tab_count = {
+            let windows = self.listed_windows(None).into_iter();
+            windows.map(|w| w.layout.tab_count()).sum()
+        };
         let mut panes: Vec<crate::diagnostics::PaneDiagnostics> = self
             .panes
             .iter()
@@ -4877,7 +4940,7 @@ impl Workspace {
                     }
                     self.mark_checkpoint_dirty();
                 }
-                for window in self.windows() {
+                for window in self.all_windows() {
                     if (order_changed && self.order_tabs(window))
                         || bars_changed
                         || sidebar_show_changed
@@ -4939,7 +5002,7 @@ impl Workspace {
                     for pane in self.panes.values_mut() {
                         pane.font_size = None;
                     }
-                    let ids = self.windows();
+                    let ids = self.all_windows();
                     for window in ids {
                         if let Some(w) = self.window_mut(window) {
                             w.font_size = new_size;

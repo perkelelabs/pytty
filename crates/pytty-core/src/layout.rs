@@ -3,7 +3,6 @@
 //! drives it; frontends read it through flat snapshots ([`TabSnapshot`]) and pixel
 //! layouts ([`LayoutRects`]).
 
-use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::action::Direction;
@@ -1144,6 +1143,31 @@ impl Tab {
         &self.root
     }
 
+    /// Take the focus and the zoom of `other`, the same tab in another window, when its
+    /// panes are here.
+    fn look_like(&mut self, other: &Tab) {
+        if !self.root.contains(other.focused) {
+            self.zoom = None;
+            return;
+        }
+        self.focused = other.focused;
+        self.zoom = (other.zoom).filter(|&zoom| {
+            self.root.contains_zoom_root(zoom) && self.root.zoom_levels(self.focused, zoom).is_some()
+        });
+    }
+
+    /// This tab with another tree. The focus and the zoom stay when their panes do.
+    pub(crate) fn with_root(&self, root: Node) -> Self {
+        let mut tab = Self {
+            focused: root.first_pane(),
+            zoom: None,
+            root,
+            ..self.clone()
+        };
+        tab.look_like(self);
+        tab
+    }
+
     pub fn focused(&self) -> PaneId {
         self.focused
     }
@@ -1688,16 +1712,6 @@ pub(crate) struct ClosedSpace {
     pub active: usize,
 }
 
-/// A space as [`WindowLayout::arrange`] makes it.
-#[allow(dead_code)]
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct ArrangedSpace {
-    /// The id of a space of the window, or a new one.
-    pub id: SpaceId,
-    pub name: Option<String>,
-    pub tabs: Vec<TabId>,
-}
-
 /// One space of a window: tabs, with one of them active. A window shows the tabs of its
 /// active space (ADR 0030).
 #[derive(Clone, Debug, PartialEq)]
@@ -1723,7 +1737,7 @@ impl Space {
         Self::with_id(SpaceId::new(), tabs, active)
     }
 
-    fn with_id(id: SpaceId, mut tabs: Vec<Tab>, active: usize) -> Option<Self> {
+    pub(crate) fn with_id(id: SpaceId, mut tabs: Vec<Tab>, active: usize) -> Option<Self> {
         for (index, tab) in tabs.iter_mut().enumerate() {
             tab.manual_index = index;
         }
@@ -1970,95 +1984,54 @@ impl WindowLayout {
         }
     }
 
-    /// Make the spaces of `machine` those of `spaces`, in their order. Their tabs are tabs of
-    /// these spaces already, or are in `new`. The tabs in `gone` go. Each other tab keeps its
-    /// space and about its place there. The window shows the same tab as before when it is
-    /// still there, and each space keeps its active tab. `false` when nothing changes, and
-    /// when no tab would be left.
-    #[allow(dead_code)]
-    pub(crate) fn arrange(
-        &mut self,
-        machine: Option<&str>,
-        spaces: Vec<ArrangedSpace>,
-        new: Vec<Tab>,
-        gone: &[TabId],
-    ) -> bool {
-        let before = self.clone();
-        let (on_screen, shown) = (self.active_space().id, self.active_tab().id);
-        let places = self.spaces_of_machine(machine);
-        let arranged: Vec<TabId> = spaces.iter().flat_map(|s| s.tabs.clone()).collect();
-        let mut tabs: HashMap<TabId, Tab> = new.into_iter().map(|tab| (tab.id, tab)).collect();
-        // Of each old space: its active tab, the index of that tab, and the tabs that stay.
-        let mut old = Vec::new();
-        for &at in &places {
-            let space = &self.spaces[at];
-            let mut stay = Vec::new();
-            for (index, tab) in space.manual_tabs().into_iter().enumerate() {
-                if arranged.contains(&tab.id) {
-                    tabs.insert(tab.id, tab.clone());
-                } else if !gone.contains(&tab.id) {
-                    stay.push((index, tab.clone()));
-                }
-            }
-            old.push((space.clone(), stay));
-        }
-        let mut made = Vec::new();
-        let mut make = |space: ArrangedSpace| {
-            let mut own: Vec<Tab> = space.tabs.iter().filter_map(|id| tabs.remove(id)).collect();
-            let mut active = 0;
-            if let Some(at) = old.iter().position(|(old, _)| old.id == space.id) {
-                let (old, stay) = old.swap_remove(at);
-                for (index, tab) in stay {
-                    own.insert(index.min(own.len()), tab);
-                }
-                let same = own.iter().position(|tab| tab.id == old.active_tab().id);
-                active = same.unwrap_or(old.active);
-            }
-            if let Some(mut new) = Space::with_id(space.id, own, active) {
-                new.name = space.name;
-                made.push(new.on_machine(machine.map(str::to_owned)));
-            }
-        };
-        spaces.into_iter().for_each(&mut make);
-        // Spaces that only have tabs of their own.
-        for at in &places {
-            let space = &before.spaces[*at];
-            make(ArrangedSpace {
-                id: space.id,
-                name: space.name.clone(),
-                tabs: Vec::new(),
-            });
-        }
-        let mut seen = HashSet::new();
-        made.retain(|space| seen.insert(space.id));
-
-        let mut made = made.into_iter();
-        let mut all = Vec::new();
-        for (at, space) in std::mem::take(&mut self.spaces).into_iter().enumerate() {
-            if !places.contains(&at) {
-                all.push(space);
-                continue;
-            }
-            all.extend(made.next());
-            if places.last() == Some(&at) {
-                all.extend(&mut made);
-            }
-        }
-        all.extend(made);
-        if all.is_empty() {
-            *self = before;
+    /// Take the spaces, the tabs and the pinned group of `source`, a window that shows the
+    /// same set, or of a new state of this one. What the window has of its own stays while
+    /// it can: the space on screen, the active tab of each space, and the focus and the
+    /// zoom of each tab. `false` when nothing changes.
+    pub(crate) fn follow(&mut self, source: &WindowLayout) -> bool {
+        if source.is_empty() {
             return false;
         }
-        self.spaces = all;
-        let machine_on_screen = before.active_space().machine();
-        self.active_space = self.space_index(on_screen).unwrap_or_else(|| {
-            let near = self.spaces_of_machine(machine_on_screen);
-            let place = before.place_on_machine(before.active_space);
-            let last = near.len().saturating_sub(1);
-            near.get(place.min(last)).copied().unwrap_or(0)
-        });
-        self.focus_new_tab(shown);
-        *self != before
+        let mut new = source.clone();
+        if !self.is_empty() {
+            for space in &mut new.spaces {
+                let old = self.spaces.iter().find(|old| old.id == space.id);
+                if let Some(old) = old.filter(|old| !old.tabs.is_empty()) {
+                    let same = space.tab_index(old.active_tab().id);
+                    space.active = same.unwrap_or(old.active).min(space.tabs.len() - 1);
+                }
+                for tab in &mut space.tabs {
+                    if let Some(old) = self.all_tabs().find(|old| old.id == tab.id) {
+                        tab.look_like(old);
+                    }
+                }
+            }
+            if let (Some(new), Some(old)) = (&mut new.pinned, &self.pinned) {
+                new.focused = old.focused;
+                if new.root.contains(old.selected) {
+                    new.selected = old.selected;
+                }
+            }
+            let shown = self.active_tab().id;
+            let old = self.active_space();
+            new.active_space = new.space_index(old.id).unwrap_or_else(|| {
+                // The tab on screen is in another space now, or its space is gone: the next
+                // one of its machine.
+                let moved = |space: &Space| space.tab_index(shown).is_some();
+                let near = new.spaces_of_machine(old.machine());
+                let place = self.place_on_machine(self.active_space);
+                let last = near.len().saturating_sub(1);
+                let near = near.get(place.min(last)).copied();
+                (new.spaces.iter().position(moved)).or(near).unwrap_or(0)
+            });
+            if let Some(tab) = new.spaces[new.active_space].tab_index(shown) {
+                new.spaces[new.active_space].active = tab;
+            }
+            new.focus_new_tab(shown);
+        }
+        let changed = *self != new;
+        *self = new;
+        changed
     }
 
     /// Add a space with one tab after the other spaces, on the machine of the space on
