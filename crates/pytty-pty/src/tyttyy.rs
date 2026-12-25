@@ -912,6 +912,8 @@ impl TyttyyConnection {
         }
         // An attempt with the old one can wait for long, such as `ssh` that asks something.
         let attempt = self.proc.lock().take();
+        // Its handshake ends now, also when something keeps its output open.
+        self.pending.lock().clear();
         drop(attempt);
         self.reconnect_soon();
     }
@@ -1089,6 +1091,12 @@ impl TyttyyConnection {
         let old = self.proc.lock().replace(proc);
         drop(old);
         self.link.store(HANDSHAKE, Ordering::Release);
+        // Set while the old one started: `set_transport` did not see this attempt.
+        if self.transport() != command {
+            self.link.store(DOWN, Ordering::Release);
+            self.proc.lock().take();
+            return Err(io::Error::other("another transport"));
+        }
 
         let shared = self.clone();
         thread::spawn(move || {
