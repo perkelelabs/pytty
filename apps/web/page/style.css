@@ -237,7 +237,8 @@ dialog.wide[open] { display: flex; flex-direction: column; }
 .bubble button { white-space: nowrap; min-height: 36px; padding: 0 10px; font-weight: 700; }
 body.on-link .pane canvas { cursor: pointer !important; }
 
-/* A long output: where the view is, and the way to the end. */
+/* A long output: where the view is, and the way to the end. A conversation has its own. */
+.reading :is(.thumb, .to-end) { display: none; }
 .thumb { position: absolute; right: 0; z-index: 7; width: 28px; touch-action: none; }
 .thumb i { position: absolute; right: 3px; top: 3px; bottom: 3px; width: 5px; border-radius: 3px;
   background: color-mix(in srgb, var(--term-text) 45%, transparent); }

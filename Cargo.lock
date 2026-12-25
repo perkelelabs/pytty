@@ -2690,6 +2690,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "pytty-read"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "pytty-pty",
+ "serde_json",
+]
+
+[[package]]
 name = "pytty-render"
 version = "0.1.0"
 dependencies = [
@@ -2792,6 +2801,7 @@ dependencies = [
  "log",
  "pytty-core",
  "pytty-pty",
+ "pytty-read",
  "serde_json",
  "sha1_smol",
 ]

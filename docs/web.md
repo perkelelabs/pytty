@@ -110,6 +110,24 @@ Add the page to the home screen: it then opens without the bars of the browser.
 - Paste takes text, links and images; an image goes as a file. Safari shows a small "Paste" of its own
   after the tap: tap that too. A page without https gets no clipboard.
 
+## The conversation of an agent
+
+In a terminal with Claude Code, Codex or Antigravity the page can show the conversation as text to read, in
+the place of the terminal. The agent runs on as before; the speech bubble at the top changes between the two.
+A phone shows the conversation first, a computer the terminal, and the choice stays for each terminal.
+
+- It opens at the newest message, follows what is new, and stays where you are when you scroll up. The
+  round button goes to the newest, the blue keys to your messages. Older messages load when you scroll up.
+- What the agent does is one line for each step: tap it for the command and its result.
+- When the agent asks something, its answers are buttons. A screen that the page does not know shows below
+  the text as it is, so that you see what you answer.
+- A tap on a path offers to copy it or to add it to your message.
+- The machine of the terminal needs `tyttyy` 1.5. Without it, or when it is not certain which conversation
+  the terminal has, the page says so and shows the text of the terminal, with its broken lines joined. For
+  Codex, `thread-id` in its status line (`/statusline`) makes it certain.
+
+How it works is in [read.md](read.md).
+
 ## Files and photos
 
 The button left of the text field on the phone sends photos and files to the machine of the pane. In a desktop
@@ -162,6 +180,8 @@ and a later one after about 0.6 s. What keeps it that way:
 `just web test` opens the page of a real pytty in a browser in Docker, as a phone and as a computer,
 does what a user does, and keeps screenshots in `build/web-test/`. `just web test webkit` takes the
 engine of Safari. `PYTTY_TEST_TYTTYY=<a static tyttyy>` adds other machines, one of them offline.
+With that, `just web test webkit read` checks the conversations with false agents
+(`apps/web/test/agents.py`).
 
 `apps/web/test/safari/run.sh` on a Mac uses the page in the Safari of an iOS simulator, with touches,
 the keyboard and the clipboard of iOS; `serve.sh` next to it starts the server on a machine with Docker.

@@ -7,11 +7,12 @@ import * as panes from "./panes.js";
 import { closeDrawer, focusedPane, isHand, placeText, run, S } from "./main.js";
 import { eventContents, paste } from "./clipboard.js";
 import { erase, press, typed } from "./input.js";
+import { readJump, readSent } from "./reading.js";
 
 // [text, name, what it does]
 const AGENT_KEYS = [
-  ["▲ me", "Previous message of mine", () => run("scroll_to_prompt:-1"), "message"],
-  ["▼", "Next message of mine, or the end", () => run("scroll_to_prompt:1"), "message"],
+  ["▲ me", "Previous message of mine", () => readJump(-1) || run("scroll_to_prompt:-1"), "message"],
+  ["▼", "Next message of mine, or the end", () => readJump(1) || run("scroll_to_prompt:1"), "message"],
   ["Esc", "Escape", () => press("Escape")],
   ["↑", "Up", () => press("ArrowUp")],
   ["↓", "Down", () => press("ArrowDown")],
@@ -172,8 +173,10 @@ function grow() {
 
 function submit() {
   const text = draft();
-  if (text) send("compose", { pane: S.focus, text, submit: true });
-  else press("Enter");
+  if (text) {
+    send("compose", { pane: S.focus, text, submit: true });
+    readSent(S.focus, text);
+  } else press("Enter");
   setDraft("");
 }
 
@@ -296,16 +299,26 @@ function letGo(speed, cancelled) {
 
 const standalone = matchMedia("(display-mode: standalone), (display-mode: fullscreen)");
 
+/** A table or code that is wider than the page goes to the side itself. */
+function pans(target) {
+  const box = target.closest(".pans");
+  return !!box && box.scrollWidth > box.clientWidth + 1;
+}
+
 function startTouch() {
   let touch = null;
   strip.addEventListener("pointerdown", (event) => {
     if (event.pointerType !== "touch" || !event.isPrimary || !isHand()) return;
     if (event.target.closest(".bar")) return;
+    // In a conversation only the way to the side is of this page: it scrolls and selects itself.
+    const reading = !!event.target.closest(".read");
+    if (reading && pans(event.target)) return;
     const at = panes.at(event);
     if (!at) return;
-    send("scroll", { pane: at.pane, lines: 0 });
+    if (!reading) send("scroll", { pane: at.pane, lines: 0 });
     hold(null);
-    touch = { id: event.pointerId, x: event.clientX, y: event.clientY, at, way: null, start: event.clientX, last: event.clientY, time: event.timeStamp, speed: 0, left: 0 };
+    touch = { id: event.pointerId, x: event.clientX, y: event.clientY, at, way: null, start: event.clientX, last: event.clientY, time: event.timeStamp, speed: 0, left: 0, reading };
+    if (reading) return;
     touch.press = setTimeout(() => {
       if (!touch || touch.way) return;
       // Shift: the selection is for the user, also in a program that takes the mouse.
@@ -323,6 +336,7 @@ function startTouch() {
       clearTimeout(touch.press);
       touch.way = Math.abs(dx) > Math.abs(dy) * 1.2 ? "swipe" : "scroll";
       // The edges are for the gestures of the browser: back and forward.
+      if (touch.reading && (touch.way === "scroll" || !getSelection().isCollapsed)) { touch = null; return; }
       if (touch.way === "swipe" && Math.min(touch.start, innerWidth - touch.start) < 16 && !standalone.matches) touch.way = "none";
       strip.setPointerCapture(event.pointerId);
       if (touch.way === "swipe") {
@@ -358,7 +372,7 @@ function startTouch() {
   });
   const end = (event) => {
     if (!touch || event.pointerId !== touch.id) return;
-    const { way, at, press: timer, speed, time, ways } = touch;
+    const { way, at, press: timer, speed, time, ways, reading } = touch;
     clearTimeout(timer);
     touch = null;
     if (way === "swipe") {
@@ -372,7 +386,7 @@ function startTouch() {
       const to = panes.at(event, at.pane) ?? at;
       send("mouse", { pane: at.pane, action: "release", button: 0, mods: 1, x: to.x, y: to.y });
       hold(at.pane);
-    } else if (event.type === "pointerup" && !event.target.closest("a")) {
+    } else if (event.type === "pointerup" && !reading && !event.target.closest("a")) {
       for (const action of ["press", "release"]) send("mouse", { pane: at.pane, action, button: 0, mods: 0, x: at.x, y: at.y });
     }
   };
