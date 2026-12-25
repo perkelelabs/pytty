@@ -180,4 +180,4 @@ through its own VPN needs a tunnel to `127.0.0.1`.
 The simulator maps the compiled code once (`split-wx=off`), because Linux does not start there with
 two mappings. A phone needs two, so test each change of QEMU on a phone too.
 
-`just ios test` runs the tests of `tailnet/`, on any computer with Go or podman.
+`just ios test` runs the tests of `tailnet/` on the Mac.

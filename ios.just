@@ -18,6 +18,11 @@ system tar folder=".":
 build target="sim":
     apps/ios/scripts/build.sh "$@"
 
+# Test the part in Go that joins the tailnet
+[macos]
+test:
+    apps/ios/scripts/build-tailnet.sh test
+
 # Install the signed build on a phone (name or identifier from `xcrun devicectl list devices`)
 [macos]
 install phone: (build "device")

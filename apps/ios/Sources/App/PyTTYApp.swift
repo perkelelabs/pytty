@@ -252,6 +252,8 @@ private struct StartView: View {
                     .onChange(of: SystemImage.shared.next) { _, next in if next != nil { machine.start() } }
                 buttons.padding(16)
             }
+            .frame(maxWidth: .infinity)
+            .background(Color(uiColor: .systemGroupedBackground))
         } else {
             progress
         }

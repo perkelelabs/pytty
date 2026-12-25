@@ -72,6 +72,16 @@ The iPhone app ([ios.md](ios.md)) has these programs as separate files:
   https://github.com/tailscale/tailscale
 - Claude Code, Copyright (c) Anthropic PBC, under its own terms (https://code.claude.com/docs/en/legal-and-compliance).
 
+The program of the app also has these Go modules in it (versions in `apps/ios/tailnet/go.mod`):
+
+- Tailscale and its modules, Copyright (c) 2020 Tailscale Inc & contributors, BSD 3-Clause License
+- Go and `golang.org/x`, Copyright 2009 The Go Authors, BSD 3-Clause License
+- `wireguard-go`, Copyright (C) 2017-2025 WireGuard LLC, MIT License
+- gVisor, `google/btree`, `groupcache`, `go4.org/mem`, `go-proxyproto`: Apache License 2.0
+- `fxamacker/cbor`, `x448/float16`, `gaissmai/bart`: MIT License
+- `edwards25519`, `ed25519consensus`, `go-json-experiment/json`, `go4.org/netipx`, `klauspost/compress`,
+  `creachadair/msync`, `huin/goupnp`: BSD licenses
+
 The app is for the user who builds it. Do not give it to others without the sources of the GPL parts.
 
 ## Not shipped
