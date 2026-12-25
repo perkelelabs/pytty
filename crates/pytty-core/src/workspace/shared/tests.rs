@@ -750,3 +750,75 @@ fn the_cluster_starts_with_the_tabs_of_all() {
     assert_eq!(x.ws.window(first).unwrap().layout.panes().len(), 3);
     assert_eq!(world.machine("x").running().len(), 2);
 }
+
+#[test]
+fn reported_pane_titles_sync_between_members() {
+    let Some(world) = World::new(&["x", "main"]) else {
+        return;
+    };
+    let mut main = world.start("main", &[]);
+    let mut x = world.start("x", &["main"]);
+    settle(&mut [&mut x, &mut main], "first tabs", 2);
+
+    let x_ref = x
+        .sessions()
+        .into_iter()
+        .find(|s| s.starts_with("x/"))
+        .expect("x session");
+    let x_pane = x.pane_of(&x_ref);
+    let main_pane = main.pane_of(&x_ref);
+
+    x.ws.set_pane_reported_title(x_pane, Some("Traficom-kokeilulupahakemus".to_owned()))
+        .unwrap();
+    wait(
+        &mut [&mut x, &mut main],
+        "initial reported title on main",
+        SOON,
+        |apps| {
+            let sess = apps[1].ws.session(main_pane);
+            let reported = sess.and_then(|s| s.reported_title());
+            let tab_title = apps[1]
+                .ws
+                .snapshot(apps[1].window())
+                .and_then(|w| {
+                    w.tabs
+                        .into_iter()
+                        .find(|t| t.focused == main_pane)
+                        .map(|t| t.title)
+                })
+                .unwrap_or_default();
+            reported.as_deref() == Some("Traficom-kokeilulupahakemus")
+                && tab_title.contains("Traficom-kokeilulupahakemus")
+        },
+    );
+
+    x.ws.set_pane_reported_title(x_pane, Some("Updated agent title".to_owned()))
+        .unwrap();
+    wait(
+        &mut [&mut x, &mut main],
+        "updated reported title on main",
+        SOON,
+        |apps| {
+            apps[1]
+                .ws
+                .session(main_pane)
+                .and_then(|s| s.reported_title())
+                .as_deref()
+                == Some("Updated agent title")
+        },
+    );
+
+    x.ws.set_pane_reported_title(x_pane, None).unwrap();
+    wait(
+        &mut [&mut x, &mut main],
+        "cleared reported title on main",
+        SOON,
+        |apps| {
+            apps[1]
+                .ws
+                .session(main_pane)
+                .and_then(|s| s.reported_title())
+                .is_none()
+        },
+    );
+}
