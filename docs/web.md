@@ -175,6 +175,9 @@ and a later one after about 0.6 s. What keeps it that way:
   from there, with the look and the size of the last one, and only then connects. After the first
   picture the page asks for `files.json`, the list of the files. When the server has another version,
   the page gets its files and loads itself again.
+- A phone that changes its network gets no end of its connection. After 10 s of silence, or 1 s after
+  something that the user did and nothing answered, `link.js` sends `ping`. Without any message in 8 s
+  it shows "Connecting…" and connects again.
 
 ## Tests
 

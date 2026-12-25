@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use pytty_core::Config;
 use pytty_core::cluster::Tailscale;
+use serde_json::{Value, json};
 
 use crate::access::Machines;
 use crate::app::{Input, Output, Place};
@@ -288,7 +289,11 @@ impl Server {
         self.tell(Input::Open(client, outputs, place, dark));
         let result = loop {
             match socket::read(reader) {
-                Ok(Message::Text(text)) => match serde_json::from_str(&text) {
+                Ok(Message::Text(text)) => match serde_json::from_str::<Value>(&text) {
+                    // A page does not see the pings of the protocol, so it has its own.
+                    Ok(message) if message["t"] == "ping" => {
+                        drop(pongs.send(Output::Json(json!({ "t": "pong" }))));
+                    }
                     Ok(message) => self.tell(Input::Message(client, message)),
                     Err(err) => break Err(io::Error::other(err)),
                 },
