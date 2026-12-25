@@ -62,6 +62,7 @@ final class Tailnet: NSObject {
         log = URL.cachesDirectory.appending(path: "tailnet.log").path
         #endif
         tailnet_start(directory.path, Preferences.deviceName, control, log, Self.changed)
+        tailnet_listen(TerminalServer.port, TerminalServer.accept)
     }
 
     /// Runs on a thread of Go.
