@@ -78,11 +78,18 @@ export function showChat(again = false) {
 /** Over the terminal of its pane: other panes of a split stay in view. */
 function place() {
   const canvas = $("panes").querySelector(`.pane[data-pane="${open}"] canvas`);
-  if (isHand() || !canvas) { box.removeAttribute("style"); return; }
+  const pane = S.layout.panes.find((each) => each.id === open);
+  if (isHand() || !canvas || !pane) { box.removeAttribute("style"); return; }
   const area = $("area").getBoundingClientRect();
   const at = canvas.getBoundingClientRect();
+  // The panes can be smaller than the area, with the size of another browser. The chat has no such
+  // size, so at the edge of the panes it goes on to the edge of the area.
+  const [x, y, width, height] = pane.rect;
+  const [right, bottom] = S.layout.size ?? [area.width, area.height];
   Object.assign(box.style, {
-    left: `${at.left - area.left}px`, top: `${at.top - area.top}px`, width: `${at.width}px`, height: `${at.height}px`,
+    left: `${at.left - area.left}px`, top: `${at.top - area.top}px`,
+    right: x + width > right - 2 ? "0" : `${area.right - at.right}px`,
+    bottom: y + height > bottom - 2 ? "0" : `${area.bottom - at.bottom}px`,
   });
 }
 
