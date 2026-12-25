@@ -10,7 +10,7 @@
 - On macOS, never `fork()` from the (multithreaded) app: spawn with `posix_spawn` (macOS can kill a fork child before `exec` while another thread initialises a system library; ADR 0015). Code that runs only on Linux can fork
 - Config is one TOML file, hot-reloaded; no binary settings, no secrets in config. State that is not a setting (a one-time "declined" flag, the state of a menu item) can be in the store of the platform or in the state directory
 - A basic user must be able to do each settings task in the settings window. To edit the config file is for power users: do not make the file the only way to do a task
-- No AI features
+- No AI features: pytty itself is not, and will not become, an AI-enabled terminal. Do not add or propose an assistant, a chatbot, AI suggestions or any call to a model, not even as an opt-in. The rule is about what pytty does, not about what runs in it: support for the coding agents that the user runs in a pane (such as the agents list, ADR 0031) is not an AI feature, if pytty sends nothing to a model and makes no text with one. The scope is in [features](docs/features.md), "Deliberately out"
 - Never send the user's email/identity to external services (User-Agent: `pytty-dev (https://github.com/perkelelabs/pytty)`)
 - Every installer/package ships `docs/licenses.md` (bundled Symbols Nerd Font: MIT/OFL/Apache/CC BY attribution)
 - GUI runs happen in the Tart VM (`apps/macos/scripts/vm.sh`); host GUI runs only with `PYTTY_ALLOW_HOST_GUI=1` and the user's OK

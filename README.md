@@ -27,7 +27,9 @@ macOS app bundle, Linux packages and a Flatpak (see the building docs).
 - `pytty-web` shows the same terminals in a browser, also on a phone, from the computer where
   they run ([docs/web.md](docs/web.md)).
 - Scrollback has a memory budget: no unbounded memory growth.
-- No AI features.
+- No built-in AI, now or later: pytty is a terminal, not an AI-enabled one. It has no assistant
+  or chatbot of its own and sends nothing to a model. Coding agents such as Claude Code run in
+  it like any other program.
 
 ## Building
 
