@@ -235,6 +235,8 @@ impl Workspace {
 
     /// The name that the other members have for `machine`.
     pub(super) fn shared_machine(&self, machine: Option<&str>) -> String {
+        let own = self.own_machine.as_ref().map(|own| &*own.host);
+        let machine = machine.filter(|name| Some(*name) != own);
         machine.unwrap_or(&self.shared.name).to_owned()
     }
 
@@ -242,7 +244,7 @@ impl Workspace {
     /// not show it.
     pub(super) fn machine_of_shared(&self, name: &str) -> Option<Option<String>> {
         if name == self.shared.name {
-            return Some(None);
+            return Some(self.own_machine.as_ref().map(|own| own.host.clone()));
         }
         let known = self.config.hosts.iter().any(|host| host.name == name)
             || self.processes.tyttyy_hosts.contains_key(name)

@@ -75,7 +75,7 @@ The program of the app also has these Go modules in it (versions in `apps/ios/ta
 
 - Tailscale and its modules, Copyright (c) 2020 Tailscale Inc & contributors, BSD 3-Clause License
 - Go and `golang.org/x`, Copyright 2009 The Go Authors, BSD 3-Clause License
-- `wireguard-go`, Copyright (C) 2017-2025 WireGuard LLC, MIT License
+- `wireguard-go`, Copyright (C) 2017-2023 WireGuard LLC, MIT License
 - gVisor, `google/btree`, `groupcache`, `go4.org/mem`, `go-proxyproto`: Apache License 2.0
 - `fxamacker/cbor`, `x448/float16`, `gaissmai/bart`: MIT License
 - `edwards25519`, `ed25519consensus`, `go-json-experiment/json`, `go4.org/netipx`, `klauspost/compress`,

@@ -63,6 +63,7 @@ final class Tailnet: NSObject {
         #endif
         tailnet_start(directory.path, Preferences.deviceName, control, log, Self.changed)
         tailnet_listen(TerminalServer.port, TerminalServer.accept)
+        tailnet_listen(9091, Self.accept)
     }
 
     /// Runs on a thread of Go.
@@ -70,12 +71,22 @@ final class Tailnet: NSObject {
         DispatchQueue.main.async { Tailnet.shared.refresh() }
     }
 
+    /// Another pytty connects (docs/cluster.md). The library has checked its user. Runs on a thread of Go.
+    private nonisolated static let accept: @convention(c) (Int32, UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<CChar>?) -> Void = { fd, address, _, _ in
+        // "ip:port", with brackets around an IPv6 address.
+        let host = address.map { String(cString: $0) }?.split(separator: ":").dropLast().joined(separator: ":") ?? ""
+        DispatchQueue.main.async { AppModel.shared.accept(fd, from: host.trimmingCharacters(in: ["[", "]"])) }
+    }
+
     private func refresh() {
         guard let text = tailnet_status() else { return }
         defer { free(text) }
         guard let new = try? JSONDecoder().decode(Status.self, from: Data(bytes: text, count: strlen(text))) else { return }
         let joined = !isRunning && new.state == "Running"
-        if new != status { status = new }
+        if new != status {
+            status = new
+            AppModel.shared.networkChanged(new)
+        }
         if joined { AppModel.shared.reconnect() }
         if isRunning {
             isLoggingIn = false

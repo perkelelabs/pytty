@@ -3,11 +3,13 @@
 
 use std::ffi::{c_char, c_int};
 use std::io;
+use std::net::{SocketAddr, TcpStream};
 use std::os::fd::{FromRawFd as _, OwnedFd};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use pytty_core::OwnMachine;
+use pytty_core::cluster::{ClusterSetup, Gate};
 
 use crate::app::{PyTTYApp, app};
 use crate::read_str;
@@ -72,4 +74,87 @@ pub unsafe extern "C" fn pytty_app_set_own_machine(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pytty_app_reconnect_machines(app: *mut PyTTYApp) {
     unsafe { self::app(app) }.ws.reconnect_machines();
+}
+
+/// The app checks the devices itself, before `pytty_app_cluster_accept`, and `[cluster]` does
+/// not listen.
+struct AppGate;
+
+impl Gate for AppGate {
+    fn admit(&self, _: &TcpStream, _: &str) -> io::Result<SocketAddr> {
+        Err(io::ErrorKind::PermissionDenied.into())
+    }
+
+    fn trusts(&self, _: SocketAddr, _: &str) -> io::Result<()> {
+        Err(io::ErrorKind::PermissionDenied.into())
+    }
+
+    fn login(&self) -> io::Result<String> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    fn address(&self) -> Option<String> {
+        None
+    }
+}
+
+/// The members of `[cluster]` (docs/cluster.md) connect through the app: with the dialer of
+/// `pytty_set_dialer`, which must reach only devices of the user, and with
+/// `pytty_app_cluster_accept`. Call it one time, before `pytty_app_restore_on_launch`.
+///
+/// # Safety
+/// `app` is a live `PyTTYApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pytty_app_cluster_through_app(app: *mut PyTTYApp) {
+    unsafe { self::app(app) }.ws.set_cluster_setup(ClusterSetup {
+        listen: None,
+        gate: Arc::new(AppGate),
+        dial: Some(Arc::new(|address: &str, timeout| {
+            pytty_pty::dial::dial(address, timeout).map(TcpStream::from)
+        })),
+        dir: None,
+    });
+}
+
+/// What the app knows about the tailnet now: the name and the address of this device, and the
+/// addresses of the other devices of the user, one a line. NULL: not known.
+///
+/// # Safety
+/// `app` is a live `PyTTYApp` (main thread); the strings are valid or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pytty_app_set_cluster_found(
+    app: *mut PyTTYApp,
+    name: *const c_char,
+    address: *const c_char,
+    peers: *const c_char,
+) {
+    let text = |text| unsafe { read_str(text) }.map(str::to_owned);
+    let (name, address) = (text(name), text(address));
+    let peers = text(peers).unwrap_or_default();
+    let peers = peers.lines().map(str::to_owned).collect();
+    unsafe { self::app(app) }
+        .ws
+        .set_cluster_found(name, address, peers);
+}
+
+/// Another member connected. The app has checked that the device belongs to the user. Takes
+/// the socket `fd`; `address` is the IP of the device.
+///
+/// # Safety
+/// `app` is a live `PyTTYApp` (main thread); `fd` is a connected stream socket that nothing
+/// else uses; `address` is a valid string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pytty_app_cluster_accept(
+    app: *mut PyTTYApp,
+    fd: c_int,
+    address: *const c_char,
+) {
+    // SAFETY: the caller gives it to us.
+    let stream = TcpStream::from(unsafe { OwnedFd::from_raw_fd(fd) });
+    let Some(address) = (unsafe { read_str(address) }) else {
+        return;
+    };
+    unsafe { self::app(app) }
+        .ws
+        .cluster_accept(stream, address.to_owned());
 }

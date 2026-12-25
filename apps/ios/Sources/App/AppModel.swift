@@ -55,6 +55,8 @@ final class AppModel {
         }
         core.onPolled = { [weak self] in self?.refreshIfChanged() }
         appearanceChanged(dark: UITraitCollection.current.userInterfaceStyle == .dark)
+        core.setNetwork(Tailnet.shared.status)
+        pytty_app_restore_on_launch(core.handle)
         core.poll()
         refresh()
         #if DEBUG
@@ -162,6 +164,18 @@ final class AppModel {
         refresh()
     }
 
+    /// The name, the login or the devices of the tailnet changed.
+    func networkChanged(_ status: Tailnet.Status) { core?.setNetwork(status) }
+
+    /// Another pytty of the user connected from `address`.
+    func accept(_ fd: Int32, from address: String) {
+        guard let core else {
+            Darwin.close(fd)
+            return
+        }
+        pytty_app_cluster_accept(core.handle, fd, address)
+    }
+
     /// The tailnet answers (again).
     func reconnect() {
         guard let core else { return }
@@ -170,6 +184,7 @@ final class AppModel {
 
     func deviceNameChanged() {
         core?.setName(Preferences.deviceName)
+        core?.setNetwork(Tailnet.shared.status)
         refresh()
     }
 

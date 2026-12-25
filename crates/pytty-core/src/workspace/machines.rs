@@ -103,8 +103,8 @@ impl Workspace {
     }
 
     /// The machines list of `window`. Empty when there is only this computer, and in a window
-    /// that has no spaces (but see [`Workspace::set_own_machine`]). Read it again when [`Workspace::spaces_revision`] or
-    /// [`Workspace::agent_panes_revision`] changes.
+    /// that has no spaces (but see [`Workspace::set_own_machine`]). Read it again when
+    /// [`Workspace::spaces_revision`] or [`Workspace::agent_panes_revision`] changes.
     pub fn machines(&self, window: WindowId) -> Vec<MachineRow> {
         let layout = self.window(window).map(|w| &w.layout);
         let known = self.known_machines();

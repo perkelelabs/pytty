@@ -42,12 +42,11 @@ final class Core {
         if let text = try? String(contentsOf: config, encoding: .utf8) {
             // The name that the first version gave.
             let old = "name = \"iphone\"\ntransport = [\"unix\""
-            if text.contains(old) {
-                let new = text.replacing(old, with: "name = \"\(Self.machine)\"\ntransport = [\"unix\"")
-                try? new.write(to: config, atomically: true, encoding: .utf8)
-            }
+            var new = text.replacing(old, with: "name = \"\(Self.machine)\"\ntransport = [\"unix\"")
+            if !new.contains("[cluster]") { new = Self.cluster + new }
+            if new != text { try? new.write(to: config, atomically: true, encoding: .utf8) }
         } else {
-            let text = """
+            let text = Self.cluster + """
                 [font]
                 size = 12
 
@@ -66,14 +65,30 @@ final class Core {
         pytty_log_install(Self.log, false)
         pytty_set_dialer(Self.dial)
         handle = pytty_app_new(config.path, Self.notify, nil)
+        pytty_app_cluster_through_app(handle)
         Self.shared = self
         pytty_app_set_shows_spaces(handle, true)
         setName(Preferences.deviceName)
         pytty_app_set_shows_machines(handle, true)
     }
 
+    /// The phone shows the same spaces and tabs as the other computers (docs/cluster.md).
+    private static let cluster = """
+        [cluster]
+        enabled = true
+
+
+        """
+
     /// The name of the phone in the lists.
     func setName(_ name: String) { pytty_app_set_own_machine(handle, Self.machine, name) }
+
+    /// Who this device and the others of the user are in the tailnet.
+    func setNetwork(_ status: Tailnet.Status) {
+        let address = status.address.isEmpty ? nil : status.address
+        let peers = status.devices.filter { $0.mine && $0.online }.map(\.address)
+        pytty_app_set_cluster_found(handle, Preferences.deviceName, address, peers.joined(separator: "\n"))
+    }
 
     /// Any thread.
     private nonisolated static let dial: @convention(c) (UnsafePointer<CChar>?, Int32) -> Int32 = { address, timeout in
