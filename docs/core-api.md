@@ -720,11 +720,14 @@ open when one is chosen. Tabs, profiles and colour schemes are always enabled.
 An empty query lists enabled actions, tabs, profiles and colour schemes in that order, then
 the disabled actions; otherwise titles are ranked by the frizbee fuzzy matcher (fzf-like
 scoring; space-separated words must all match; `'exact`, `^prefix`, `suffix$`, `!not`).
+Below them come the tabs that have each word, as it is, in the title or in the names of their
+machine and space or in their directory: `main pytty` finds the tabs of `pytty` on `main`.
 Typo-tolerant matches (one typo per four query characters) are added, below the others,
 only when fewer than three enabled items match exactly; disabled matches do not count, so
 the enabled results are the same as without them. In every result, the enabled items come
 first (in rank order) and the disabled ones after them (in rank order). `matched` holds the
-character indices of `title` to embolden and is never empty for a non-empty query. Actions
+character indices of `title` to embolden; for a non-empty query it is empty only for a tab that
+its machine, space or directory found. Actions
 run on the focused pane of the focused window; ids are `action:<id>`, `tab:<id>`,
 `profile:<name>`, `scheme:<name>`, and `pane:<id>` for the rows of the
 [activity list](#activity-list). Re-query on every keystroke; it takes microseconds.
