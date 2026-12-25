@@ -536,7 +536,7 @@ move_command = ["peti-sync", "move"]
 | Key | Default | Meaning |
 |---|---|---|
 | `name` | | The name in the machines list, and for `pytty new-tab --host` |
-| `transport` | `["ssh", "<name>", "tyttyy", "serve"]` | The command that connects its stdin and stdout to `tyttyy serve` on the machine. `["unix", "<path>"]` connects to a Unix socket instead (macOS, Linux, iOS) |
+| `transport` | `["ssh", "<name>", "tyttyy", "serve"]` | The command that connects its stdin and stdout to `tyttyy serve` on the machine. `["unix", "<path>"]` connects to a Unix socket instead (macOS, Linux, iOS), and `["tcp", "<machine>:9092"]` to a `tyttyy listen` in the tailnet, without ssh ([cluster.md](cluster.md)) |
 | `move_command` | | The command of this computer that moves the programs of a tab to the machine and back. Without it, only a tab with no program can move |
 | `udp` | `true` | Change to UDP after the SSH handshake. Not used with `transport` |
 | `predictive_echo_ms` | `50` | Show typed text before the machine echoes it, from this latency |
