@@ -252,6 +252,18 @@ if (await state(phone, "S.machines.length") > 0) {
   await phone.getByRole("button", { name: "New Agent" }).tap();
   await check("an agent starts there", async () => await state(phone, "S.layout.panes.find((p) => p.id === S.focus)?.agent") === "claude");
   await check("it is on that machine", async () => await state(phone, "S.layout.panes.find((p) => p.id === S.focus).machine") === "main");
+  // The page is also a server on that machine: the streams of tyttyy reach it (tyttyy 1.3).
+  const through = async (machine) => {
+    const answer = await phone.request.get(`${url}open?machine=${machine}&url=${encodeURIComponent("http://127.0.0.1:9090/")}`, { maxRedirects: 0 });
+    return phone.request.get(answer.headers().location);
+  };
+  await check("a link opens on that machine", async () => (await (await through("main")).text()).includes("<title>pytty"));
+  await check("a link to a machine that is offline says so", async () => (await through("away")).status() === 502);
+  const far = await phone.evaluate(async () => {
+    const big = new File([new Uint8Array(3000000)], "big.bin");
+    return (await import("./files.js")).uploadFiles([new File(["hello"], "far.txt"), big]);
+  });
+  await check("files arrive on that machine", async () => far.length === 2 && far.every((file) => file.path.startsWith("/tmp/main/")));
   await phone.evaluate(async () => { (await import("./main.js")).openDrawer(); });
   await phone.locator(".machines .row", { hasText: "away" }).tap();
   await shot(phone, "phone-machine-offline");

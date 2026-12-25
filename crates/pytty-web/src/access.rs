@@ -6,6 +6,7 @@ use std::net::{Ipv4Addr, Ipv6Addr, Shutdown, TcpStream};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use pytty_core::Workspace;
+use pytty_pty::tyttyy::{RemoteStream, TyttyyConnection};
 
 use crate::upload;
 
@@ -61,7 +62,39 @@ impl Machines {
     }
 
     /// Takes over the machines that the workspace is connected to.
-    pub fn follow(&self, _ws: &mut Workspace) {}
+    pub fn follow(&self, ws: &Workspace) {
+        let mut machines = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        machines.retain(|name, _| name.is_none());
+        machines.extend(ws.machine_connections().map(|(name, conn)| {
+            let machine: Arc<dyn Machine> = Arc::new(conn.clone());
+            (Some(name.to_owned()), machine)
+        }));
+    }
+}
+
+impl Stream for RemoteStream {
+    fn read(&self, data: &mut [u8]) -> io::Result<usize> {
+        Read::read(&mut &*self, data)
+    }
+    fn write(&self, data: &[u8]) -> io::Result<usize> {
+        Write::write(&mut &*self, data)
+    }
+    fn end(&self) {
+        let _ = self.shutdown_write();
+    }
+    fn close(&self) {
+        self.close();
+    }
+}
+
+impl Machine for Arc<TyttyyConnection> {
+    fn connect(&self, port: u16) -> io::Result<Box<dyn Stream>> {
+        Ok(Box::new(self.open_port(port)?))
+    }
+
+    fn put(&self, name: &str, data: &mut dyn Read, size: u64) -> io::Result<String> {
+        self.put_file_from(name, data, size)
+    }
 }
 
 /// This computer, without a detour through `tyttyy`.
