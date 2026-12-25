@@ -7,7 +7,8 @@ use pytty_core::shell_quote::QuotedPaste;
 use pytty_core::window_placement::PlaceReport;
 use pytty_core::workspace::{WindowFrame, WindowState};
 use pytty_core::{
-    Action, ClipboardTarget, FileToSend, MouseShape, SearchCase, SearchQuery, TabId, WindowId,
+    Action, ClipboardTarget, FileToSend, LinkTarget, MouseShape, SearchCase, SearchQuery, TabId,
+    WindowId,
 };
 use pytty_core::{PathCompletion, PathItemKind, PathList};
 
@@ -59,6 +60,29 @@ pub unsafe extern "C" fn pytty_app_set_hover(
     app.ws
         .set_hover(pane, cell)
         .is_some_and(|hit| hit.target.is_some())
+}
+
+/// The address of the link at (`x`, `y`), for a menu. NULL without a link, and for a file.
+/// Owned (free with `pytty_string_free`).
+///
+/// # Safety
+/// `app` is a live `PyTTYApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pytty_app_link_at(
+    app: *mut PyTTYApp,
+    pane: u64,
+    x: f32,
+    y: f32,
+) -> *mut c_char {
+    let app = unsafe { self::app(app) };
+    let pane = self::pane(pane);
+    let cell = app.ws.session(pane).map(|s| s.cell_at(x, y));
+    let hit = cell.and_then(|cell| app.ws.set_hover(pane, Some(cell)));
+    app.ws.set_hover(pane, None);
+    match hit.and_then(|hit| hit.target) {
+        Some(LinkTarget::Url(url)) => crate::owned_string(&url),
+        _ => std::ptr::null_mut(),
+    }
 }
 
 /// A click with the link modifier held: opens the link at (`x`, `y`). The core starts the

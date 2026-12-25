@@ -463,6 +463,7 @@ final class WindowGroup {
             case PYTTY_MACHINE_LINK_CONNECTED: ("", "Connected")
             case PYTTY_MACHINE_LINK_CONNECTING: ("...", "Connecting")
             case PYTTY_MACHINE_LINK_OFFLINE: ("offline", "Does not answer")
+            case PYTTY_MACHINE_LINK_REFUSED: ("refused", "Refuses the connection")
             default: ("", "This computer")
             }
             let texts = [machine.name, words] + [Core.title(of: machine.state)].compactMap(\.self)

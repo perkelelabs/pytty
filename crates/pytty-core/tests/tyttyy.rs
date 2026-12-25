@@ -1132,6 +1132,70 @@ fn answers_with_an_old_tyttyy() {
     assert_eq!(answers(&asker.ask(2, &[&two])).0, [1; 3]);
 }
 
+#[test]
+fn input_after_a_pause_takes_the_size_back_from_another_client() {
+    let Ok(bin) = find_tyttyy_bin() else {
+        eprintln!("skipping: tyttyy binary not present");
+        return;
+    };
+    let _state = TempState::new("input-size");
+    let serve = || TyttyyConnection::connect("local", vec![bin.clone(), "serve".into()]).unwrap();
+    let cfg = SessionConfig {
+        size: GridSize::new(110, 40),
+        command: vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            "echo SIZE_READY; while read -r l; do echo \"GOT:$l:$(stty size)\"; done".into(),
+        ],
+        tyttyy: Some(serve()),
+        ..SessionConfig::default()
+    };
+    let desktop = Session::spawn(cfg, Arc::new(|| {})).unwrap();
+    wait_for_text(&desktop, "SIZE_READY", Duration::from_secs(5));
+    desktop.focus(true);
+    let (_host, sid) = desktop.tyttyy_identity().expect("expected tyttyy identity");
+
+    let phone = serve();
+    let pty = phone.attach(&sid, Role::Writer, 0, false, false).unwrap();
+    let take = |rows| {
+        let size = PtySize {
+            cols: 50,
+            rows,
+            cell_width: 0,
+            cell_height: 0,
+        };
+        pty.master.resize(size).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !phone
+            .sessions()
+            .unwrap()
+            .iter()
+            .any(|s| s.id == sid && s.size == size)
+        {
+            assert!(Instant::now() < deadline, "the phone did not get its size");
+            thread::sleep(Duration::from_millis(25));
+        }
+    };
+
+    take(20);
+    thread::sleep(Duration::from_millis(1100));
+    desktop.write(b"one\n");
+    wait_for_text(&desktop, "GOT:one:40 110", Duration::from_secs(5));
+
+    // A click for the program is input too, and is sent with the terminal locked.
+    desktop.write(b"\x1b[?1000h\n");
+    wait_for_text(&desktop, "GOT:", Duration::from_secs(5));
+
+    // Input that goes on, and input to a pane that the user does not look at, leave the size.
+    take(21);
+    desktop.write(b"two\n");
+    wait_for_text(&desktop, "GOT:two:21 50", Duration::from_secs(5));
+    desktop.focus(false);
+    thread::sleep(Duration::from_millis(1100));
+    desktop.write(b"three\n");
+    wait_for_text(&desktop, "GOT:three:21 50", Duration::from_secs(5));
+}
+
 /// A stand-in for ssh: `tyttyy serve` while the file `up` exists, and a broken connection
 /// otherwise. Removing `up` and killing the server is a lost network.
 struct Network {
