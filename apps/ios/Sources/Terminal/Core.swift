@@ -1,19 +1,22 @@
 import Foundation
 import PyTTYCore
 
-/// The Rust core behind `pytty-ffi` for the iPhone: one window, whose terminals are all of the
-/// Linux in the app. Main thread only.
+/// The Rust core behind `pytty-ffi` for the iPhone: one window with the terminals of the Linux in
+/// the app and of the other machines. Main thread only.
 final class Core {
     private(set) static var shared: Core?
-    /// The name of the Linux in `[[hosts]]`.
-    static let machine = "iphone"
+    /// The Linux in the app in `[[hosts]]`. No tailnet has this name for another machine.
+    static let machine = "this iphone"
 
     let handle: OpaquePointer
     var onEvent: ((Event) -> Void)?
     var onOutput: ((Set<UInt64>) -> Void)?
+    /// After each `poll`, when its events are handled.
+    var onPolled: (() -> Void)?
 
     struct Event {
         var kind: PyTTYEventKind
+        var window: UInt64
         var pane: UInt64
         var text: String
         var title: String
@@ -21,6 +24,7 @@ final class Core {
 
         init(_ e: PyTTYEvent) {
             kind = e.kind
+            window = e.window
             pane = e.pane
             text = e.text.map { String(decoding: UnsafeRawBufferPointer(start: $0, count: e.text_len), as: UTF8.self) } ?? ""
             title = e.title.map { String(cString: $0) } ?? ""
@@ -35,7 +39,14 @@ final class Core {
         setenv("XDG_STATE_HOME", support.path, 1)
         setenv("XDG_CONFIG_HOME", support.path, 1)
         let config = support.appending(path: "pytty/config.toml")
-        if !FileManager.default.fileExists(atPath: config.path) {
+        if let text = try? String(contentsOf: config, encoding: .utf8) {
+            // The name that the first version gave.
+            let old = "name = \"iphone\"\ntransport = [\"unix\""
+            if text.contains(old) {
+                let new = text.replacing(old, with: "name = \"\(Self.machine)\"\ntransport = [\"unix\"")
+                try? new.write(to: config, atomically: true, encoding: .utf8)
+            }
+        } else {
             let text = """
                 [font]
                 size = 12
@@ -53,10 +64,20 @@ final class Core {
             try? text.write(to: config, atomically: true, encoding: .utf8)
         }
         pytty_log_install(Self.log, false)
+        pytty_set_dialer(Self.dial)
         handle = pytty_app_new(config.path, Self.notify, nil)
         Self.shared = self
         pytty_app_set_shows_spaces(handle, true)
+        setName(Preferences.deviceName)
         pytty_app_set_shows_machines(handle, true)
+    }
+
+    /// The name of the phone in the lists.
+    func setName(_ name: String) { pytty_app_set_own_machine(handle, Self.machine, name) }
+
+    /// Any thread.
+    private nonisolated static let dial: @convention(c) (UnsafePointer<CChar>?, Int32) -> Int32 = { address, timeout in
+        tailnet_dial(address, timeout, nil)
     }
 
     /// The log of the core goes where QEMU writes its own (`VirtualMachine`). Any thread.
@@ -85,9 +106,11 @@ final class Core {
             }, sink)
         }
         for event in events { onEvent?(event) }
+        onPolled?()
     }
 
-    func openWindow() -> UInt64 { pytty_app_open_window_on(handle, Self.machine) }
+    /// A window with a terminal of `machine`. 0 when the machine does not answer.
+    func openWindow(on machine: String) -> UInt64 { pytty_app_open_window_on(handle, machine) }
 
     @discardableResult
     func perform(_ action: String, pane: UInt64) -> Bool { pytty_app_perform(handle, action, pane) }
@@ -100,15 +123,81 @@ final class Core {
         var panes: [UInt64]
     }
 
-    func tabs(of window: UInt64) -> (tabs: [Tab], active: Int) {
-        guard let snapshot = pytty_app_snapshot(handle, window) else { return ([], 0) }
-        defer { pytty_snapshot_free(snapshot) }
-        let w = snapshot.pointee
-        let tabs = UnsafeBufferPointer(start: w.tabs, count: w.tab_count).map { tab in
-            Tab(id: tab.id, title: String(cString: tab.title), pane: tab.focused_pane,
-                panes: UnsafeBufferPointer(start: tab.nodes, count: tab.node_count).map(\.pane).filter { $0 != 0 })
+    struct Space: Identifiable, Equatable {
+        var id: UInt64
+        var name: String
+        var machine: String
+        var tabs: [Tab]
+        var activeTab: Int
+        var state: ProgramState
+    }
+
+    struct Machine: Identifiable, Equatable {
+        /// Its name for the core.
+        var id: String
+        var name: String
+        var isOwn: Bool { id == Core.machine }
+        var link: PyTTYMachineLink
+        var state: ProgramState
+    }
+
+    /// What the programs of a space or a machine need, the most urgent of them.
+    enum ProgramState { case none, blocked, error, done, working, idle }
+
+    private static func state(_ state: PyTTYProgramState) -> ProgramState {
+        switch state {
+        case PY_TTY_PROGRAM_STATE_BLOCKED: .blocked
+        case PY_TTY_PROGRAM_STATE_ERROR: .error
+        case PY_TTY_PROGRAM_STATE_DONE: .done
+        case PY_TTY_PROGRAM_STATE_WORKING: .working
+        case PY_TTY_PROGRAM_STATE_IDLE: .idle
+        default: .none
         }
-        return (tabs, Int(w.active_tab))
+    }
+
+    func spaces(of window: UInt64) -> (spaces: [Space], active: Int) {
+        guard window != 0, let all = pytty_app_spaces(handle, window) else { return ([], 0) }
+        defer { pytty_spaces_free(all) }
+        let w = all.pointee
+        let spaces = UnsafeBufferPointer(start: w.spaces, count: w.space_count).map { space in
+            Space(id: space.id, name: String(cString: space.name),
+                  machine: space.machine.map { String(cString: $0) } ?? Self.machine,
+                  tabs: UnsafeBufferPointer(start: space.tabs, count: space.tab_count).map(Self.tab),
+                  activeTab: Int(space.active_tab),
+                  state: Self.state(pytty_app_space_state(handle, window, space.id)))
+        }
+        return (spaces, Int(w.active_space))
+    }
+
+    private static func tab(_ tab: PyTTYTabSnapshot) -> Tab {
+        Tab(id: tab.id, title: String(cString: tab.title), pane: tab.focused_pane,
+            panes: UnsafeBufferPointer(start: tab.nodes, count: tab.node_count).map(\.pane).filter { $0 != 0 })
+    }
+
+    /// The machines, the phone first. Also with no window (0).
+    func machines(of window: UInt64) -> [Machine] {
+        var machines: [Machine] = []
+        withUnsafeMutablePointer(to: &machines) { sink in
+            pytty_app_machines(handle, window, { userdata, row in
+                guard let userdata, let row = row?.pointee, let id = row.machine else { return }
+                userdata.assumingMemoryBound(to: [Machine].self).pointee.append(
+                    Machine(id: String(cString: id), name: String(cString: row.name), link: row.link, state: Core.state(row.state)))
+            }, sink)
+        }
+        return machines
+    }
+
+    /// Types a command as from the keyboard. The shell reads it when it is ready.
+    func run(_ command: String, pane: UInt64) {
+        var event = PyTTYKeyEvent()
+        event.action = PY_TTY_KEY_ACTION_PRESS
+        command.withCString {
+            event.text = $0
+            _ = pytty_app_key(handle, pane, &event)
+        }
+        event.text = nil
+        event.keycode = Key.enter
+        _ = pytty_app_key(handle, pane, &event)
     }
 
     func paste(_ text: String, pane: UInt64, checked: Bool = true) -> Bool {

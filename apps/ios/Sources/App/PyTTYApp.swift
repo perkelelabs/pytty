@@ -1,8 +1,10 @@
+import PyTTYCore
 import SwiftUI
 
 @main
 struct PyTTYApp: App {
     @Environment(\.scenePhase) private var phase
+    @State private var asleepSince: Date?
 
     #if DEBUG
     init() {
@@ -15,14 +17,20 @@ struct PyTTYApp: App {
             MainView()
         }
         .onChange(of: phase, initial: true) { _, phase in
-            if phase == .active {
+            switch phase {
+            case .active:
+                AppModel.shared.start()
                 Tailnet.shared.resume()
-                VirtualMachine.shared.start()
+                if let asleepSince { Tailnet.shared.wake(after: Date().timeIntervalSince(asleepSince)) }
+                asleepSince = nil
                 if !Preferences.background { Ports.shared.reopen() }
+            case .background:
+                asleepSince = Date()
+            default: break
             }
             AppModel.shared.activeChanged(phase == .active)
-            KeepAlive.shared.update(Preferences.background)
         }
+        .onChange(of: VirtualMachine.shared.state == .running) { _, _ in KeepAlive.shared.updateForLinux() }
     }
 }
 
@@ -32,21 +40,10 @@ struct MainView: View {
     @Bindable private var model = AppModel.shared
 
     var body: some View {
-        VStack(spacing: 0) {
-            if case .running = machine.state {
-                TabBar(model: model, showsSettings: $model.showsSettings)
-                if let pane = model.activeTab?.pane {
-                    TerminalPane(pane: pane)
-                } else {
-                    Spacer()
-                }
-            } else {
-                StartView(machine: machine, showsSettings: $model.showsSettings)
-            }
-        }
+        screen
         .background(Color(uiColor: .systemBackground))
-        .onChange(of: machine.state) { _, state in if state == .running { model.open() } }
         .onChange(of: scheme) { _, scheme in model.appearanceChanged(dark: scheme == .dark) }
+        .sheet(isPresented: $model.showsMachines) { MachinesView(model: model, isSheet: true) }
         .sheet(isPresented: $model.showsSettings) { SettingsView() }
         .alert("Paste this text?", isPresented: .constant(model.unsafePaste != nil), presenting: model.unsafePaste) { text in
             Button("Paste") { model.pasteUnchecked(text); model.unsafePaste = nil }
@@ -58,23 +55,102 @@ struct MainView: View {
             Button("OK") { model.problem = nil }
         } message: { Text($0) }
     }
+
+    @ViewBuilder private var screen: some View {
+        if let tab = model.activeTab, let space = model.activeSpace {
+            VStack(spacing: 0) {
+                TabBar(model: model, space: space)
+                if space.machine == Core.machine, machine.state != .running {
+                    StartView(machine: machine)
+                } else {
+                    TerminalPane(pane: tab.pane)
+                        .overlay(alignment: .top) { OfflineNote(machine: model.activeMachine) }
+                }
+            }
+        } else if model.isWaitingForLinux || machine.hasFailed {
+            StartView(machine: machine)
+        } else {
+            MachinesView(model: model, isSheet: false)
+        }
+    }
 }
 
 /// Hosts the view of the active terminal. The views stay alive in the model.
 private struct TerminalPane: UIViewRepresentable {
     let pane: UInt64
 
-    func makeUIView(context: Context) -> UIView { UIView() }
+    func makeUIView(context: Context) -> TerminalHost { TerminalHost() }
 
-    func updateUIView(_ host: UIView, context: Context) {
-        guard let view = AppModel.shared.view(for: pane), view.superview !== host else { return }
-        let hadKeyboard = host.subviews.contains(where: \.isFirstResponder)
-        let first = host.subviews.isEmpty
-        host.subviews.forEach { $0.removeFromSuperview() }
-        view.frame = host.bounds
+    func updateUIView(_ host: TerminalHost, context: Context) {
+        if let view = AppModel.shared.view(for: pane) { host.show(view) }
+    }
+}
+
+/// Follows a finger that moves the terminal sideways to the next tab.
+private final class TerminalHost: UIView {
+    private weak var current: TerminalView?
+    /// 1 when the next terminal comes from the right, -1 from the left, 0 without a swipe.
+    private var direction: CGFloat = 0
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        clipsToBounds = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("not supported") }
+
+    func show(_ view: TerminalView) {
+        guard view.superview !== self else { return }
+        let hadKeyboard = current?.isFirstResponder ?? true
+        subviews.forEach { $0.removeFromSuperview() }
+        view.transform = .identity
+        view.frame = bounds
         view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        host.addSubview(view)
-        if hadKeyboard || first { DispatchQueue.main.async { _ = view.becomeFirstResponder() } }
+        addSubview(view)
+        current = view
+        view.onSwipe = { [weak self] in self?.swiped($0, $1, $2) }
+        if direction != 0 {
+            view.transform = CGAffineTransform(translationX: direction * bounds.width, y: 0)
+            direction = 0
+            UIView.animate(withDuration: 0.18, delay: 0, options: .curveEaseOut) { view.transform = .identity }
+        }
+        if hadKeyboard { DispatchQueue.main.async { _ = view.becomeFirstResponder() } }
+    }
+
+    private func swiped(_ distance: CGFloat, _ speed: CGFloat, _ ended: Bool) {
+        guard let view = current, let space = AppModel.shared.activeSpace else { return }
+        let next = AppModel.shared.neighbour(distance < 0 ? 1 : -1)
+        guard ended else {
+            view.transform = CGAffineTransform(translationX: next == nil ? distance / 4 : distance, y: 0)
+            return
+        }
+        let flicks = abs(speed) > 500 && speed.sign == distance.sign
+        guard let next, flicks || abs(distance) > bounds.width / 3 else {
+            UIView.animate(withDuration: 0.2) { view.transform = .identity }
+            return
+        }
+        direction = distance < 0 ? 1 : -1
+        let away = CGAffineTransform(translationX: -direction * bounds.width, y: 0)
+        UIView.animate(withDuration: 0.12, delay: 0, options: .curveEaseIn) { view.transform = away } completion: { _ in
+            AppModel.shared.select(next, in: space)
+        }
+    }
+}
+
+/// The machine of the terminal does not answer. The core connects again by itself.
+private struct OfflineNote: View {
+    let machine: Core.Machine?
+
+    var body: some View {
+        if let machine, machine.link == PY_TTY_MACHINE_LINK_OFFLINE, !machine.isOwn {
+            Label("\(machine.name) is offline", systemImage: "wifi.slash")
+                .font(.footnote.weight(.medium))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(.regularMaterial, in: .capsule)
+                .padding(.top, 8)
+        }
     }
 }
 
@@ -94,53 +170,72 @@ private struct PortsMenu: View {
     }
 }
 
+/// The machine and space on the screen, their tabs, and what makes a new one.
 private struct TabBar: View {
     let model: AppModel
-    @Binding var showsSettings: Bool
+    let space: Core.Space
     @State private var closing: Core.Tab?
 
     var body: some View {
         HStack(spacing: 4) {
-            ScrollViewReader { reader in
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 4) {
-                        ForEach(Array(model.tabs.enumerated()), id: \.element.id) { index, tab in
-                            let isActive = index == model.active
-                            Button { model.select(tab) } label: {
-                                Text(tab.title.isEmpty ? "Terminal" : tab.title)
-                                    .font(.subheadline.weight(isActive ? .semibold : .regular))
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                                    .frame(maxWidth: 180)
-                                    .padding(.horizontal, 12)
-                                    .frame(height: 32)
-                                    .background(isActive ? Color(uiColor: .secondarySystemFill) : .clear, in: .rect(cornerRadius: 8))
-                                    .contentShape(.rect)
-                            }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(isActive ? .primary : .secondary)
-                            .accessibilityAddTraits(isActive ? .isSelected : [])
-                            .contextMenu {
-                                Button("Close Tab", systemImage: "xmark", role: .destructive) { closing = tab }
-                            }
-                            .id(tab.id)
-                        }
+            Button { model.showsMachines = true } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "sidebar.left").font(.body)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(model.activeMachine?.name ?? space.machine).font(.footnote.weight(.semibold))
+                        Text(space.name).font(.caption2).foregroundStyle(.secondary)
                     }
+                    .lineLimit(1)
+                    .frame(maxWidth: 84, alignment: .leading)
                 }
-                .onChange(of: model.activeTab?.id) { _, id in withAnimation { reader.scrollTo(id) } }
+                .padding(.horizontal, 8)
+                .frame(height: 36)
+                .contentShape(.rect)
             }
-            Button { model.newTab() } label: { Image(systemName: "plus").frame(width: 40, height: 36) }
-                .accessibilityLabel("New Tab")
-            if !Ports.shared.open.isEmpty { PortsMenu() }
-            Button { showsSettings = true } label: { Image(systemName: "gearshape").frame(width: 40, height: 36) }
-                .accessibilityLabel("Settings")
+            .buttonStyle(.plain)
+            .fixedSize()
+            .accessibilityLabel("Machines and Spaces")
+            .accessibilityValue("\(model.activeMachine?.name ?? space.machine), \(space.name)")
+            Divider().frame(height: 22)
+            tabs
+            NewMenu(model: model, machine: space.machine, space: space) {
+                Image(systemName: "plus").frame(width: 40, height: 36)
+            }
+            if space.machine == Core.machine, !Ports.shared.open.isEmpty { PortsMenu() }
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
-        .confirmationDialog("Close this tab? Its programs end.", isPresented: .constant(closing != nil),
-                            titleVisibility: .visible, presenting: closing) { tab in
-            Button("Close Tab", role: .destructive) { model.close(tab); closing = nil }
-            Button("Cancel", role: .cancel) { closing = nil }
+        .closesTab($closing, model: model)
+    }
+
+    private var tabs: some View {
+        ScrollViewReader { reader in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 4) {
+                    ForEach(Array(space.tabs.enumerated()), id: \.element.id) { index, tab in
+                        let isActive = index == space.activeTab
+                        Button { model.select(tab, in: space) } label: {
+                            Text(tab.title.isEmpty ? "Terminal" : tab.title)
+                                .font(.subheadline.weight(isActive ? .semibold : .regular))
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .frame(maxWidth: 160)
+                                .padding(.horizontal, 12)
+                                .frame(height: 32)
+                                .background(isActive ? Color(uiColor: .secondarySystemFill) : .clear, in: .rect(cornerRadius: 8))
+                                .contentShape(.rect)
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(isActive ? .primary : .secondary)
+                        .accessibilityAddTraits(isActive ? .isSelected : [])
+                        .contextMenu {
+                            Button("Close Tab", systemImage: "xmark", role: .destructive) { closing = tab }
+                        }
+                        .id(tab.id)
+                    }
+                }
+            }
+            .onChange(of: model.activeTab?.id, initial: true) { _, id in withAnimation { reader.scrollTo(id) } }
         }
     }
 }
@@ -148,12 +243,15 @@ private struct TabBar: View {
 /// What the screen shows until Linux answers, and when it stops.
 private struct StartView: View {
     let machine: VirtualMachine
-    @Binding var showsSettings: Bool
 
     var body: some View {
         VStack(spacing: 20) {
             Spacer()
             switch machine.state {
+            case .off:
+                Image(systemName: "power").font(.largeTitle).foregroundStyle(.secondary)
+                Text("Linux Is Off").font(.headline)
+                Button("Start Linux") { machine.start() }.buttonStyle(.borderedProminent)
             case .stopped(let reason):
                 Image(systemName: "power").font(.largeTitle).foregroundStyle(.secondary)
                 Text(reason).font(.headline)
@@ -175,7 +273,10 @@ private struct StartView: View {
                 Text("Starting Linux").font(.headline)
             }
             Spacer()
-            Button("Settings") { showsSettings = true }
+            HStack(spacing: 32) {
+                Button("Machines") { AppModel.shared.showsMachines = true }
+                Button("Settings") { AppModel.shared.showsSettings = true }
+            }
         }
         .padding(24)
         .frame(maxWidth: .infinity)

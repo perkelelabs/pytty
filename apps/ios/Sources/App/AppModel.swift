@@ -3,34 +3,49 @@ import PyTTYCore
 import SwiftUI
 import UserNotifications
 
-/// The window of the core as the screen shows it: its tabs, and a view for each terminal.
+/// The window of the core as the screen shows it: the machines with their spaces and tabs, and a
+/// view for each terminal that was on the screen.
 @Observable
 final class AppModel {
     static let shared = AppModel()
 
-    #if DEBUG
-    private static let startsWithSettings = ProcessInfo.processInfo.environment["PYTTY_SETTINGS"] != nil
-    #else
-    private static let startsWithSettings = false
-    #endif
-
-    private(set) var tabs: [Core.Tab] = []
-    private(set) var active = 0
-    var showsSettings = startsWithSettings {
+    private(set) var machines: [Core.Machine] = []
+    private(set) var spaces: [Core.Space] = []
+    private(set) var activeSpace: Core.Space?
+    /// A new terminal waits for the Linux in the app.
+    private(set) var isWaitingForLinux = false
+    var showsSettings = debugFlag("PYTTY_SETTINGS") {
         didSet { setKeyboard(!showsSettings) }
+    }
+    var showsMachines = debugFlag("PYTTY_MACHINES") {
+        didSet { setKeyboard(!showsMachines) }
     }
     var unsafePaste: String?
     var problem: String?
 
     @ObservationIgnored private var core: Core?
     @ObservationIgnored private var window: UInt64 = 0
-    @ObservationIgnored private var opening: Task<Void, Never>?
     @ObservationIgnored private var views: [UInt64: TerminalView] = [:]
+    @ObservationIgnored private var opening: Task<Void, Never>?
+    /// The spaces and the agents of the core as `refresh` saw them last.
+    @ObservationIgnored private var revision: (UInt64, UInt64) = (0, 0)
 
-    var activeTab: Core.Tab? { tabs.indices.contains(active) ? tabs[active] : nil }
+    var tabs: [Core.Tab] { activeSpace?.tabs ?? [] }
+    var activeTab: Core.Tab? {
+        activeSpace.flatMap { $0.tabs.indices.contains($0.activeTab) ? $0.tabs[$0.activeTab] : nil }
+    }
+    var activeMachine: Core.Machine? { machines.first { $0.id == activeSpace?.machine } }
 
-    /// Linux answers: opens the first terminal.
-    func open() {
+    private static func debugFlag(_ name: String) -> Bool {
+        #if DEBUG
+        ProcessInfo.processInfo.environment[name] != nil
+        #else
+        false
+        #endif
+    }
+
+    /// Shows the machines. The Linux in the app starts with its first terminal.
+    func start() {
         guard core == nil else { return }
         let core = Core()
         self.core = core
@@ -38,52 +53,114 @@ final class AppModel {
         core.onOutput = { [weak self] panes in
             for pane in panes { self?.views[pane]?.outputDidChange() }
         }
+        core.onPolled = { [weak self] in self?.refreshIfChanged() }
         appearanceChanged(dark: UITraitCollection.current.userInterfaceStyle == .dark)
-        openWindow()
+        core.poll()
+        refresh()
         #if DEBUG
-        if let steps = ProcessInfo.processInfo.environment["PYTTY_STEPS"] {
-            Task {
-                while window == 0 { try? await Task.sleep(for: .milliseconds(100)) }
-                run(steps: steps)
-            }
-            return
-        }
+        if let steps = ProcessInfo.processInfo.environment["PYTTY_STEPS"] { run(steps: steps) }
         #endif
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { @Sendable _, _ in }
     }
 
-    /// `tyttyy` in the Linux answers a moment after the start, and later on a busy phone.
-    private func openWindow() {
-        guard let core, opening == nil else { return }
+    // MARK: Tabs and spaces
+
+    /// A new terminal in `space`, else in a space of `machine`. With `agent` it runs the agent.
+    func newTab(on machine: String, in space: Core.Space? = nil, agent: Bool = false) {
+        guard opening == nil else { return }
         opening = Task {
-            defer { opening = nil }
-            for _ in 0..<150 {
-                window = core.openWindow()
-                core.poll()
-                if window != 0 { return refresh() }
+            defer {
+                opening = nil
+                isWaitingForLinux = false
+            }
+            if machine == Core.machine, VirtualMachine.shared.state != .running {
+                isWaitingForLinux = true
+                VirtualMachine.shared.start()
+                while VirtualMachine.shared.state != .running {
+                    if case .stopped = VirtualMachine.shared.state { return }
+                    try? await Task.sleep(for: .milliseconds(100))
+                }
+            }
+            // `tyttyy` in the Linux answers a moment after the start, and later on a busy phone.
+            for _ in 0..<(machine == Core.machine ? 150 : 1) {
+                if open(on: machine, in: space) {
+                    if agent, let pane = activeTab?.pane { core?.run(Preferences.agent, pane: pane) }
+                    requestNotifications()
+                    return
+                }
                 try? await Task.sleep(for: .milliseconds(200))
             }
-            problem = "The terminal did not start"
+            problem = "\(machines.first { $0.id == machine }?.name ?? machine) does not answer"
         }
     }
 
-    func newTab() {
-        guard let core, let pane = activeTab?.pane else { return openWindow() }
-        core.perform("new_tab", pane: pane)
+    private func open(on machine: String, in space: Core.Space?) -> Bool {
+        guard let core else { return false }
+        let before = activeTab?.id
+        let spaces = spaces.filter { $0.machine == machine }
+        if window == 0 {
+            window = core.openWindow(on: machine)
+        } else if let space = space ?? spaces.first(where: { $0.id == activeSpace?.id }) ?? spaces.first {
+            core.perform("new_tab", pane: pytty_app_space_pane(core.handle, space.id))
+        } else {
+            _ = pytty_app_select_machine(core.handle, window, machine)
+        }
+        core.poll()
+        refresh()
+        return activeTab != nil && activeTab?.id != before
+    }
+
+    func newSpace(on machine: String) {
+        guard let core, let space = spaces.first(where: { $0.machine == machine }) else { return newTab(on: machine) }
+        core.perform("new_space", pane: pytty_app_space_pane(core.handle, space.id))
         core.poll()
     }
 
-    func select(_ tab: Core.Tab) {
+    /// The space of the machine that showed last, or a first terminal there.
+    func select(_ machine: Core.Machine) {
         guard let core else { return }
+        guard spaces.contains(where: { $0.machine == machine.id }) else { return newTab(on: machine.id) }
+        _ = pytty_app_select_machine(core.handle, window, machine.id)
+        core.poll()
+        refresh()
+    }
+
+    func select(_ space: Core.Space) {
+        guard let core else { return }
+        _ = pytty_app_select_space(core.handle, space.id)
+        core.poll()
+        refresh()
+    }
+
+    func select(_ tab: Core.Tab, in space: Core.Space) {
+        guard let core else { return }
+        if space.id != activeSpace?.id { _ = pytty_app_select_space(core.handle, space.id) }
         _ = pytty_app_select_tab(core.handle, window, tab.id)
         core.poll()
         refresh()
+    }
+
+    /// The tab next to the active one in its space.
+    func neighbour(_ step: Int) -> Core.Tab? {
+        guard let space = activeSpace, space.tabs.indices.contains(space.activeTab + step) else { return nil }
+        return space.tabs[space.activeTab + step]
     }
 
     func close(_ tab: Core.Tab) {
         guard let core else { return }
         for pane in tab.panes { pytty_app_close_pane(core.handle, pane) }
         core.poll()
+    }
+
+    func rename(_ space: Core.Space, to name: String) {
+        guard let core else { return }
+        _ = pytty_app_rename_space(core.handle, space.id, name)
+        core.poll()
+        refresh()
+    }
+
+    func deviceNameChanged() {
+        core?.setName(Preferences.deviceName)
+        refresh()
     }
 
     private func setKeyboard(_ shows: Bool) {
@@ -103,7 +180,7 @@ final class AppModel {
     }
 
     func activeChanged(_ isActive: Bool) {
-        guard let core else { return }
+        guard let core, window != 0 else { return }
         // A program in the background can then send a notification.
         pytty_app_set_window_focused(core.handle, window, isActive)
         if isActive { views.values.forEach { $0.redraw() } }
@@ -119,12 +196,22 @@ final class AppModel {
         return view
     }
 
+    private func refreshIfChanged() {
+        guard let core else { return }
+        let new = (pytty_app_spaces_revision(core.handle), pytty_app_agent_panes_revision(core.handle))
+        if new != revision { refresh() }
+    }
+
     private func refresh() {
         guard let core else { return }
-        let (tabs, active) = core.tabs(of: window)
-        if tabs != self.tabs { self.tabs = tabs }
-        if active != self.active { self.active = active }
-        let open = Set(tabs.flatMap(\.panes))
+        revision = (pytty_app_spaces_revision(core.handle), pytty_app_agent_panes_revision(core.handle))
+        let (spaces, active) = core.spaces(of: window)
+        let shown = spaces.indices.contains(active) ? spaces[active] : nil
+        let machines = core.machines(of: window)
+        if spaces != self.spaces { self.spaces = spaces }
+        if shown != activeSpace { activeSpace = shown }
+        if machines != self.machines { self.machines = machines }
+        let open = Set(spaces.flatMap(\.tabs).flatMap(\.panes))
         for (pane, view) in views where !open.contains(pane) {
             view.teardown()
             views[pane] = nil
@@ -135,10 +222,16 @@ final class AppModel {
         switch event.kind {
         case PY_TTY_EVENT_KIND_LAYOUT_CHANGED, PY_TTY_EVENT_KIND_TITLE_CHANGED:
             refresh()
-        case PY_TTY_EVENT_KIND_WINDOW_CLOSED:
-            // The last terminal ended: the phone always shows one.
+        case PY_TTY_EVENT_KIND_WINDOW_OPENED:
+            // The first tabs that another pytty sent open it too.
+            if window == 0 { window = event.window }
             refresh()
-            DispatchQueue.main.async { self.openWindow() }
+        case PY_TTY_EVENT_KIND_WINDOW_CLOSED:
+            // The last terminal ended.
+            if event.window == window { window = 0 }
+            refresh()
+        case PY_TTY_EVENT_KIND_MACHINE_UNREACHABLE:
+            if event.text != Core.machine { problem = "\(event.text) does not answer" }
         case PY_TTY_EVENT_KIND_FONT_SIZE_CHANGED, PY_TTY_EVENT_KIND_CONFIG_RELOADED, PY_TTY_EVENT_KIND_PANE_APPEARANCE_CHANGED:
             views.values.forEach { $0.reloadFont() }
         case PY_TTY_EVENT_KIND_COPY_TO_CLIPBOARD:
@@ -163,7 +256,7 @@ final class AppModel {
 
     #if DEBUG
     /// Scripted input for tests, as the simulator has none without its window: `type:<text>`,
-    /// `enter`, `ctrl:<letter>`, `shift-tab`, `new-tab`, `wait:<seconds>`, one step a line.
+    /// `enter`, `ctrl:<letter>`, `shift-tab`, `wait:<seconds>`, ... (docs/ios.md), one step a line.
     private func run(steps: String) {
         Task {
             for step in steps.split(separator: "\n") {
@@ -176,7 +269,23 @@ final class AppModel {
                     view?.toggle(PYTTY_MODS_CTRL)
                     view?.insertText(parts[1])
                 case "shift-tab": view?.press(Key.tab, mods: UInt16(PYTTY_MODS_SHIFT))
-                case "new-tab": newTab()
+                case "new-tab": newTab(on: parts.count > 1 ? parts[1] : activeSpace?.machine ?? Core.machine)
+                case "new-agent": newTab(on: parts.count > 1 ? parts[1] : activeSpace?.machine ?? Core.machine, agent: true)
+                case "new-space": newSpace(on: parts[1])
+                case "machine": machines.first { $0.name == parts[1] }.map(select)
+                case "space": spaces.first { $0.name == parts[1] }.map(select)
+                case "tab": Int(parts[1]).map { tabs[$0] }.map { select($0, in: activeSpace!) }
+                case "swipe":
+                    let distance = Double(parts[1]) ?? 0
+                    for step in 1...10 {
+                        view?.onSwipe?(distance * Double(step) / 10, 0, false)
+                        try? await Task.sleep(for: .milliseconds(16))
+                    }
+                    view?.onSwipe?(distance, 0, true)
+                case "machines": showsMachines = true
+                case "settings": showsSettings = true
+                case "login": Tailnet.shared.login()
+                case "logout": Tailnet.shared.logout()
                 case "wait": try? await Task.sleep(for: .seconds(Double(parts[1]) ?? 1))
                 default: NSLog("unknown step \(step)")
                 }
@@ -184,6 +293,14 @@ final class AppModel {
         }
     }
     #endif
+
+    /// With the first terminal: only programs have something to tell.
+    private func requestNotifications() {
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["PYTTY_STEPS"] != nil { return }
+        #endif
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { @Sendable _, _ in }
+    }
 
     private func notify(title: String, body: String) {
         let content = UNMutableNotificationContent()

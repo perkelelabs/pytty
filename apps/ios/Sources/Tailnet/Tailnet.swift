@@ -1,4 +1,5 @@
 import AuthenticationServices
+import Network
 import Observation
 import UIKit
 
@@ -109,9 +110,20 @@ final class Tailnet: NSObject {
         if isStarted { tailnet_set_name(name) }
     }
 
-    /// iOS ends the sockets of an app that sleeps.
-    func wake() {
-        if isStarted { tailnet_wake() }
+    /// iOS ends the sockets of an app that sleeps, and after a minute the other side gave up.
+    func wake(after sleep: TimeInterval) {
+        if isStarted { tailnet_wake(sleep > 60 ? 1 : 0) }
+    }
+
+    /// For `URLSession`, which does not see the tailnet. Read it for each session.
+    var proxy: ProxyConfiguration? {
+        var password: UnsafeMutablePointer<CChar>?
+        guard isRunning, let port = NWEndpoint.Port(rawValue: UInt16(tailnet_proxy(&password))), port != 0,
+              let password else { return nil }
+        defer { free(password) }
+        let proxy = ProxyConfiguration(socksv5Proxy: .hostPort(host: "127.0.0.1", port: port))
+        proxy.applyCredential(username: "pytty", password: String(cString: password))
+        return proxy
     }
 }
 

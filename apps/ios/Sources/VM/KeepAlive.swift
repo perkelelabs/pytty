@@ -27,7 +27,10 @@ final class KeepAlive {
         }
     }
 
-    func update(_ on: Bool) {
+    /// Only the Linux in the app needs it: the programs of the other machines run there.
+    func updateForLinux() { update(Preferences.background && VirtualMachine.shared.state == .running) }
+
+    private func update(_ on: Bool) {
         wanted = on
         guard on else {
             engine.stop()

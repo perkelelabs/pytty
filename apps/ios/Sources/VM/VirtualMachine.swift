@@ -8,7 +8,7 @@ import os
 @Observable
 final class VirtualMachine {
     enum State: Equatable {
-        case preparing
+        case off
         /// Fast mode needs a debugger: StikDebug was asked, and did not attach yet.
         case waitingForJIT
         case booting
@@ -22,7 +22,8 @@ final class VirtualMachine {
 
     static let shared = VirtualMachine()
 
-    private(set) var state = State.preparing
+    private(set) var state = State.off
+    var hasFailed: Bool { if case .stopped = state { true } else { false } }
     private(set) var engine: Engine?
     /// The end of the console, for the screen of a failure.
     var console: String { Self.tail(of: Self.consoleLog) + Self.tail(of: Self.errorLog) }
@@ -37,7 +38,7 @@ final class VirtualMachine {
 
     /// Starts Linux: with JIT when a debugger is there or StikDebug can attach one.
     func start() {
-        guard state == .preparing else { return }
+        guard state == .off else { return }
         #if targetEnvironment(simulator)
         boot(ProcessInfo.processInfo.environment["PYTTY_SLOW"] == nil ? .fast : .slow)
         #else
@@ -222,6 +223,11 @@ enum Preferences {
     static var deviceName: String {
         get { store.string(forKey: "deviceName") ?? "iphone" }
         set { store.set(newValue, forKey: "deviceName") }
+    }
+    /// The command of New Agent.
+    static var agent: String {
+        get { store.string(forKey: "agent") ?? "claude" }
+        set { store.set(newValue, forKey: "agent") }
     }
     static var background: Bool {
         get { store.object(forKey: "background") as? Bool ?? true }

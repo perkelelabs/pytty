@@ -21,6 +21,9 @@ final class TerminalView: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIEdi
     private var pinchStep = 1.0
     /// Text that needs a question before it is pasted.
     var onUnsafePaste: ((String) -> Void)?
+    /// A finger moves sideways, to another tab: how far, how fast, and whether it left.
+    var onSwipe: ((_ distance: CGFloat, _ speed: CGFloat, _ ended: Bool) -> Void)?
+    private var isSwiping = false
 
     override class var layerClass: AnyClass { CAMetalLayer.self }
     private var metalLayer: CAMetalLayer { layer as! CAMetalLayer }
@@ -277,9 +280,19 @@ final class TerminalView: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIEdi
     }
 
     @objc private func panned(_ pan: UIPanGestureRecognizer) {
+        if pan.state == .began {
+            stopGlide()
+            let speed = pan.velocity(in: superview)
+            isSwiping = abs(speed.x) > 2 * abs(speed.y)
+        }
+        if isSwiping {
+            let ended = pan.state == .ended || pan.state == .cancelled || pan.state == .failed
+            onSwipe?(pan.translation(in: superview).x, pan.state == .ended ? pan.velocity(in: superview).x : 0, ended)
+            if ended { isSwiping = false }
+            return
+        }
         guard let cell = metrics.map({ Double($0.cell_height) / scale }) else { return }
         switch pan.state {
-        case .began: stopGlide()
         case .changed:
             scroll(lines: -pan.translation(in: self).y / cell)
             pan.setTranslation(.zero, in: self)
