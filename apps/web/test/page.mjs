@@ -258,6 +258,7 @@ const drag = (page, points, done = true) => page.evaluate(async ({ points, done 
 }, { points, done });
 const offset = (page) => page.evaluate(() => new DOMMatrix(getComputedStyle(document.querySelector("#panes")).transform).e);
 await phone.waitForTimeout(600);
+await check("the row rests", async () => await offset(phone) === 0);
 await drag(phone, [60, 80, 100, 140, 180, 220, 260, 280], false);
 await check("the row follows the finger", async () => Math.abs(await offset(phone) - 200) < 3);
 await check("the pane beside it has its text", async () => phone.evaluate((pane) => {
