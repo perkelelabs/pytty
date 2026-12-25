@@ -14,13 +14,15 @@ final class KeyBar: UIInputView {
         control = key("ctrl", name: "Control") { [weak self] in self?.terminal?.toggle(PYTTY_MODS_CTRL) }
         option = key("alt", name: "Option") { [weak self] in self?.terminal?.toggle(PYTTY_MODS_ALT) }
         let keys = [
+            // The first ones show without a scroll: those that are used often.
+            press(image: "arrow.left", "Left", Key.left, repeats: true), press(image: "arrow.down", "Down", Key.down, repeats: true),
+            press(image: "arrow.up", "Up", Key.up, repeats: true), press(image: "arrow.right", "Right", Key.right, repeats: true),
+            type("/"), control!,
             press("esc", "Escape", Key.escape), press("tab", "Tab", Key.tab),
             // Claude Code changes its mode with it.
             press("⇧tab", "Shift Tab", Key.tab, mods: PYTTY_MODS_SHIFT),
-            control!, option!,
-            press(image: "arrow.left", "Left", Key.left, repeats: true), press(image: "arrow.down", "Down", Key.down, repeats: true),
-            press(image: "arrow.up", "Up", Key.up, repeats: true), press(image: "arrow.right", "Right", Key.right, repeats: true),
-            type("/"), type("|"), type("~"), type("-"), type("_"), type("`"),
+            option!,
+            type("|"), type("~"), type("-"), type("_"), type("`"),
             key(image: "doc.on.clipboard", name: "Paste") { [weak self] in self?.terminal?.pasteFromClipboard() },
         ]
         let row = UIStackView(arrangedSubviews: keys)
