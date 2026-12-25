@@ -714,6 +714,8 @@ pub struct Workspace {
     windows: Vec<Window>,
     /// All windows but the hotkey window show one set of spaces ([`Workspace::open_view`]).
     shares_windows: bool,
+    /// The part in a cluster (`[cluster]`).
+    shared: shared::Shared,
     /// Counts [`Workspace::use_view`].
     used_count: u64,
     /// The frontend's hotkey window ([`Workspace::set_hotkey_window`]), never saved.
@@ -862,6 +864,7 @@ impl Workspace {
             windows: Vec::new(),
             shares_windows: false,
             used_count: 0,
+            shared: Default::default(),
             hotkey_window: None,
             closed_window: None,
             panes: HashMap::new(),
@@ -1688,7 +1691,8 @@ impl Workspace {
             profile: self.config.hotkey.profile.clone(),
             ..SpawnOptions::default()
         };
-        let window = self.open_window_with(None, &spawn)?;
+        let size = GridSize::new(self.config.window.columns, self.config.window.rows);
+        let window = self.open_own_window(size, &spawn)?;
         self.set_hotkey_window(window);
         Ok(window)
     }
@@ -1704,6 +1708,11 @@ impl Workspace {
         if let Some(opened) = self.open_shared_window(size, spawn) {
             return opened;
         }
+        self.open_own_window(size, spawn)
+    }
+
+    /// A window that does not start with the spaces of the others.
+    fn open_own_window(&mut self, size: GridSize, spawn: &SpawnOptions) -> Result<WindowId> {
         let window = WindowId::new();
         let machine = Self::machine_of_spawn(None, spawn);
         let pane = self.spawn_pane(machine.clone(), window, size, None, spawn)?;
@@ -4166,6 +4175,7 @@ impl Workspace {
         self.check_machine_links();
         self.take_tab_moves();
         self.show_new_sessions();
+        self.sync_shared();
         let mut exited = Vec::new();
         let mut links = Vec::new();
         let mut moved = Vec::new();
@@ -4735,6 +4745,7 @@ impl Workspace {
 
     /// Hang up a pane's session and forget it (render threads may still hold a handle).
     fn drop_pane(&mut self, pane: PaneId) {
+        self.note_closed(pane);
         self.auto_profiles.forget(pane);
         self.prompt_panes.remove(&pane);
         self.composer.remove(&pane);
@@ -4918,6 +4929,9 @@ impl Workspace {
                 let bars_changed = old.window.pane_title_bars != self.config.window.pane_title_bars;
                 let order_changed = old.window.tab_order != self.config.window.tab_order;
                 self.hosts_changed(&old);
+                if old.cluster != self.config.cluster {
+                    self.cluster_changed();
+                }
                 if old.sidebar != self.config.sidebar {
                     self.agent_panes.config_changed();
                 }
@@ -5125,6 +5139,7 @@ impl Drop for Workspace {
         // still holds.
         self.agent_panes.stop();
         self.undo.close_all();
+        self.leave_shared_sessions();
         for pane in self.panes.values() {
             pane.session.close();
         }

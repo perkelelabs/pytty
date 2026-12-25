@@ -88,11 +88,21 @@ impl Member {
         new
     }
 
-    fn receive(&mut self, state: State) -> State {
+    /// The layout follows later ([`Member::look`]).
+    fn receive_only(&mut self, state: State) -> State {
         self.clock.saw(&state);
-        let new = self.state.merge(state);
+        self.state.merge(state)
+    }
+
+    fn receive(&mut self, state: State) -> State {
+        let new = self.receive_only(state);
         self.layout = self.state.spaces();
         new
+    }
+
+    /// The layout did not change here, but the state did.
+    fn look(&mut self) -> State {
+        self.change(self.layout.clone(), &[])
     }
 
     fn new_id(&mut self) -> String {
@@ -200,7 +210,11 @@ fn a_merge_is_the_same_in_each_order() {
         let [a, b, c] = &states[..] else { panic!() };
         assert_eq!(merged(&[a, b]), merged(&[b, a]), "commutative, seed {seed}");
         let (ab, bc) = (merged(&[a, b]), merged(&[b, c]));
-        assert_eq!(merged(&[&ab, c]), merged(&[a, &bc]), "associative, seed {seed}");
+        assert_eq!(
+            merged(&[&ab, c]),
+            merged(&[a, &bc]),
+            "associative, seed {seed}"
+        );
         assert_eq!(merged(&[a, a]), *a, "idempotent, seed {seed}");
         assert!(ab.clone().merge(a.clone()).is_empty(), "nothing is new");
     }
@@ -229,19 +243,23 @@ fn members_converge() {
         let links = [(0, 1), (1, 2)];
         let mut up = [true, true];
         let mut wires: HashMap<(usize, usize), std::collections::VecDeque<State>> = HashMap::new();
-        let send = |from: usize,
-                    not: Option<usize>,
-                    new: &State,
-                    up: &[bool; 2],
-                    wires: &mut HashMap<(usize, usize), std::collections::VecDeque<State>>| {
-            for (link, &(a, b)) in links.iter().enumerate() {
-                for (this, other) in [(a, b), (b, a)] {
-                    if this == from && Some(other) != not && up[link] && !new.is_empty() {
-                        wires.entry((from, other)).or_default().push_back(new.clone());
+        let send =
+            |from: usize,
+             not: Option<usize>,
+             new: &State,
+             up: &[bool; 2],
+             wires: &mut HashMap<(usize, usize), std::collections::VecDeque<State>>| {
+                for (link, &(a, b)) in links.iter().enumerate() {
+                    for (this, other) in [(a, b), (b, a)] {
+                        if this == from && Some(other) != not && up[link] && !new.is_empty() {
+                            wires
+                                .entry((from, other))
+                                .or_default()
+                                .push_back(new.clone());
+                        }
                     }
                 }
-            }
-        };
+            };
         for step in 0..200 {
             let last = step >= 120;
             match random.below(4) {
@@ -306,12 +324,18 @@ fn members_converge() {
             for n in 1..=member.count {
                 let id = format!("{}/{n}", member.clock.member);
                 let state = &members[0].state;
-                let named = state.tabs.values().any(|tab| sessions(tab.nodes()).any(|s| s == id));
+                let named = state
+                    .tabs
+                    .values()
+                    .any(|tab| sessions(tab.nodes()).any(|s| s == id));
                 if named && !state.is_gone(&id) && !once.contains(&*id) {
                     // Its tab was changed at two places at once: the safety rule brings it back.
                     let mut state = state.clone();
                     state.adopt(&id);
-                    assert!(state.spaces().sessions().any(|s| s == id), "seed {seed}, {id}");
+                    assert!(
+                        state.spaces().sessions().any(|s| s == id),
+                        "seed {seed}, {id}"
+                    );
                 }
             }
         }
@@ -321,7 +345,13 @@ fn members_converge() {
 #[test]
 fn a_closed_session_stays_closed_and_its_tab_goes() {
     let [mut a, mut b] = ["x", "main"].map(Member::new);
-    a.change(Spaces(vec![space("s", vec![tab("1", &["x/1", "x/2"]), tab("2", &["x/3"])])]), &[]);
+    a.change(
+        Spaces(vec![space(
+            "s",
+            vec![tab("1", &["x/1", "x/2"]), tab("2", &["x/3"])],
+        )]),
+        &[],
+    );
     b.receive(a.state.clone());
     // b renames the tab while a closes it.
     let mut to = b.layout.clone();
@@ -343,7 +373,10 @@ fn a_closed_session_stays_closed_and_its_tab_goes() {
 #[test]
 fn a_closed_tab_comes_back() {
     let mut a = Member::new("x");
-    let all = Spaces(vec![space("s", vec![tab("1", &["x/1"]), tab("2", &["x/2"])])]);
+    let all = Spaces(vec![space(
+        "s",
+        vec![tab("1", &["x/1"]), tab("2", &["x/2"])],
+    )]);
     a.change(all.clone(), &[]);
     a.change(
         Spaces(vec![space("s", vec![tab("2", &["x/2"])])]),
@@ -357,7 +390,13 @@ fn a_closed_tab_comes_back() {
 #[test]
 fn both_add_to_one_list_offline() {
     let [mut a, mut b] = ["x", "main"].map(Member::new);
-    a.change(Spaces(vec![space("s", vec![tab("1", &["x/1"]), tab("2", &["x/2"])])]), &[]);
+    a.change(
+        Spaces(vec![space(
+            "s",
+            vec![tab("1", &["x/1"]), tab("2", &["x/2"])],
+        )]),
+        &[],
+    );
     b.receive(a.state.clone());
     for (member, id) in [(&mut a, "x/3"), (&mut b, "main/1")] {
         let mut to = member.layout.clone();
@@ -384,7 +423,10 @@ fn a_found_session_gets_one_tab() {
 
     // Another member has it in a split.
     let mut c = Member::new("pond");
-    c.change(Spaces(vec![space("s", vec![tab("x/1", &["x/1", "x/7"])])]), &[]);
+    c.change(
+        Spaces(vec![space("s", vec![tab("x/1", &["x/1", "x/7"])])]),
+        &[],
+    );
     a.receive(c.state.clone());
     assert_eq!(a.layout, c.layout);
 
@@ -403,7 +445,10 @@ fn a_found_session_gets_one_tab() {
 #[test]
 fn a_hidden_session_stays_in_its_tab() {
     let mut a = Member::new("x");
-    a.change(Spaces(vec![space("s", vec![tab("1", &["x/1", "far/1"])])]), &[]);
+    a.change(
+        Spaces(vec![space("s", vec![tab("1", &["x/1", "far/1"])])]),
+        &[],
+    );
     let base = a.layout.with_sessions(|session| session != "far/1");
     let mine = Spaces(vec![space("s", vec![tab("1", &["x/1", "x/2"])])]);
     a.state.edit(
@@ -447,12 +492,27 @@ fn the_records_of_what_is_gone_are_dropped_after_their_time() {
 fn a_session_in_two_tabs_is_in_the_later_one() {
     let [mut a, mut b] = ["x", "main"].map(Member::new);
     a.change(
-        Spaces(vec![space("s", vec![tab("1", &["x/1"]), tab("2", &["x/2"]), tab("3", &["x/3"])])]),
+        Spaces(vec![space(
+            "s",
+            vec![tab("1", &["x/1"]), tab("2", &["x/2"]), tab("3", &["x/3"])],
+        )]),
         &[],
     );
     b.receive(a.state.clone());
-    a.change(Spaces(vec![space("s", vec![tab("1", &["x/1", "x/3"]), tab("2", &["x/2"])])]), &[]);
-    b.change(Spaces(vec![space("s", vec![tab("1", &["x/1"]), tab("2", &["x/2", "x/3"])])]), &[]);
+    a.change(
+        Spaces(vec![space(
+            "s",
+            vec![tab("1", &["x/1", "x/3"]), tab("2", &["x/2"])],
+        )]),
+        &[],
+    );
+    b.change(
+        Spaces(vec![space(
+            "s",
+            vec![tab("1", &["x/1"]), tab("2", &["x/2", "x/3"])],
+        )]),
+        &[],
+    );
     a.receive(b.state.clone());
     b.receive(a.state.clone());
     assert_eq!(a.layout, b.layout);
@@ -496,4 +556,23 @@ fn there_is_always_a_key_between() {
     assert!(last.len() < 12, "{last}");
     // Another member can send any key.
     assert!(*between("Z!", Some("Z!0")) > *"Z!" || !between("Z!", None).is_empty());
+}
+
+/// A pytty looks at the news later than they come, and before that its layout is an old one.
+#[test]
+fn a_look_at_news_changes_nothing() {
+    for seed in 0..300 {
+        let mut random = Random(seed);
+        let (mut a, mut b) = (Member::new("a"), Member::new("b"));
+        for _ in 0..30 {
+            for _ in 0..random.below(4) {
+                let new = a.act(&mut random);
+                b.receive_only(new);
+            }
+            let new = b.look();
+            assert!(new.is_empty(), "seed {seed}: {new:#?}");
+            assert_eq!(a.layout, b.layout, "seed {seed}");
+            std::mem::swap(&mut a, &mut b);
+        }
+    }
 }

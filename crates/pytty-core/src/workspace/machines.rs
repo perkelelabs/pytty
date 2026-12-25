@@ -82,7 +82,7 @@ impl Workspace {
 
     /// Whether `window` can have spaces of another machine.
     pub(super) fn has_machines(&self, window: WindowId) -> bool {
-        self.shows_machines && self.spaces_unavailable(window).is_none()
+        (self.shows_machines || self.is_clustered()) && self.spaces_unavailable(window).is_none()
     }
 
     /// The machines of the config and of the open spaces, this computer first.
@@ -92,7 +92,9 @@ impl Workspace {
         let mut known = vec![own.map(|own| own.host.clone())];
         let spaces = self.windows.iter().flat_map(|w| w.layout.spaces());
         let spaces = spaces.map(|space| space.machine().map(str::to_owned));
-        for machine in hosts.map(|host| machine_of_host(&host.name)).chain(spaces) {
+        let members = self.member_machines().into_iter().map(Some);
+        let hosts = hosts.map(|host| machine_of_host(&host.name));
+        for machine in hosts.chain(members).chain(spaces) {
             if !known.contains(&machine) {
                 known.push(machine);
             }
@@ -265,7 +267,7 @@ impl Workspace {
 
     /// In `poll_events`: a connection that came or went changes the machines list.
     pub(super) fn check_machine_links(&mut self) {
-        if !self.shows_machines {
+        if !self.shows_machines && !self.is_clustered() {
             return;
         }
         let known = self.known_machines().into_iter().flatten();

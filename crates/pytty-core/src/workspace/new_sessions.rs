@@ -13,7 +13,7 @@ impl Workspace {
     /// it would end the terminals of the other clients too.
     pub(super) fn shows_new_sessions(&self) -> bool {
         let restore = &self.config.restore;
-        restore.show_new_sessions && restore.enabled && restore.processes
+        self.is_clustered() || restore.show_new_sessions && restore.enabled && restore.processes
     }
 
     /// In `poll_events`: open a tab for each session that started elsewhere.
@@ -39,16 +39,23 @@ impl Workspace {
         // This computer has a connection only when a pane needed one.
         #[cfg(unix)]
         self.local_tyttyy_connection();
+        let mut found = Vec::new();
         for (host, conn) in &self.processes.tyttyy_hosts {
             if !conn.follows_sessions() {
                 let (notifier, pending) = (self.notifier.clone(), self.notify_pending.clone());
                 conn.follow_sessions(move || super::space_name::wake(&notifier, &pending));
             }
             for session in conn.take_found_sessions() {
-                let session = (host.clone(), session.id);
-                if !self.processes.new_sessions.contains(&session) {
-                    self.processes.new_sessions.push(session);
-                }
+                found.push((host.clone(), session));
+            }
+        }
+        if self.found_shared_sessions(&found) {
+            return;
+        }
+        for (host, session) in found {
+            let session = (host, session.id);
+            if !self.processes.new_sessions.contains(&session) {
+                self.processes.new_sessions.push(session);
             }
         }
         // A tab that moves to another machine attaches to its new sessions at the end.
@@ -73,7 +80,7 @@ impl Workspace {
     }
 
     /// Whether a pane shows the session, or showed it and Undo Close can bring it back.
-    fn has_session(&self, host: &str, id: &str) -> bool {
+    pub(super) fn has_session(&self, host: &str, id: &str) -> bool {
         let panes = self.panes.values().map(|pane| &*pane.session);
         panes.chain(self.undo.sessions()).any(|session| {
             session

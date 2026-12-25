@@ -1206,6 +1206,7 @@ impl Workspace {
             self.checkpoint_dirty = false;
             self.schedule_checkpoint();
         }
+        self.start_cluster(dir.map(Path::to_owned), &mut opened);
         Ok(opened)
     }
 
@@ -1350,6 +1351,7 @@ impl Workspace {
         self.checkpoint.cancel_and_wait();
         let saved = dir.map_or(Ok(()), |dir| self.save_or_forget(dir));
         self.end_attached_sessions();
+        self.leave_shared_sessions();
         saved
     }
 
@@ -1854,7 +1856,11 @@ impl Workspace {
         dir: &Path,
         saved: SavedPane,
     ) -> Result<PaneId> {
+        let was = saved.tyttyy_host.clone().zip(saved.tyttyy_session.clone());
         let pane = self.reopen_pane(window, size, dir, saved)?;
+        if let Some(was) = was {
+            self.note_restored(pane, was);
+        }
         Ok(pane)
     }
 

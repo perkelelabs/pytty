@@ -1152,7 +1152,8 @@ impl Tab {
         }
         self.focused = other.focused;
         self.zoom = (other.zoom).filter(|&zoom| {
-            self.root.contains_zoom_root(zoom) && self.root.zoom_levels(self.focused, zoom).is_some()
+            self.root.contains_zoom_root(zoom)
+                && self.root.zoom_levels(self.focused, zoom).is_some()
         });
     }
 

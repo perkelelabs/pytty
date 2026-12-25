@@ -1261,7 +1261,11 @@ impl Config {
         images.collect_options(&defaults.images, section("images", "Images"), &mut out);
         keys.collect_options(&defaults.keys, section("keys", "Keys"), &mut out);
         sidebar.collect_options(&defaults.sidebar, section("sidebar", "Sidebar"), &mut out);
-        cluster.collect_options(&defaults.cluster, section("cluster", "Shared Tabs"), &mut out);
+        cluster.collect_options(
+            &defaults.cluster,
+            section("cluster", "Shared Tabs"),
+            &mut out,
+        );
         out
     }
 
