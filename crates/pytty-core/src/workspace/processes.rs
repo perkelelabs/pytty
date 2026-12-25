@@ -674,6 +674,32 @@ impl Workspace {
         self.local_tyttyy_connection()
     }
 
+    /// A pane, in no tab yet, that shows a session which runs on `machine`.
+    pub(super) fn open_session(
+        &mut self,
+        machine: Option<&str>,
+        window: WindowId,
+        session: &pytty_pty::tyttyy::SessionSummary,
+    ) -> crate::Result<PaneId> {
+        let spawn = SpawnOptions {
+            host: Some(machine.unwrap_or("local").to_owned()),
+            session: Some(session.id.clone()),
+            cwd: session.cwd.as_ref().map(Into::into),
+            ..SpawnOptions::default()
+        };
+        // Its own size: another client can show it now.
+        let size = GridSize::new(session.size.cols, session.size.rows);
+        let start = match machine {
+            Some(_) => PaneStart::AttachLater,
+            None => PaneStart::AttachTyttyy(PaneId::new(), None),
+        };
+        let pane = self.spawn_pane_with(window, size, None, &spawn, start)?;
+        if let Some(state) = self.panes.get_mut(&pane) {
+            state.adopted = true;
+        }
+        Ok(pane)
+    }
+
     /// Shows a running session of this computer that another program started (pytty on another
     /// computer, `tyttyy spawn`) as a tab of `window`: in the space with the name of its
     /// directory, or in a new space. What is on screen stays. `None` when a pane shows it

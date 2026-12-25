@@ -35,6 +35,7 @@ final class SettingsWindowController: NSWindowController {
         "notifications": "bell",
         "links": "link.circle",
         "triggers": "bolt",
+        "cluster": "square.on.square",
         "machines": "desktopcomputer",
         "problems": "exclamationmark.triangle",
     ]
