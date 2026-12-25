@@ -267,7 +267,8 @@ impl Server {
         )?;
         let pane = request.query("pane").parse().ok();
         let place = pane.map(|pane| (request.query("server").to_owned(), pane));
-        self.talk(stream, &mut reader, place)
+        let dark = request.query("light").is_empty();
+        self.talk(stream, &mut reader, place, dark)
     }
 
     fn talk(
@@ -275,6 +276,7 @@ impl Server {
         stream: &TcpStream,
         reader: &mut BufReader<&TcpStream>,
         place: Option<Place>,
+        dark: bool,
     ) -> io::Result<()> {
         static CLIENTS: AtomicU64 = AtomicU64::new(1);
         let client = CLIENTS.fetch_add(1, Ordering::Relaxed);
@@ -283,7 +285,7 @@ impl Server {
         let pongs = outputs.clone();
         let sender = std::thread::Builder::new().name("pytty-web-send".into());
         sender.spawn(move || send(&to_client, &to_send))?;
-        self.tell(Input::Open(client, outputs, place));
+        self.tell(Input::Open(client, outputs, place, dark));
         let result = loop {
             match socket::read(reader) {
                 Ok(Message::Text(text)) => match serde_json::from_str(&text) {

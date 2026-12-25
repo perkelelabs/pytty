@@ -28,6 +28,9 @@ function lastVisit(key) {
   try { return JSON.parse(localStorage.getItem(key)); } catch { return null; }
 }
 
+const light = matchMedia("(prefers-color-scheme: light)");
+const lookKey = () => (light.matches ? "look-light" : "look-dark");
+
 let sentView = "";
 function sendView() {
   const area = $("area");
@@ -43,7 +46,7 @@ function sendView() {
     ({ size } = last);
   }
   const { cell, scale } = panes.view();
-  const view = { ...size, cell, scale, one: isHand(), dark: matchMedia("(prefers-color-scheme: dark)").matches };
+  const view = { ...size, cell, scale, one: isHand(), dark: !light.matches };
   if (!connected() || JSON.stringify(view) === sentView) return;
   sentView = JSON.stringify(view);
   send("view", view);
@@ -522,7 +525,7 @@ function colours() {
 function draw(changes) {
   if (!S.look || !S.layout) return;
   if (changes.look) {
-    keep("look", S.look);
+    keep(lookKey(), S.look);
     colours();
     panes.useLook(S.look);
   }
@@ -569,17 +572,19 @@ function shape() {
   sendView();
 }
 
+/** The largest height of the page, by its width: the one without a keyboard. */
+const tallest = {};
 function fitKeyboard() {
   // The keyboard of an iPhone covers the page; the part above it is the visual viewport.
-  // `innerHeight` can shrink with the keyboard too, so a text field with the focus also counts.
+  // `innerHeight` can shrink with it, and a field can have the focus without a keyboard.
   const view = visualViewport;
-  const writes = isHand() && !!document.activeElement?.matches("textarea, input:not([type=checkbox])");
-  const covered = writes || innerHeight - view.height > 80;
+  tallest[innerWidth] = Math.max(tallest[innerWidth] ?? 0, innerHeight, view.height);
+  const covered = tallest[innerWidth] - view.height > 120;
   scrollTo(0, 0);
   document.body.classList.toggle("tight", covered && view.height < 260);
   const root = document.documentElement.style;
-  root.setProperty("--height", covered ? `${view.height}px` : "100dvh");
-  root.setProperty("--bottom", innerHeight - view.height > 80 || (writes && view.height < screen.height * 0.75) ? "0px" : "env(safe-area-inset-bottom)");
+  if (covered) root.setProperty("--height", `${view.height}px`); else root.removeProperty("--height");
+  root.setProperty("--bottom", covered ? "0px" : "env(safe-area-inset-bottom)");
   // The phone can also move the visual viewport down to show the field.
   root.setProperty("--top", covered ? `${view.offsetTop}px` : "0px");
 }
@@ -606,7 +611,7 @@ async function start() {
   panes.onMeasured(sendView);
   startInput();
   startHand();
-  S.look = lastVisit("look");
+  S.look = lastVisit(lookKey());
   if (S.look) colours();
   shape();
   const drawn = panes.start();
@@ -614,7 +619,7 @@ async function start() {
     // After a sleep of the phone the page comes back to its pane, also when it was loaded again.
     place() {
       const [server, pane] = [S.server, S.focus].map((now, i) => now ?? sessionStorage.getItem(["server", "pane"][i]));
-      return server && pane ? `?server=${server}&pane=${pane}` : "";
+      return `?${server && pane ? `server=${server}&pane=${pane}` : ""}${light.matches ? "&light=1" : ""}`;
     },
     open() {
       $("lost").hidden = true;
@@ -630,7 +635,7 @@ async function start() {
   });
   new ResizeObserver(sendView).observe($("area"));
   phone.addEventListener("change", shape);
-  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", sendView);
+  light.addEventListener("change", sendView);
   addEventListener("resize", () => { if (S.look && panes.useLook(S.look)) sendView(); });
   addEventListener("focus", () => { send("focus"); focusInput(); });
   addEventListener("blur", () => send("blur"));
