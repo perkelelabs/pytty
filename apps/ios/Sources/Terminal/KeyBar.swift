@@ -14,15 +14,18 @@ final class KeyBar: UIInputView {
         control = key("ctrl", name: "Control") { [weak self] in self?.terminal?.toggle(PYTTY_MODS_CTRL) }
         option = key("alt", name: "Option") { [weak self] in self?.terminal?.toggle(PYTTY_MODS_ALT) }
         let keys = [
-            // The first ones show without a scroll: those that are used often.
+            // The same row as on the web page (hand.js): change both. The first ones show
+            // without a scroll.
             press(image: "arrow.left", "Left", Key.left, repeats: true), press(image: "arrow.down", "Down", Key.down, repeats: true),
             press(image: "arrow.up", "Up", Key.up, repeats: true), press(image: "arrow.right", "Right", Key.right, repeats: true),
-            type("/"), control!,
+            press("↵", "Enter", Key.enter), type("/"),
+            key("⌃C", name: "Control C") { [weak self] in self?.terminal?.interrupt() }, control!,
+            jump("▲ me", "Previous message of mine", -1), jump("▼", "Next message of mine, or the end", 1),
             press("esc", "Escape", Key.escape), press("tab", "Tab", Key.tab),
             // Claude Code changes its mode with it.
-            press("⇧tab", "Shift Tab", Key.tab, mods: PYTTY_MODS_SHIFT),
-            option!,
+            press("⇧tab", "Shift Tab", Key.tab, mods: PYTTY_MODS_SHIFT), option!,
             type("|"), type("~"), type("-"), type("_"), type("`"),
+            press("⌫", "Backspace", Key.backspace, repeats: true),
             key(image: "doc.on.clipboard", name: "Paste") { [weak self] in self?.terminal?.pasteFromClipboard() },
         ]
         let row = UIStackView(arrangedSubviews: keys)
@@ -73,6 +76,10 @@ final class KeyBar: UIInputView {
             })
         }
         return button
+    }
+
+    private func jump(_ title: String, _ name: String, _ step: Int) -> UIButton {
+        key(title, name: name) { [weak self] in self?.terminal?.jumpToPrompt(step) }
     }
 
     private func type(_ text: String) -> UIButton {
