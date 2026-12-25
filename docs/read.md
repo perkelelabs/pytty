@@ -47,9 +47,15 @@ From the page: `read` (`open`), `read_screen`, `read_older`, `read_answer` (`cho
 
 `read.html` calls the handler `read` of the web view (`webkit.messageHandlers.read`) with JSON text: `ready`,
 `read_screen`, `read_older`, `read_answer`, `open_link`, `open_path`, `copy`, `terminal` (show the terminal) and
-`write` (give the field for a message the focus). The app calls `pyttyRead.open(name)`, then
+`write` (give the field for a message the focus). The app calls `pyttyRead.open(name, locale)` and `pyttyRead.textSize(percent)`, then
 `pyttyRead.message(message)`, `pyttyRead.sent(text)` for a message of its own field, and `pyttyRead.jump(-1)` or
 `(1)`.
 
 What an agent writes becomes text nodes and elements that `markdown.js` makes, never HTML, and only `http` and
 `https` addresses become links.
+
+The C API has the reader for an app: `pytty_app_read_open` with a callback for the messages, `pytty_app_read_screen` after
+each change of the terminal, `pytty_app_read_message` for `read_screen`, `read_older` and `read_answer` of the page, and
+`pytty_app_read_close`. `pytty_app_read_agent` has the name of the agent of a pane, and `pytty_app_pane_session` a key to
+remember the choice of the user. A message of the app goes out with `pytty_app_send_composer`. [The iPhone app](ios.md)
+uses it.

@@ -129,17 +129,28 @@ final class PagerView: UIView, UIScrollViewDelegate {
         guard let space, tabs.indices.contains(page), let view = AppModel.shared.view(for: tabs[page].pane) else { return }
         guard view !== current || view.superview !== scroll else { return }
         let old = current
-        // Without a view before it the keyboard opens.
-        let hadKeyboard = old?.isFirstResponder ?? true
+        // Without a view before it, or after a tab closed, the keyboard opens.
+        let hadKeyboard = old.map { $0.isClosed || $0.isReading || $0.hasKeyboard } ?? true
+        let hadField = old.map { $0.isReading && $0.hasKeyboard } ?? false
         current = view
         load()
+        AppModel.shared.updateReading(view)
         view.isPreview = false
-        if hadKeyboard, window == nil || !view.becomeFirstResponder() {
-            DispatchQueue.main.async { _ = view.becomeFirstResponder() }
+        view.focus()
+        if view.isReading ? hadField : hadKeyboard && TerminalView.wantsKeyboard {
+            openKeyboard(view)
+        } else {
+            old?.hideKeyboard()
         }
         if let old, old !== view { old.isPreview = true }
         load()
         if space.activeTab != page { AppModel.shared.select(tabs[page], in: space) }
+    }
+
+    /// The question about a tab that closes can still be there: no view gets the keyboard then.
+    private func openKeyboard(_ view: TerminalView, tries: Int = 30) {
+        guard view === current, !view.isClosed, tries > 0, window == nil || !view.becomeFirstResponder() else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in self?.openKeyboard(view, tries: tries - 1) }
     }
 
     private func update() {
