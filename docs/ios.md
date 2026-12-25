@@ -41,6 +41,10 @@ The Linux of the app is an entry in `[[hosts]]` too, but the app has no other lo
 tells the core that this entry is its own machine (`pytty_app_set_own_machine`), and gives it the name of the phone.
 The app starts the Linux only for a terminal on it, and only then asks StikDebug.
 
+The app is a member of the cluster ([cluster.md](cluster.md)) with the name from the settings: it shows the
+spaces and tabs of the other pyttys, and they show those of the phone. The members are the other
+devices of the user that are online. The terminals of the phone are offline there while the Linux is off.
+
 ## The tailnet
 
 The app joins the tailnet itself, in the process, so the one VPN that iOS allows stays free. *Log In to
@@ -49,8 +53,11 @@ settings is the name of the device.
 
 - Outgoing: the core asks the app for each `["tcp", "host:port"]` connection
   (`pytty_set_dialer`), and gets one end of a socket pair. The names of the tailnet work as hosts.
-- Incoming: the library accepts only devices of the same user, without tags. Port 9092 is `tyttyy` in the
-  Linux, as on the other machines ([cluster.md](cluster.md)). It answers only while the Linux runs.
+- Incoming: the library accepts only devices of the same user, without tags, and then the
+  [list of devices](cluster.md#the-list-of-devices) decides, if there is one. Here it is
+  `Library/Application Support/tyttyy/devices` in the container of the app. Port 9091 is for the other
+  pyttys. Port 9092 is `tyttyy` in the Linux, as on the other machines, and answers only while the
+  Linux runs.
 - `URLSession` goes through a SOCKS5 server on `127.0.0.1` with a password of each start.
 - iOS ends the sockets of an app that sleeps. After more than a minute the app ends all connections when it wakes, and the
   core connects again.

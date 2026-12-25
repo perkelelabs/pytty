@@ -1,6 +1,7 @@
 import AuthenticationServices
 import Network
 import Observation
+import PyTTYCore
 import UIKit
 
 /// The app as a device of the tailnet of the user (`tailnet/`), next to the one VPN of iOS.
@@ -72,7 +73,11 @@ final class Tailnet: NSObject {
     }
 
     /// Another pytty connects (docs/cluster.md). The library has checked its user. Runs on a thread of Go.
-    private nonisolated static let accept: @convention(c) (Int32, UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<CChar>?) -> Void = { fd, address, _, _ in
+    private nonisolated static let accept: @convention(c) (Int32, UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<CChar>?) -> Void = { fd, address, name, id in
+        guard pytty_device_allowed(name, id) else {
+            close(fd)
+            return
+        }
         // "ip:port", with brackets around an IPv6 address.
         let host = address.map { String(cString: $0) }?.split(separator: ":").dropLast().joined(separator: ":") ?? ""
         DispatchQueue.main.async { AppModel.shared.accept(fd, from: host.trimmingCharacters(in: ["[", "]"])) }

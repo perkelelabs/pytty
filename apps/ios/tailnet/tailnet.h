@@ -6,8 +6,9 @@
 /// Runs on any thread: something in `tailnet_status` changed.
 typedef void (*tailnet_changed_fn)(void);
 /// Runs on any thread for each connection that a device of the same user opened. Takes `fd`.
-/// `address` (ip:port), `device` and `login` are valid during the call.
-typedef void (*tailnet_accept_fn)(int fd, const char *address, const char *device, const char *login);
+/// `address` (ip:port), the full `name` in the tailnet and the stable `id` of the device are valid
+/// during the call.
+typedef void (*tailnet_accept_fn)(int fd, const char *address, const char *name, const char *id);
 
 /// Joins with the state in the folder `dir`, which the function makes. `control` is empty for the
 /// server of Tailscale, `log` is a file or empty. Returns at once; later calls do nothing.

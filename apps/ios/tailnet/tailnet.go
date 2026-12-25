@@ -11,8 +11,8 @@ package main
 typedef const char text; // Go has no const
 
 static void call_changed(tailnet_changed_fn f) { f(); }
-static void call_accept(tailnet_accept_fn f, int fd, char *address, char *device, char *login) {
-	f(fd, address, device, login);
+static void call_accept(tailnet_accept_fn f, int fd, char *address, char *name, char *id) {
+	f(fd, address, name, id);
 }
 */
 import "C"
@@ -394,8 +394,7 @@ func serve(conn net.Conn, accept C.tailnet_accept_fn) {
 	if err != nil {
 		return
 	}
-	name, _, _ := strings.Cut(who.Node.Name, ".")
-	texts := [3]*C.char{C.CString(address), C.CString(name), C.CString(who.UserProfile.LoginName)}
+	texts := [3]*C.char{C.CString(address), C.CString(who.Node.Name), C.CString(string(who.Node.StableID))}
 	C.call_accept(accept, C.int(fd), texts[0], texts[1], texts[2])
 	for _, text := range texts {
 		C.free(unsafe.Pointer(text))

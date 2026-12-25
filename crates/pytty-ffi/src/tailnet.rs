@@ -158,3 +158,21 @@ pub unsafe extern "C" fn pytty_app_cluster_accept(
         .ws
         .cluster_accept(stream, address.to_owned());
 }
+
+/// Whether the device of an incoming connection is in the list of devices (docs/cluster.md);
+/// the log has the reason when it is not. The app has checked the user before. `name` is the
+/// full name in the tailnet and `id` the stable id, both from Tailscale. Any thread.
+///
+/// # Safety
+/// The strings are valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pytty_device_allowed(name: *const c_char, id: *const c_char) -> bool {
+    let (Some(name), Some(id)) = (unsafe { (read_str(name), read_str(id)) }) else {
+        return false;
+    };
+    let checked = pytty_pty::devices::check(name, id);
+    if let Err(err) = &checked {
+        log::warn!("tailnet: {err}");
+    }
+    checked.is_ok()
+}

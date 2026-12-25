@@ -1,4 +1,5 @@
 import Foundation
+import PyTTYCore
 
 /// Gives the terminals of the Linux to the other devices of the user: each connection to the port
 /// gets a serial port with a `tyttyy serve` of its own. When Linux does not run, the connection closes.
@@ -7,8 +8,8 @@ nonisolated enum TerminalServer {
     static let port: UInt16 = 9092
 
     /// Runs on a thread of Go. The library has checked that the device belongs to the user.
-    static let accept: @convention(c) (Int32, UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<CChar>?) -> Void = { fd, _, _, _ in
-        guard let terminal = VirtualMachine.shared.dialTerminal() else {
+    static let accept: @convention(c) (Int32, UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<CChar>?) -> Void = { fd, _, name, id in
+        guard pytty_device_allowed(name, id), let terminal = VirtualMachine.shared.dialTerminal() else {
             close(fd)
             return
         }
