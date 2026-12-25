@@ -177,7 +177,6 @@ private struct PortsMenu: View {
 private struct TabBar: View {
     let model: AppModel
     let space: Core.Space
-    @State private var closing: Core.Tab?
 
     var body: some View {
         HStack(spacing: 4) {
@@ -208,7 +207,6 @@ private struct TabBar: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
-        .closesTab($closing, model: model)
     }
 
     private var tabs: some View {
@@ -232,7 +230,7 @@ private struct TabBar: View {
                         .foregroundStyle(isActive ? .primary : .secondary)
                         .accessibilityAddTraits(isActive ? .isSelected : [])
                         .contextMenu {
-                            Button("Close Tab", systemImage: "xmark", role: .destructive) { closing = tab }
+                            Button("Close Tab", systemImage: "xmark", role: .destructive) { model.close(tab) }
                         }
                         .id(tab.id)
                     }

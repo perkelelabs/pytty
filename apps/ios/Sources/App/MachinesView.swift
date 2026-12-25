@@ -9,7 +9,6 @@ struct MachinesView: View {
     @Environment(\.dismiss) private var dismiss
     /// The spaces that show their tabs, besides the active one, or do not.
     @State private var toggled: Set<UInt64> = []
-    @State private var closing: Core.Tab?
     @State private var renaming: Core.Space?
     @State private var name = ""
 
@@ -55,7 +54,6 @@ struct MachinesView: View {
                 }
             }
         }
-        .closesTab($closing, model: model)
         .alert("Rename Space", isPresented: Binding { renaming != nil } set: { if !$0 { renaming = nil } }, presenting: renaming) { space in
             TextField("Name", text: $name)
             Button("Rename") { model.rename(space, to: name) }
@@ -118,7 +116,8 @@ struct MachinesView: View {
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(isActive ? .isSelected : [])
-        .swipeActions { Button("Close", systemImage: "xmark", role: .destructive) { closing = tab }.tint(.red) }
+        // It asks nothing, so a long swipe alone must not close it.
+        .swipeActions(allowsFullSwipe: false) { Button("Close", systemImage: "xmark", role: .destructive) { model.close(tab) }.tint(.red) }
         .id(tab.id)
     }
 }
@@ -247,17 +246,6 @@ struct TailnetLogin: View {
         }
         if !tailnet.status.error.isEmpty {
             Text(tailnet.status.error).font(.footnote).foregroundStyle(.red).textSelection(.enabled)
-        }
-    }
-}
-
-extension View {
-    /// Asks before `tab` closes.
-    func closesTab(_ tab: Binding<Core.Tab?>, model: AppModel) -> some View {
-        confirmationDialog("Close this tab? Its programs end.", isPresented: Binding { tab.wrappedValue != nil } set: { if !$0 { tab.wrappedValue = nil } },
-                           titleVisibility: .visible, presenting: tab.wrappedValue) { closing in
-            Button("Close Tab", role: .destructive) { model.close(closing) }
-            Button("Cancel", role: .cancel) {}
         }
     }
 }
