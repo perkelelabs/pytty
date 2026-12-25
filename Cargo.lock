@@ -2597,10 +2597,12 @@ dependencies = [
  "pytty-core",
  "pytty-ipc",
  "pytty-pty",
+ "pytty-read",
  "pytty-render",
  "pytty-text",
  "pytty-version",
  "pytty-web",
+ "serde_json",
 ]
 
 [[package]]

@@ -5,14 +5,14 @@ import XCTest
 /// Needs a tailnet with the machine `PYTTY_UI_MACHINE`, where the simulator is logged in (docs/ios.md).
 @MainActor
 final class UseTests: XCTestCase {
-    private let driver = Driver("com.perkelelabs.PyTTY.ios")
-    private var app: XCUIApplication { driver.app }
-    private var machine: String { Driver.setting("PYTTY_UI_MACHINE") ?? "desk" }
+    let driver = Driver("com.perkelelabs.PyTTY.ios")
+    var app: XCUIApplication { driver.app }
+    var machine: String { Driver.setting("PYTTY_UI_MACHINE") ?? "desk" }
 
-    private var terminal: XCUIElement {
+    var terminal: XCUIElement {
         app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Terminal' AND value != nil AND elementType != %d", XCUIElement.ElementType.button.rawValue)).firstMatch
     }
-    private var text: String { terminal.value as? String ?? "" }
+    var text: String { terminal.value as? String ?? "" }
 
     override func setUp() async throws {
         continueAfterFailure = true
@@ -32,9 +32,9 @@ final class UseTests: XCTestCase {
         app.terminate()
     }
 
-    private func run(_ command: String) { app.typeText(command + "\n") }
+    func run(_ command: String) { app.typeText(command + "\n") }
 
-    private func shows(_ part: String, within seconds: Double = 8) -> Bool {
+    func shows(_ part: String, within seconds: Double = 8) -> Bool {
         let end = Date().addingTimeInterval(seconds)
         while !text.contains(part) {
             guard Date() < end else { return false }
@@ -43,7 +43,7 @@ final class UseTests: XCTestCase {
         return true
     }
 
-    private func count(_ part: String) -> Int { text.replacingOccurrences(of: "\n", with: "").components(separatedBy: part).count - 1 }
+    func count(_ part: String) -> Int { text.replacingOccurrences(of: "\n", with: "").components(separatedBy: part).count - 1 }
 
     // MARK: Keys
 
@@ -72,7 +72,7 @@ final class UseTests: XCTestCase {
 
     // MARK: Paste
 
-    private var pasteKey: XCUIElement { app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Paste'")).firstMatch }
+    var pasteKey: XCUIElement { app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Paste'")).firstMatch }
 
     func testPaste() {
         UIPasteboard.general.string = "echo from-key"
@@ -144,13 +144,13 @@ final class UseTests: XCTestCase {
 
     // MARK: Pages
 
-    private func newTab(_ item: String = "New Tab") {
+    func newTab(_ item: String = "New Tab") {
         app.buttons["New"].firstMatch.tap()
         app.buttons[item].firstMatch.tap()
         driver.wait(3)
     }
 
-    private let left = CGVector(dx: 0.1, dy: 0.5), right = CGVector(dx: 0.9, dy: 0.5)
+    let left = CGVector(dx: 0.1, dy: 0.5), right = CGVector(dx: 0.9, dy: 0.5)
 
     /// The two tabs show LEFT and RIGHT, and RIGHT is on the screen.
     private func twoTabs() {
@@ -209,7 +209,11 @@ final class UseTests: XCTestCase {
 
     func testPromptOfAnAgent() {
         run("claude")
-        driver.wait(8)
+        XCTAssert(toTerminal.waitForExistence(timeout: 10), "a new conversation")
+        driver.wait(6)
+        driver.shot("agent-conversation")
+        toTerminal.tap()
+        driver.wait(2)
         driver.shot("agent")
         app.typeText("Tämä on pitkä kehote, jossa on ääkkösiä ja öljyä. Korjaa se vielä, äläkä lähetä sitä")
         XCTAssert(shows("ääkkösiä ja öljyä"))
@@ -319,7 +323,7 @@ final class UseTests: XCTestCase {
     }
 
     /// The last line on the screen that starts with `part`.
-    private func tapLine(containing part: String) {
+    func tapLine(containing part: String) {
         let lines = text.components(separatedBy: "\n")
         guard let index = lines.lastIndex(where: { $0.hasPrefix(part) }) else { return XCTFail("no line \(part): \(text)") }
         // The height of a line: 7 points of padding, and 14 lines and more in the page.

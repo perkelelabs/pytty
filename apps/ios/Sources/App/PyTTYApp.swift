@@ -55,6 +55,7 @@ struct MainView: View {
             } message: { paste in
                 Text("It can run commands:\n\(paste.text.prefix(300))")
             }
+            .modifier(PathMenu(model: model))
             .alert("PyTTY", isPresented: .constant(model.problem != nil), presenting: model.problem) { _ in
                 Button("OK") { model.problem = nil }
             } message: { Text($0) }
@@ -79,6 +80,19 @@ struct MainView: View {
             StartView(machine: machine)
         } else {
             MachinesView(model: model, isSheet: false)
+        }
+    }
+}
+
+/// For a path in a conversation.
+private struct PathMenu: ViewModifier {
+    let model: AppModel
+
+    func body(content: Content) -> some View {
+        content.confirmationDialog(model.path ?? "", isPresented: .init { model.path != nil } set: { if !$0 { model.path = nil } },
+                                   titleVisibility: .visible, presenting: model.path) { path in
+            Button("Copy Path") { UIPasteboard.general.string = path }
+            Button("Add to the Message") { if let tab = model.activeTab { model.paste(path + " ", pane: tab.pane) } }
         }
     }
 }
@@ -152,6 +166,16 @@ private struct TabBar: View {
             .accessibilityValue("\(model.activeMachine?.name ?? space.machine), \(space.name)")
             Divider().frame(height: 22)
             tabs
+            if let isReading = model.isReading {
+                Button { model.toggleReading() } label: {
+                    Image(systemName: isReading ? "text.bubble.fill" : "text.bubble")
+                        .foregroundStyle(isReading ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
+                        .frame(width: 36, height: 36)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(isReading ? "Show the Terminal" : "Show the Conversation")
+            }
             NewMenu(model: model, machine: space.machine, space: space) {
                 Image(systemName: "plus").frame(width: 40, height: 36)
             }

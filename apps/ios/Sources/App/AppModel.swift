@@ -36,6 +36,10 @@ final class AppModel {
     /// Files on their way to the machine of a terminal.
     private(set) var sending = 0
     var problem: String?
+    /// A path in a conversation that the user tapped.
+    var path: String?
+    /// Whether the conversation shows on the page of the user; nil without an agent.
+    private(set) var isReading: Bool?
 
     @ObservationIgnored private var core: Core?
     @ObservationIgnored private var window: UInt64 = 0
@@ -211,8 +215,60 @@ final class AppModel {
     }
 
     private func setKeyboard(_ shows: Bool) {
-        let view = activeTab.flatMap { views[$0.pane] }
-        _ = shows ? view?.becomeFirstResponder() : view?.resignFirstResponder()
+        guard let view = activeTab.flatMap({ views[$0.pane] }) else { return }
+        if !shows { return view.hideKeyboard() }
+        if !view.isReading, TerminalView.wantsKeyboard { _ = view.becomeFirstResponder() }
+    }
+
+    // MARK: The conversation of an agent
+
+    /// Remembered for the session: the number of a pane is only for a while.
+    @ObservationIgnored private var choices: [UInt64: Bool] = [:]
+
+    private func choiceKey(_ pane: UInt64) -> String? {
+        guard let core, let session = pytty_app_pane_session(core.handle, pane) else { return nil }
+        defer { pytty_string_free(session) }
+        return "read:" + String(cString: session)
+    }
+
+    private func readAgent(_ pane: UInt64) -> String? {
+        guard let core, let name = pytty_app_read_agent(core.handle, pane) else { return nil }
+        defer { pytty_string_free(name) }
+        return String(cString: name)
+    }
+
+    /// A phone starts with the conversation: the terminal of an agent is hard to read there.
+    func updateReading(_ view: TerminalView) {
+        let agent = readAgent(view.pane)
+        let chosen = choiceKey(view.pane).flatMap { UserDefaults.standard.object(forKey: $0) as? Bool } ?? choices[view.pane]
+        view.read(chosen ?? (UIDevice.current.userInterfaceIdiom == .phone) ? agent : nil)
+    }
+
+    func read(_ reads: Bool, pane: UInt64) {
+        choices[pane] = reads
+        if let key = choiceKey(pane) { UserDefaults.standard.set(reads, forKey: key) }
+        guard let view = views[pane] else { return }
+        if reads, let reading = view.reading {
+            // It waits until the conversation is certain.
+            if !view.isReading { problem = reading.problem }
+            return
+        }
+        let hadField = view.isReading && view.hasKeyboard
+        updateReading(view)
+        if !reads, hadField || TerminalView.wantsKeyboard { _ = view.becomeFirstResponder() }
+        readingChanged()
+    }
+
+    /// One tap: the other one of the conversation and the terminal.
+    func toggleReading() {
+        guard let pane = activeTab?.pane, let isReading else { return }
+        read(!isReading, pane: pane)
+    }
+
+    func readingChanged() {
+        let pane = activeTab?.pane
+        let new = pane.flatMap(readAgent) == nil ? nil : pane.flatMap { views[$0]?.isReading } ?? false
+        if new != isReading { isReading = new }
     }
 
     func pasteUnchecked(_ paste: UnsafePaste) {
@@ -222,6 +278,7 @@ final class AppModel {
 
     func paste(_ text: String, pane: UInt64) {
         guard let core else { return }
+        if let view = views[pane], view.isReading { return view.insert(text) }
         views[pane]?.forgetText()
         if !core.paste(text, pane: pane) { unsafePaste = UnsafePaste(pane: pane, text: text) }
         core.poll()
@@ -273,6 +330,7 @@ final class AppModel {
         if let view = views[pane] { return view }
         let view = TerminalView(pane: pane, core: core)
         views[pane] = view
+        updateReading(view)
         return view
     }
 
@@ -283,7 +341,8 @@ final class AppModel {
     }
 
     /// The loopback in a link is that of the machine where the program runs.
-    private func open(_ url: URL, from pane: UInt64) {
+    func open(_ url: URL, from pane: UInt64) {
+        guard ["http", "https", "mailto"].contains(url.scheme?.lowercased()) else { return }
         guard let core, let host = url.host(), Page.isLoopback(host), ["http", "https"].contains(url.scheme?.lowercased()),
               let space = spaces.first(where: { $0.tabs.contains { $0.panes.contains(pane) } }), space.machine != Core.machine else {
             return UIApplication.shared.open(url)
@@ -317,7 +376,10 @@ final class AppModel {
         for (pane, view) in views where !open.contains(pane) {
             view.teardown()
             views[pane] = nil
+            choices[pane] = nil
         }
+        views.values.forEach(updateReading)
+        readingChanged()
     }
 
     private func handle(_ event: Core.Event) {
@@ -342,7 +404,7 @@ final class AppModel {
             views[event.pane]?.pasteFromClipboard()
         case PY_TTY_EVENT_KIND_FILES_READY:
             sending = max(0, sending - 1)
-            if event.code != 0 {
+            if event.code != 0, views[event.pane]?.isReading != true {
                 unsafePaste = UnsafePaste(pane: event.pane, text: event.text)
             } else {
                 paste(event.text, pane: event.pane)
@@ -351,9 +413,7 @@ final class AppModel {
             sending = max(0, sending - 1)
             problem = "The file was not sent: \(event.text)"
         case PY_TTY_EVENT_KIND_OPEN_URL:
-            if let url = URL(string: event.text), ["http", "https", "mailto"].contains(url.scheme?.lowercased()) {
-                open(url, from: event.pane)
-            }
+            if let url = URL(string: event.text) { open(url, from: event.pane) }
         case PY_TTY_EVENT_KIND_BELL:
             UINotificationFeedbackGenerator().notificationOccurred(.warning)
         case PY_TTY_EVENT_KIND_NOTIFICATION, PY_TTY_EVENT_KIND_APP_NOTIFICATION:

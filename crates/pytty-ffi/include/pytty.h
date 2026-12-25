@@ -1451,6 +1451,12 @@ typedef struct {
 
 typedef void (*PyTTYProfileRuleCallback)(void *userdata, const PyTTYProfileRule *rule);
 
+/**
+ * Gets each message for the page of `pytty_app_read_open` as JSON text, valid during the
+ * call. Runs on any thread, also for a moment after the end.
+ */
+typedef void (*PyTTYReadCallback)(void *userdata, const char *message);
+
 typedef struct {
   uint64_t total_matches;
   /**
@@ -3617,6 +3623,61 @@ bool pytty_app_set_profile_rules(PyTTYApp *app,
                                  const PyTTYProfileRule *rules,
                                  size_t count,
                                  char **error);
+
+/**
+ * The name of the agent in `pane` whose conversation can be read. NULL without one. Owned
+ * (free with `pytty_string_free`).
+ *
+ * # Safety
+ * `app` is a live `PyTTYApp` (main thread).
+ */
+char *pytty_app_read_agent(PyTTYApp *app, uint64_t pane);
+
+/**
+ * The machine and the session of `pane` in `tyttyy`, to remember something about it: unlike
+ * its number this stays after a restart. NULL without one. Owned (free with
+ * `pytty_string_free`).
+ *
+ * # Safety
+ * `app` is a live `PyTTYApp` (main thread).
+ */
+char *pytty_app_pane_session(PyTTYApp *app, uint64_t pane);
+
+/**
+ * Follows the conversation of the agent in `pane` until `pytty_app_read_close`, from its
+ * start. False without an agent.
+ *
+ * # Safety
+ * `app` is a live `PyTTYApp` (main thread); `callback` can be called with `userdata` from any
+ * thread at any time.
+ */
+bool pytty_app_read_open(PyTTYApp *app, uint64_t pane, PyTTYReadCallback callback, void *userdata);
+
+/**
+ * Ends `pytty_app_read_open`.
+ *
+ * # Safety
+ * `app` is a live `PyTTYApp` (main thread).
+ */
+void pytty_app_read_close(PyTTYApp *app, uint64_t pane);
+
+/**
+ * The terminal of an open conversation changed. Call it soon after each output: the status and
+ * the question of the agent come from the screen, and each step of an answer waits for it.
+ *
+ * # Safety
+ * `app` is a live `PyTTYApp` (main thread).
+ */
+void pytty_app_read_screen(PyTTYApp *app, uint64_t pane);
+
+/**
+ * A message of the page (JSON) for the conversation: `read_screen`, `read_older` or
+ * `read_answer`. The others are for the app.
+ *
+ * # Safety
+ * `app` is a live `PyTTYApp` (main thread); `message` is NULL or a valid string.
+ */
+void pytty_app_read_message(PyTTYApp *app, uint64_t pane, const char *message);
 
 /**
  * Searches `pane` for `pattern` and highlights every match (drawn by the renderer); an

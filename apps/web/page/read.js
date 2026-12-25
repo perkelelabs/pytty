@@ -18,8 +18,11 @@ const PENDING_TIME = 45000;
 const PAUSE = 5 * 60000;
 
 const plain = (text) => text.replace(/\s+/g, " ").trim();
-const time = (date) => date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-const day = (date) => date.toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" });
+/** An app has a language of its own, and the clock of the phone. */
+let locale = [];
+export const setLocale = (name) => { locale = name; };
+const time = (date) => date.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" });
+const day = (date) => date.toLocaleDateString(locale, { weekday: "long", day: "numeric", month: "long" });
 
 /**
  * `host` has: `send(type, message)`, `link(url)` (the address that opens it, or null),
