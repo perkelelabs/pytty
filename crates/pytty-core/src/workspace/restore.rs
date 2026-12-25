@@ -1178,6 +1178,7 @@ impl Workspace {
 
     pub(crate) fn restore_from(&mut self, dir: Option<&Path>) -> Result<Vec<WindowId>> {
         self.find_detached_sessions();
+        self.read_saved_members(dir);
         let incompatible = dir.is_some_and(has_incompatible_session_version);
         let saved = dir.and_then(read_session);
         self.restart.followed = saved.as_ref().is_some_and(|saved| saved.restart);

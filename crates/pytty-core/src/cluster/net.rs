@@ -185,6 +185,11 @@ fn read_saved(dir: &Path) -> Option<Saved> {
     }
 }
 
+/// The members that the last run in `dir` knew.
+pub(crate) fn saved_members(dir: &Path) -> Vec<Member> {
+    read_saved(dir).map_or_else(Vec::new, |saved| saved.members)
+}
+
 impl Node {
     /// Read the state of the last time and connect. `wake` is called on a thread when
     /// [`Node::take_news`] has something.

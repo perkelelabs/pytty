@@ -827,6 +827,11 @@ impl TyttyyConnection {
         &self.host
     }
 
+    /// What connects to the host ([`Self::connect`]).
+    pub fn transport(&self) -> &[String] {
+        &self.transport
+    }
+
     pub fn is_connected(&self) -> bool {
         self.link.load(Ordering::Acquire) == UP
     }

@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::TcpStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -19,7 +19,7 @@ use pytty_vt::GridSize;
 
 use super::views::ViewKind;
 use super::{PaneStart, SpawnOptions, Window, Workspace, WorkspaceEvent};
-use crate::cluster::net::{Node, Settings, host_of};
+use crate::cluster::net::{Member, Node, Settings, host_of, saved_members};
 use crate::cluster::state::{
     Edit, Fate, SharedNode, SharedSpace, SharedTab, Spaces, State, session_ref, sessions, split_ref,
 };
@@ -44,6 +44,8 @@ pub(super) struct Shared {
     /// The state directory. None: the launch is not done yet ([`Workspace::start_cluster`]).
     dir: Option<PathBuf>,
     node: Option<Arc<Node>>,
+    /// The members of the last run, for the panes that come back before the node starts.
+    saved_members: Vec<Member>,
     /// The name of this computer for the others.
     name: String,
     tabs: HashMap<TabId, String>,
@@ -163,6 +165,16 @@ impl Workspace {
         self.shared.dirty = true;
     }
 
+    /// Before the restore: the panes on other members need their addresses. Without them they
+    /// would keep a connection through ssh.
+    pub(super) fn read_saved_members(&mut self, dir: Option<&Path>) {
+        if self.config.cluster.enabled
+            && let Some(dir) = self.shared.setup.dir.as_deref().or(dir)
+        {
+            self.shared.saved_members = saved_members(dir);
+        }
+    }
+
     /// At the end of the restore: from now on the config decides.
     pub(super) fn start_cluster(&mut self, dir: Option<PathBuf>, opened: &mut Vec<WindowId>) {
         self.shared.dir = self.shared.setup.dir.clone().or(dir);
@@ -215,6 +227,7 @@ impl Workspace {
         let (notifier, pending) = (self.notifier.clone(), self.notify_pending.clone());
         let wake = move || super::space_name::wake(&notifier, &pending);
         self.shared.node = Some(Arc::new(Node::start(setup, settings, wake)));
+        self.shared.saved_members.clear();
         self.share_windows();
         self.connect_machines();
         self.shared.dirty = true;
@@ -232,9 +245,12 @@ impl Workspace {
 
     /// The transport to the sessions of the member `name`.
     pub(super) fn member_transport(&self, name: &str) -> Option<Vec<String>> {
-        let members = self.shared.node.as_ref()?.members().into_iter();
-        let mut members = members.filter(|(member, _)| member.name == name);
-        let address = members.find_map(|(member, _)| member.address)?;
+        let members: Vec<Member> = match &self.shared.node {
+            Some(node) => node.members().into_iter().map(|(m, _)| m).collect(),
+            None => self.shared.saved_members.clone(),
+        };
+        let mut members = members.into_iter().filter(|member| member.name == name);
+        let address = members.find_map(|member| member.address)?;
         let address = format!("{}:{SESSIONS_PORT}", host_of(&address));
         Some(vec!["tcp".to_owned(), address])
     }

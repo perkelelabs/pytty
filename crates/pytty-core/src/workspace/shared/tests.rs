@@ -631,6 +631,24 @@ fn a_computer_starts_again() {
     );
 }
 
+/// The panes of another member come back before this one starts its part of the cluster. They
+/// go to the port of that member too, and not through ssh, which may not get in.
+#[test]
+fn restored_panes_use_the_port_of_their_member() {
+    let Some(world) = World::new(&["x", "main"]) else {
+        return;
+    };
+    let mut main = world.start("main", &[]);
+    let mut x = world.start("x", &["main"]);
+    settle(&mut [&mut x, &mut main], "two tabs", 2);
+    main.quit();
+    let mut config = world.config("main", &[]);
+    config.hosts.clear();
+    let main = world.start_with("main", config);
+    let conn = &main.ws.processes.tyttyy_hosts["x"];
+    assert_eq!(conn.transport(), ["tcp", "127.0.0.1:9092"]);
+}
+
 /// `tyttyy spawn`, or anything else: what runs has a tab, and one only.
 #[test]
 fn a_session_without_a_tab_gets_one() {
