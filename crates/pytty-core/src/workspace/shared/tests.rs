@@ -578,9 +578,12 @@ fn a_third_member_comes_through_the_second() {
     );
     main.quit();
     x.act(Action::NewTab);
-    wait(&mut [&mut x, &mut third], "tab without main", SOON, |apps| {
-        apps[1].tabs().len() == 4
-    });
+    wait(
+        &mut [&mut x, &mut third],
+        "tab without main",
+        SOON,
+        |apps| apps[1].tabs().len() == 4,
+    );
     let mut main = world.start("main", &[]);
     settle(&mut [&mut x, &mut main, &mut third], "four tabs", 4);
 }
