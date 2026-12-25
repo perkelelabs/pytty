@@ -734,7 +734,7 @@ section! {
 section! {
     /// `[cluster]`: pyttys that show the same spaces and tabs (ADR 0041).
     pub struct ClusterConfig {
-        /// Show the same machines, spaces and tabs as pytty on your other computers and your phone. They connect through Tailscale. Each one keeps its own tab on screen. A terminal that runs with no tab gets one, quitting pytty ends no program, and closing a tab ends its programs for all. Needs `tyttyy` on each computer. How to set it up: docs/cluster.md.
+        /// Show the same machines, spaces and tabs as pytty on your other computers and your phone. They connect through Tailscale. Each one keeps its own tab on screen. A terminal that runs with no tab gets one, quitting pytty ends no program, and closing a tab ends its programs for all. All your devices can connect, unless `~/.config/tyttyy/devices` lists the ones that can. Needs `tyttyy` on each computer. How to set it up: docs/cluster.md.
         enabled: bool = false, "Share tabs between computers";
         /// The name of this computer on the others. Give each one its own name, and keep it: the terminals are known by it. Empty: the host name.
         name: String = String::new(), "Name of this computer";

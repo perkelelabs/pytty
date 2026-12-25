@@ -82,18 +82,39 @@ impl Tailscale {
         self.ask("status?peers=false", &["status", "--json", "--peers=false"])
     }
 
-    fn check(&self, address: SocketAddr, owner: &str) -> io::Result<()> {
-        let address = address.to_string();
+    /// The answer about the device at `address` (`ip:port` or an IP), when its user is `owner`.
+    fn check(&self, address: &str, owner: &str) -> io::Result<Value> {
         let query = address.replace('[', "%5B").replace(']', "%5D");
         let whois = self.ask(
             &format!("whois?addr={query}"),
-            &["whois", "--json", &address],
+            &["whois", "--json", address],
         )?;
         match login_of(&whois) {
-            Some(login) if login.eq_ignore_ascii_case(owner) => Ok(()),
-            _ => Err(io::Error::other("a device of another user")),
+            Some(login) if login.eq_ignore_ascii_case(owner) => Ok(whois),
+            _ => {
+                let name = whois["Node"]["Name"].as_str().unwrap_or("no name");
+                // The port is another one each time.
+                let ip = address
+                    .parse()
+                    .map(|address: SocketAddr| address.ip().to_string());
+                let ip = ip.as_deref().unwrap_or(address);
+                let why = format!("{ip} ({name}) is not a device of {owner}");
+                Err(io::Error::new(io::ErrorKind::PermissionDenied, why))
+            }
         }
     }
+
+    /// Whether the device with the address `ip` can use this computer: its user is `owner`, and
+    /// it is in the list of the devices. The error is for the log.
+    pub fn admit_address(&self, ip: IpAddr, owner: &str) -> io::Result<()> {
+        listed(&self.check(&ip.to_string(), owner)?)
+    }
+}
+
+/// Whether the device of `whois` is in the list of this computer.
+fn listed(whois: &Value) -> io::Result<()> {
+    let field = |key: &str| whois["Node"][key].as_str().unwrap_or("");
+    pytty_pty::devices::check(field("Name"), field("StableID"))
 }
 
 #[cfg(unix)]
@@ -157,7 +178,7 @@ impl Gate for Tailscale {
         #[cfg(target_os = "linux")]
         check_sender(stream, self.socket())?;
         let address = read_header(&mut Deadline(stream, Instant::now() + WAIT))?;
-        self.check(address, owner)?;
+        listed(&self.check(&address.to_string(), owner)?)?;
         Ok(address)
     }
 
@@ -168,7 +189,7 @@ impl Gate for Tailscale {
         // Without access to Tailscale (a sandbox), its network alone tells who it is: the user
         // named the device or learnt it from one of theirs.
         match self.is_there() {
-            true => self.check(address, owner),
+            true => self.check(&address.to_string(), owner).map(drop),
             false => Ok(()),
         }
     }
@@ -372,7 +393,9 @@ mod tests {
                     asked.extend(byte);
                 }
                 let asked = String::from_utf8(asked).unwrap();
-                let answer = if asked.starts_with("GET /localapi/v0/whois?addr=100.64.0.7:12345 ") {
+                let answer = if ["100.64.0.7:12345", "100.64.0.7"].iter().any(|address| {
+                    asked.starts_with(&format!("GET /localapi/v0/whois?addr={address} "))
+                }) {
                     json!({"Node": {}, "UserProfile": {"LoginName": "Me@example.com"}})
                 } else if asked.starts_with("GET /localapi/v0/status") {
                     json!({"Self": {"UserID": 5, "TailscaleIPs": ["100.64.0.1"]},
@@ -401,6 +424,10 @@ mod tests {
         assert!(admit(7, "me@example.com").is_ok());
         assert!(admit(7, "you@example.com").is_err());
         assert!(admit(8, "me@example.com").is_err());
+        let admit = |ip: &str, owner| gate.admit_address(ip.parse().unwrap(), owner);
+        assert!(admit("100.64.0.7", "me@example.com").is_ok());
+        assert!(admit("100.64.0.7", "you@example.com").is_err());
+        assert!(admit("100.64.0.8", "me@example.com").is_err());
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
