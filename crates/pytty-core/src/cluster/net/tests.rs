@@ -221,6 +221,75 @@ fn another_user_does_not_get_in() {
 }
 
 /// Two pyttys with one state directory: the second waits, and does not write.
+/// The gate of a computer whose list of devices changes.
+struct List(std::sync::atomic::AtomicBool);
+
+impl Gate for List {
+    fn admit(&self, stream: &TcpStream, owner: &str) -> io::Result<SocketAddr> {
+        self.stays(IpAddr::from([127, 0, 0, 1]))?;
+        Here.admit(stream, owner)
+    }
+
+    fn stays(&self, _: IpAddr) -> io::Result<()> {
+        match self.0.load(Ordering::Relaxed) {
+            true => Ok(()),
+            false => Err(io::ErrorKind::PermissionDenied.into()),
+        }
+    }
+
+    fn trusts(&self, address: SocketAddr, owner: &str) -> io::Result<()> {
+        Here.trusts(address, owner)
+    }
+
+    fn login(&self) -> io::Result<String> {
+        Here.login()
+    }
+
+    fn address(&self) -> Option<String> {
+        None
+    }
+}
+
+#[test]
+fn a_device_that_leaves_the_list_loses_its_connection() {
+    let (port, dirs) = (free_port(), [Dir::new(), Dir::new()]);
+    let gate = Arc::new(List(true.into()));
+    // x does not listen, so all connections of main come in.
+    let start = |name: &str, listen: Option<u16>, gate: Arc<dyn Gate>, dir: &Dir, peers| {
+        let setup = ClusterSetup {
+            listen: listen.map(|port| ([127, 0, 0, 1], port).into()),
+            gate,
+            dial: None,
+            dir: Some(dir.0.clone()),
+        };
+        let settings = Settings {
+            name: name.to_owned(),
+            owner: "me".to_owned(),
+            peers,
+            address: None,
+        };
+        Node::start(setup, settings, || ())
+    };
+    let main = start("main", Some(port), gate.clone(), &dirs[0], Vec::new());
+    let peers = vec![format!("127.0.0.1:{port}")];
+    let x = start("x", None, Arc::new(Here), &dirs[1], peers);
+    wait("a pair", LONG, || {
+        connected(&main) == 1 && connected(&x) == 1
+    });
+    // The checks do not end it, also when it is busy.
+    let start = Instant::now();
+    while start.elapsed() < CHECK * 2 {
+        add_tab(&x, &format!("x/{}", start.elapsed().as_millis()));
+        assert_eq!(connected(&main), 1);
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    gate.0.store(false, Ordering::Relaxed);
+    wait("the end", LONG, || {
+        add_tab(&x, &format!("x/{}", start.elapsed().as_millis()));
+        connected(&main) == 0
+    });
+}
+
 #[test]
 fn a_second_pytty_waits_for_the_port() {
     let port = free_port();

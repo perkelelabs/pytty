@@ -1,12 +1,14 @@
 //! Who the device at the other end of a connection is: the PROXY protocol header that
 //! `tailscale serve --proxy-protocol=2` writes, and the LocalAPI of Tailscale.
 
+use std::collections::HashMap;
 use std::io::{self, Read};
 use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use parking_lot::Mutex;
 use serde_json::Value;
 
 const WAIT: Duration = Duration::from_secs(5);
@@ -17,6 +19,11 @@ pub trait Gate: Send + Sync {
     /// The address of the other device of a new connection, after a check that its user is
     /// `owner`. It reads what comes before the messages of the member.
     fn admit(&self, stream: &TcpStream, owner: &str) -> io::Result<SocketAddr>;
+    /// Whether a device that [`Gate::admit`] let in can stay connected. Asked again and again,
+    /// on a thread of the connection; an error ends it.
+    fn stays(&self, _address: IpAddr) -> io::Result<()> {
+        Ok(())
+    }
     /// Whether a member of `owner` can be at an address that pytty is about to connect to.
     fn trusts(&self, address: SocketAddr, owner: &str) -> io::Result<()>;
     /// The login of the user of this device.
@@ -30,6 +37,8 @@ pub trait Gate: Send + Sync {
 pub struct Tailscale {
     /// The socket of `tailscaled`, when it is not at a usual place.
     pub socket: Option<PathBuf>,
+    /// The name and the stable id of the devices that got in.
+    guests: Mutex<HashMap<IpAddr, (String, String)>>,
 }
 
 const SOCKETS: [&str; 3] = [
@@ -113,8 +122,13 @@ impl Tailscale {
 
 /// Whether the device of `whois` is in the list of this computer.
 fn listed(whois: &Value) -> io::Result<()> {
-    let field = |key: &str| whois["Node"][key].as_str().unwrap_or("");
-    pytty_pty::devices::check(field("Name"), field("StableID"))
+    let (name, id) = name_and_id(whois);
+    pytty_pty::devices::check(&name, &id)
+}
+
+fn name_and_id(whois: &Value) -> (String, String) {
+    let field = |key: &str| whois["Node"][key].as_str().unwrap_or("").to_owned();
+    (field("Name"), field("StableID"))
 }
 
 #[cfg(unix)]
@@ -178,8 +192,16 @@ impl Gate for Tailscale {
         #[cfg(target_os = "linux")]
         check_sender(stream, self.socket())?;
         let address = read_header(&mut Deadline(stream, Instant::now() + WAIT))?;
-        listed(&self.check(&address.to_string(), owner)?)?;
+        let whois = self.check(&address.to_string(), owner)?;
+        listed(&whois)?;
+        self.guests.lock().insert(address.ip(), name_and_id(&whois));
         Ok(address)
+    }
+
+    fn stays(&self, address: IpAddr) -> io::Result<()> {
+        let guest = self.guests.lock().get(&address).cloned();
+        let (name, id) = guest.unwrap_or_default();
+        pytty_pty::devices::check_again(&name, &id)
     }
 
     fn trusts(&self, address: SocketAddr, owner: &str) -> io::Result<()> {
@@ -409,6 +431,7 @@ mod tests {
         });
         let gate = Tailscale {
             socket: Some(socket),
+            ..Tailscale::default()
         };
         assert_eq!(gate.login().unwrap(), "me@example.com");
         assert_eq!(gate.address().unwrap(), "100.64.0.1");
