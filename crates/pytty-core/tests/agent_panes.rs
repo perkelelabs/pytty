@@ -1531,9 +1531,13 @@ fn agent_status_reports_hide_prompt_marks_and_progress_alone_does_not() {
         ],
     );
 
+    // A pane reports at once, but its marks go in the next poll.
+    let hidden = |ws: &Workspace, pane| !ws.session(pane).unwrap().prompt_marks();
     h.wait_until("all three reports", |ws| {
         ws.agent_pane(osc7501).is_some()
             && ws.agent_pane(osc21337).is_some()
+            && hidden(ws, osc7501)
+            && hidden(ws, osc21337)
             && ws.activity().iter().any(|entry| entry.pane == progress)
     });
 

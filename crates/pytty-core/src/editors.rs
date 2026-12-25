@@ -485,7 +485,10 @@ mod tests {
                 .iter()
                 .map(|c| c.command.as_str())
                 .collect::<Vec<_>>(),
-            [format!("{zed} {{path}}:{{line}}:{{column}}")]
+            [format!(
+                "{} {{path}}:{{line}}:{{column}}",
+                program_command(&zed)
+            )]
         );
     }
 
