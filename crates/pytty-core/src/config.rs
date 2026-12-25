@@ -107,6 +107,7 @@ pub struct Config {
     pub images: ImagesConfig,
     pub keys: KeysConfig,
     pub sidebar: SidebarConfig,
+    pub cluster: ClusterConfig,
     pub profiles: BTreeMap<String, Profile>,
     /// `"shortcut" = "action"`, layered over the platform defaults. `"unbind"` removes one.
     pub keybindings: BTreeMap<String, String>,
@@ -730,6 +731,20 @@ section! {
     }
 }
 
+section! {
+    /// `[cluster]`: pyttys that show the same spaces and tabs (ADR 0041).
+    pub struct ClusterConfig {
+        /// Show the same machines, spaces and tabs as pytty on your other computers and your phone. They connect through Tailscale. Each one keeps its own tab on screen. A terminal that runs with no tab gets one, quitting pytty ends no program, and closing a tab ends its programs for all. Needs `tyttyy` on each computer. How to set it up: docs/cluster.md.
+        enabled: bool = false, "Share tabs between computers";
+        /// The name of this computer on the others. Give each one its own name, and keep it: the terminals are known by it. Empty: the host name.
+        name: String = String::new(), "Name of this computer";
+        /// The Tailscale login of the only user who can connect. Empty: the login of this computer.
+        owner: String = String::new(), "Owner";
+        /// Tailscale names of your other computers. One is enough: pytty learns about all others from it.
+        peers: Vec<String> = Vec::new(), "Connect with";
+    }
+}
+
 choice! {
     /// Which panes the agents list of a window shows.
     pub enum AgentsScope {
@@ -1164,6 +1179,7 @@ impl Config {
             images,
             keys,
             sidebar,
+            cluster,
             profiles: _,
             keybindings: _,
             triggers: _,
@@ -1245,6 +1261,7 @@ impl Config {
         images.collect_options(&defaults.images, section("images", "Images"), &mut out);
         keys.collect_options(&defaults.keys, section("keys", "Keys"), &mut out);
         sidebar.collect_options(&defaults.sidebar, section("sidebar", "Sidebar"), &mut out);
+        cluster.collect_options(&defaults.cluster, section("cluster", "Shared Tabs"), &mut out);
         out
     }
 
