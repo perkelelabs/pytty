@@ -10,7 +10,8 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use pytty_core::{
-    Config, Event, Notify, PaneId, SemanticMark, Workspace, WorkspaceEvent, shell_integration,
+    Config, Event, Notify, PaneId, SemanticMark, SessionConfig, Workspace, WorkspaceEvent,
+    shell_integration,
 };
 
 fn find(program: &str) -> Option<PathBuf> {
@@ -35,6 +36,44 @@ impl Pane {
 
     /// Start `shell` with an empty home holding `files` (name, contents).
     fn start_with(name: &str, shell: &str, files: &[(&str, &str)]) -> Option<Self> {
+        Self::start_config(name, shell, files, |_, _| {})
+    }
+
+    /// [`Pane::start_with`] as a session on another machine starts: the login shell is `shell`,
+    /// and `set` changes the session before pytty prepares it.
+    fn start_remote(
+        name: &str,
+        shell: &str,
+        files: &[(&str, &str)],
+        set: impl FnOnce(&mut SessionConfig),
+    ) -> Option<Self> {
+        Self::start_config(name, shell, files, |config, home| {
+            let program = config.terminal.command.remove(0);
+            let mut session = SessionConfig {
+                env: vec![
+                    ("SHELL".into(), program),
+                    (
+                        "XDG_STATE_HOME".into(),
+                        home.join("state").to_string_lossy().into_owned(),
+                    ),
+                ],
+                ..SessionConfig::default()
+            };
+            set(&mut session);
+            let features = &config.shell_integration.features;
+            assert!(shell_integration::prepare_remote(features, &mut session));
+            assert_eq!(session.cwd, None);
+            config.terminal.command = session.command;
+            config.terminal.env.extend(session.env);
+        })
+    }
+
+    fn start_config(
+        name: &str,
+        shell: &str,
+        files: &[(&str, &str)],
+        change: impl FnOnce(&mut Config, &std::path::Path),
+    ) -> Option<Self> {
         let program = find(shell)?;
         let home = std::env::temp_dir().join(format!("pytty-si-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
@@ -61,6 +100,7 @@ impl Pane {
             "XDG_CONFIG_HOME".into(),
             home.join(".config").to_string_lossy().into_owned(),
         );
+        change(&mut config, &home);
         let (wake, woken) = mpsc::channel();
         let (mut ws, _) = Workspace::new(
             config,
@@ -293,6 +333,67 @@ fn bash() {
         return;
     }
     check("bash", "bash", "false", "cd /");
+}
+
+/// On another machine: the login shell reads the user's own files, reports, and leaves nothing
+/// of the start in its environment. With a state directory that cannot be written the user
+/// still gets their shell.
+fn check_remote(name: &str, shell: &str, rc: &str, rc_text: &str) {
+    let files = [(rc, rc_text)];
+    let gone = |session: &mut SessionConfig| session.cwd = Some("/pytty-is-gone".into());
+    let Some(mut pane) = Pane::start_remote(name, shell, &files, gone) else {
+        eprintln!("skipped: {shell} is not installed");
+        return;
+    };
+    let prompt = |e: &Event| matches!(e, Event::Semantic(SemanticMark::PromptStart { .. }));
+    let input = |e: &Event| matches!(e, Event::Semantic(SemanticMark::CommandStart));
+    let home = std::fs::canonicalize(&pane.home).unwrap();
+    let at_home = |e: &Event| {
+        matches!(e, Event::CwdChanged(cwd)
+            if std::fs::canonicalize(&cwd.path).is_ok_and(|path| path == home))
+    };
+    pane.wait("prompt at home", &[&prompt, &input, &at_home]);
+    let text = pane.ws.session(pane.pane).unwrap().text(false).unwrap();
+    assert!(text.contains("my-prompt>"), "not the user's: {text:?}");
+    let finished = |code: i32| move |e: &Event| matches!(e, Event::CommandFinished { exit_code: Some(c), .. } if *c == code);
+    pane.run("env | grep -E '^(PYTTY_SI|PYTTY_BASH|ZDOTDIR|ENV)'");
+    pane.wait("a clean environment", &[&finished(1)]);
+
+    let blocked = |session: &mut SessionConfig| {
+        let state = session.env.iter_mut().find(|(k, _)| k == "XDG_STATE_HOME");
+        state.unwrap().1 = "/dev/null/pytty".into();
+    };
+    let name = format!("{name}-blocked");
+    let pane = Pane::start_remote(&name, shell, &files, blocked).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let text = pane.ws.session(pane.pane).unwrap().text(false).unwrap();
+        if text.contains("my-prompt>") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "no shell: {text:?}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn zsh_on_another_machine() {
+    check_remote("zsh-remote", "zsh", ".zshrc", "PS1='my-prompt> '\n");
+}
+
+#[test]
+fn bash_on_another_machine() {
+    if cfg!(target_os = "macos")
+        && find("bash").as_deref() == Some(std::path::Path::new("/bin/bash"))
+    {
+        return;
+    }
+    check_remote(
+        "bash-remote",
+        "bash",
+        ".bash_profile",
+        "PS1='my-prompt> '\n",
+    );
 }
 
 #[test]

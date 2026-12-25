@@ -4522,6 +4522,13 @@ impl Workspace {
             if spawn.host.as_deref().unwrap_or("local") != from {
                 return None;
             }
+            if from != "local" {
+                // The shell there reports it; the files and processes of this computer do not
+                // tell anything about it. A program does not start in a directory that is gone,
+                // but `shell_integration::prepare_remote` lets a shell do so.
+                let shell = spawn.command.is_none() && self.config.shell_integration.enabled;
+                return sess.cwd().filter(|_| shell).map(|cwd| cwd.path);
+            }
             sess.working_directory()
         });
         if is_remote_tyttyy && self.platform == Platform::Windows {
@@ -4659,6 +4666,8 @@ impl Workspace {
             config.tyttyy.as_ref().map(|conn| conn.host()),
         ) {
             self.config.prepare_shell_integration(&mut config);
+        } else {
+            self.config.prepare_remote_shell_integration(&mut config);
         }
         match start {
             PaneStart::Fresh | PaneStart::AttachLater | PaneStart::AttachTyttyy(_, None) => {
@@ -5317,8 +5326,9 @@ fn format_running_programs(platform: Platform, programs: &[String], busy_count: 
     }
 }
 
-/// Whether a new shell gets the shell integration: its scripts are files of this computer. On
-/// another machine their paths lead nowhere, and zsh would not even read the user's `.zshrc`.
+/// Whether a new shell gets the shell integration from the files of this computer. On another
+/// machine their paths lead nowhere, and zsh would not even read the user's `.zshrc`: there it
+/// comes with the session (`shell_integration::prepare_remote`).
 /// `host` is that of the `tyttyy` session; on Windows each is on another machine.
 fn integrates_shell(platform: Platform, host: Option<&str>) -> bool {
     host.is_none_or(|host| host == "local" && platform != Platform::Windows)

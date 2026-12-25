@@ -482,8 +482,10 @@ not changed. With it:
 
 It never changes how your prompt looks (powerlevel10k, starship and similar keep working).
 Programs you run directly and shells started with a script or `-c` are left alone, and so
-is macOS's built-in bash 3.2 (install a newer bash, or use zsh). Shells on
-[other machines](#machines) do not get it: its files are on this computer. Turn it off with
+is macOS's built-in bash 3.2 (install a newer bash, or use zsh). On
+[other machines](#machines) zsh and bash get it too: pytty sends its scripts when a session
+starts and writes them there to `~/.local/state/pytty/shell-integration`. Other shells there
+start without it. Turn it off with
 `shell_integration.enabled = false`, or pick parts with `shell_integration.features`.
 
 ## Links and semantic history
