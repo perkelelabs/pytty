@@ -1,6 +1,6 @@
 # The web version runs the core on the server and the renderer in the browser
 
-Status: accepted. ADR 0040 adds an app for iOS, for a Linux on the phone itself.
+Status: accepted. ADR 0041 makes the web version a part of pytty.
 
 The terminals of a computer must be usable from a phone and from any browser, and look and behave as
 in the native apps. So `pytty-web` is a frontend with the whole core on the computer of the terminals.

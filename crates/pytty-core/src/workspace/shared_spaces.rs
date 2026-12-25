@@ -1,4 +1,4 @@
-//! The spaces and tabs of a machine belong to the machine (ADR 0040): each pytty that shows
+//! The spaces and tabs of a machine belong to the machine (ADR 0041): each pytty that shows
 //! the machine shows the same ones. `tyttyy` on the machine keeps them as the document
 //! `spaces` and tells every client when it changes.
 //!

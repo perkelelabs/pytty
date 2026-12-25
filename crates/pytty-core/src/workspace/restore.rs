@@ -767,7 +767,7 @@ pub struct SavedSession {
     /// The hotkey window, only in the file of a restart.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hotkey: Option<SavedHotkey>,
-    /// The spaces of each machine as pytty and the machine had them last (ADR 0040): what is
+    /// The spaces of each machine as pytty and the machine had them last (ADR 0041): what is
     /// different in `windows` is a change of the user here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shared: Vec<SavedShared>,
