@@ -42,7 +42,8 @@ image() {
     build_image linux.Dockerfile "$IMAGE"
     # Mutter and GNOME Shell bring GNOME's schemas, so they are in an image of their own.
     if [[ "${COMPOSITOR:-}" == mutter || "${COMPOSITOR:-}" == gnome ]]; then
-        build_image linux-gnome.Dockerfile pytty-linux-gnome:dev
+        # Also with PYTTY_LINUX_PREBUILT: it is on top of the local tag, and no registry has it.
+        docker_build linux-gnome.Dockerfile pytty-linux-gnome:dev
         IMAGE=pytty-linux-gnome:dev
     fi
 }

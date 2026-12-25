@@ -76,7 +76,8 @@ STEPS
   endgroup
   ls -l "$out"
   group checks
-  "$scripts/checks.sh"
+  # The runner draws about 6 repaints of sync-repaint each second, and the limit is 20 s.
+  PYTTY_SYNC_REPAINTS=${PYTTY_SYNC_REPAINTS:-60} "$scripts/checks.sh"
   endgroup
 }
 
