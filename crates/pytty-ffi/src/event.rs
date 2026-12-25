@@ -113,6 +113,13 @@ pub enum PyTTYEventKind {
     SidebarNavigation,
     /// Toggle or focus the docked multi-line composer for `pane`.
     ToggleComposer,
+    /// The files of `pytty_app_send_files` or `pytty_app_send_data` are where the program in
+    /// `pane` can read them: paste `text`, their quoted paths. When `code` is 1, show it and
+    /// ask first, as for `pytty_app_dropped_paths`.
+    FilesReady,
+    /// Files for `pane` could not be sent, and nothing was typed: tell the user. `text` is
+    /// the reason.
+    FilesFailed,
 }
 
 /// The state a tab indicator shows (`StatusChanged`).
@@ -466,6 +473,21 @@ pub unsafe extern "C" fn pytty_app_poll_events(
             }
             WorkspaceEvent::InsertPathReady { pane } => {
                 let mut e = Builder::new(PyTTYEventKind::InsertPathReady);
+                e.pane = pane.get();
+                e
+            }
+            WorkspaceEvent::FilesReady {
+                pane,
+                text,
+                confirm,
+            } => {
+                let mut e = Builder::new(PyTTYEventKind::FilesReady).text(&text);
+                e.pane = pane.get();
+                e.code = i32::from(confirm);
+                e
+            }
+            WorkspaceEvent::FilesFailed { pane, error } => {
+                let mut e = Builder::new(PyTTYEventKind::FilesFailed).text(&error);
                 e.pane = pane.get();
                 e
             }

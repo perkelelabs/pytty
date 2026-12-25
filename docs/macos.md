@@ -452,7 +452,11 @@ config. The Swift side mirrors it and does platform work only:
   `pytty_app_paste`; `NEEDS_CONFIRMATION` shows a sheet, then `paste_unchecked`. Dropped
   files become paths quoted by the core (`pytty_app_dropped_paths`: POSIX, single quotes,
   the same text as on Linux) plus a trailing space, with a confirmation sheet when the
-  core asks for one. Edit > Paste Escaped (`paste_escaped`, cmd+ctrl+v; the core sends
+  core asks for one. For a pane on another machine, the core first copies pasted and dropped
+  files there (`pytty_app_send_files`). A pasteboard with an image and no text, such as a
+  screenshot, becomes a new file `image.png` on the machine of the pane
+  (`pytty_app_send_data`). `FILES_READY` then has the text to paste, and `FILES_FAILED` the
+  reason for a warning sheet. Edit > Paste Escaped (`paste_escaped`, cmd+ctrl+v; the core sends
   `PASTE_ESCAPED_REQUESTED`) reads the pasteboard's text as Paste reads text (files that
   Finder copied are their names there, not paths) and gives it to
   `pytty_app_paste_escaped`, which types it as one argument quoted for the shell. Text it

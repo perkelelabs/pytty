@@ -364,6 +364,17 @@ typedef enum {
    * Toggle or focus the docked multi-line composer for `pane`.
    */
   PYTTY_EVENT_KIND_TOGGLE_COMPOSER,
+  /**
+   * The files of `pytty_app_send_files` or `pytty_app_send_data` are where the program in
+   * `pane` can read them: paste `text`, their quoted paths. When `code` is 1, show it and
+   * ask first, as for `pytty_app_dropped_paths`.
+   */
+  PYTTY_EVENT_KIND_FILES_READY,
+  /**
+   * Files for `pane` could not be sent, and nothing was typed: tell the user. `text` is
+   * the reason.
+   */
+  PYTTY_EVENT_KIND_FILES_FAILED,
 } PyTTYEventKind;
 
 /**
@@ -2796,6 +2807,33 @@ char *pytty_app_dropped_paths(PyTTYApp *app,
                               const char *const *paths,
                               size_t count,
                               bool *confirm);
+
+/**
+ * Puts `count` files where the program in `pane` can read them, when the pane is on another
+ * machine (`Workspace::send_files`). `PYTTY_EVENT_KIND_FILES_READY` or
+ * `PYTTY_EVENT_KIND_FILES_FAILED` follows. False when there is nothing to send, because the
+ * pane is on this computer: use `pytty_app_dropped_paths`. Paths that are NULL or not UTF-8
+ * are skipped.
+ *
+ * # Safety
+ * `app` is a live `PyTTYApp` (main thread); `paths` points to `count` strings (each NULL or
+ * NUL-terminated).
+ */
+bool pytty_app_send_files(PyTTYApp *app, uint64_t pane, const char *const *paths, size_t count);
+
+/**
+ * Saves `len` bytes, such as an image on the clipboard, as a file `name` on the machine of
+ * `pane`. The events of `pytty_app_send_files` follow.
+ *
+ * # Safety
+ * `app` is a live `PyTTYApp` (main thread); `name` is a valid NUL-terminated string without a
+ * `/`; `data` points to `len` bytes.
+ */
+void pytty_app_send_data(PyTTYApp *app,
+                         uint64_t pane,
+                         const char *name,
+                         const uint8_t *data,
+                         size_t len);
 
 /**
  * Paste Escaped (`PYTTY_EVENT_KIND_PASTE_ESCAPED_REQUESTED`): pastes `len` bytes of

@@ -9,8 +9,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use pytty_core::{
-    Action, Config, Direction, GridSize, HostConfig, MachineLink, Notify, ProgramState, Session,
-    SessionConfig, SpawnOptions, TabMoveState, Unavailable, Workspace, WorkspaceEvent,
+    Action, Config, Direction, FileToSend, GridSize, HostConfig, MachineLink, Notify, ProgramState,
+    Session, SessionConfig, SpawnOptions, TabMoveState, Unavailable, Workspace, WorkspaceEvent,
 };
 use pytty_pty::PtySize;
 use pytty_pty::tyttyy::{Role, TyttyyConnection};
@@ -1517,4 +1517,102 @@ fn a_real_machine_continues_after_its_transport_ends() {
         assert!(session.send_typed_bytes(b"exit\r"));
     }
     thread::sleep(Duration::from_secs(1));
+}
+
+/// The text to paste, or the reason why there is none.
+fn wait_for_files(ws: &mut Workspace) -> Result<String, String> {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < deadline {
+        for event in ws.poll_events() {
+            match event {
+                WorkspaceEvent::FilesReady { text, confirm, .. } => {
+                    assert!(!confirm, "{text}");
+                    return Ok(text);
+                }
+                WorkspaceEvent::FilesFailed { error, .. } => return Err(error),
+                _ => {}
+            }
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    panic!("no answer to send_files");
+}
+
+#[test]
+fn an_image_and_files_go_to_the_machine_of_the_pane() {
+    let Ok(bin) = find_tyttyy_bin() else {
+        eprintln!("skipping: tyttyy binary not present");
+        return;
+    };
+    let state = TempState::new("files");
+    let there = state.dir.join("there");
+    let mut config = Config::default();
+    config.restore.processes = false;
+    config.hosts.push(HostConfig {
+        name: "far".into(),
+        move_command: None,
+        transport: Some(vec![
+            "/usr/bin/env".into(),
+            format!("XDG_STATE_HOME={}", there.display()),
+            bin,
+            "serve".into(),
+        ]),
+        udp: false,
+        predictive_echo_ms: 50,
+    });
+    let (mut ws, _) = Workspace::new(config, Arc::new(|_: Notify| {}));
+    let win = ws.open_window_with(None, &cat_on("far")).unwrap();
+    let pane = ws.focused_pane(win).unwrap();
+
+    // Each byte value, more than one block, and a size that needs padding.
+    let image: Vec<u8> = (0..700_001u32).map(|i| (i * 7 + i / 256) as u8).collect();
+    let file = |name: &str, data: &[u8]| FileToSend::Data {
+        name: name.into(),
+        data: data.to_vec(),
+    };
+    assert!(ws.send_files(pane, vec![file("image.png", &image)]));
+    let text = wait_for_files(&mut ws).unwrap();
+    let path = PathBuf::from(text.trim_end().trim_matches('\''));
+    assert!(path.starts_with(there.join("pytty/pasted")), "{text}");
+    assert!(std::fs::read(&path).unwrap() == image, "other bytes");
+    use std::os::unix::fs::PermissionsExt as _;
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o077, 0, "others can read it");
+
+    let here = state.dir.join("-a file @2.txt");
+    std::fs::write(&here, "").unwrap();
+    assert!(ws.send_files(
+        pane,
+        vec![FileToSend::Path(here.clone()), file("b.txt", b"b")]
+    ));
+    let text = wait_for_files(&mut ws).unwrap();
+    assert!(
+        text.contains("/-a file @2.txt") && text.contains("/b.txt"),
+        "{text}"
+    );
+    assert!(!text.contains(here.to_str().unwrap()), "{text}");
+
+    assert!(ws.send_files(pane, vec![FileToSend::Path(state.dir.clone())]));
+    assert!(
+        wait_for_files(&mut ws)
+            .unwrap_err()
+            .contains("is not a file")
+    );
+
+    let sessions = ws.tyttyy_connection("far").unwrap().sessions().unwrap();
+    assert_eq!(
+        sessions.len(),
+        1,
+        "a receiver stays in the list: {sessions:?}"
+    );
+}
+
+#[test]
+fn a_pane_of_this_computer_reads_paths_as_they_are() {
+    let mut config = Config::default();
+    config.restore.processes = false;
+    let (mut ws, _) = Workspace::new(config, Arc::new(|_: Notify| {}));
+    let win = ws.open_window(None).unwrap();
+    let pane = ws.focused_pane(win).unwrap();
+    assert!(!ws.send_files(pane, vec![FileToSend::Path("/etc/hosts".into())]));
 }
