@@ -217,10 +217,12 @@ dialog.wide[open] { display: flex; flex-direction: column; }
 .hand .menu button { min-height: 44px; }
 .hand .entry { font-size: 16px; min-height: 40px; }
 #hand { flex: none; padding: 6px 0 calc(6px + var(--bottom, env(safe-area-inset-bottom))); background: var(--bar); }
-#keys { display: flex; gap: 6px; padding: 0 8px 6px; overflow-x: auto; scrollbar-width: none; }
-#keys::-webkit-scrollbar { display: none; }
+#keys { display: flex; gap: 6px; padding: 0 8px 6px; }
+#keys .scroll { flex: 1; min-width: 0; display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; border-radius: 9px; }
+#keys .scroll::-webkit-scrollbar { display: none; }
 #keys button { flex: 1 0 auto; min-width: 42px; height: 40px; padding: 0 9px; border-radius: 9px; font-size: 15px; font-weight: 500;
   background: color-mix(in srgb, currentColor 10%, transparent); touch-action: manipulation; }
+#keys > button { flex: none; }
 #keys button:active, #keys button.on { background: color-mix(in srgb, currentColor 28%, transparent); }
 #keys button.message { background: color-mix(in srgb, var(--accent) 35%, transparent); }
 #write { display: flex; gap: 8px; align-items: flex-end; padding: 0 8px; }

@@ -8,47 +8,61 @@ import { closeDrawer, focusedPane, isHand, placeText, run, S } from "./main.js";
 import { eventContents, paste } from "./clipboard.js";
 import { erase, press, typed } from "./input.js";
 
-// [text, name, what it does]
-const AGENT_KEYS = [
+/** Control and Alt of the row, for the next key. */
+let latched = 0;
+
+function latch(mods) {
+  latched = mods;
+  for (const button of document.querySelectorAll("#keys [data-mod]")) {
+    button.ariaPressed = String(!!(mods & button.dataset.mod));
+    button.classList.toggle("on", !!(mods & button.dataset.mod));
+  }
+}
+
+/** A key with the modifiers that wait for it. */
+function tap(code, mods = 0, text = null) {
+  const all = mods | latched;
+  latch(0);
+  press(code, all, text);
+}
+
+/** A character of the row goes to the text that the user writes, or to the terminal. */
+function type(text) {
+  const field = $("text");
+  if (!draft()) { typed(text); return; }
+  field.setRangeText(text, field.selectionStart, field.selectionEnd, "end");
+  changed({ target: field });
+}
+
+// The same row as in the iPhone app (KeyBar.swift): change both. The first ones show without a
+// scroll. [text, name, what it does, class, modifier]
+const KEYS = [
+  ["←", "Left", () => tap("ArrowLeft")],
+  ["↓", "Down", () => tap("ArrowDown")],
+  ["↑", "Up", () => tap("ArrowUp")],
+  ["→", "Right", () => tap("ArrowRight")],
+  ["↵", "Enter", () => tap("Enter")],
+  ["/", "/", () => type("/")],
+  ["⌃C", "Control C", () => tap("KeyC", 2, "c")],
+  ["ctrl", "Control", () => latch(latched ^ 2), "", 2],
   ["▲ me", "Previous message of mine", () => run("scroll_to_prompt:-1"), "message"],
   ["▼", "Next message of mine, or the end", () => run("scroll_to_prompt:1"), "message"],
-  ["Esc", "Escape", () => press("Escape")],
-  ["↑", "Up", () => press("ArrowUp")],
-  ["↓", "Down", () => press("ArrowDown")],
-  ["↵", "Enter", () => press("Enter")],
-  ["Paste", "Paste", () => paste()],
-  ["⌫", "Backspace", () => press("Backspace")],
-  ["⌃↵", "Control Enter", () => press("Enter", 2)],
-  ["⇧Tab", "Shift Tab", () => press("Tab", 1)],
-  ["Tab", "Tab", () => press("Tab")],
-  ["←", "Left", () => press("ArrowLeft")],
-  ["→", "Right", () => press("ArrowRight")],
-  ["⌃C", "Control C", () => press("KeyC", 2, "c")],
-  ["⌃O", "Control O", () => press("KeyO", 2, "o")],
+  ["esc", "Escape", () => tap("Escape")],
+  ["tab", "Tab", () => tap("Tab")],
+  ["⇧tab", "Shift Tab", () => tap("Tab", 1)],
+  ["alt", "Option", () => latch(latched ^ 4), "", 4],
+  ...["|", "~", "-", "_", "`"].map((text) => [text, text, () => type(text)]),
+  ["⌫", "Backspace", () => tap("Backspace")],
 ];
-const SHELL_KEYS = [
-  ["Esc", "Escape", () => press("Escape")],
-  ["Tab", "Tab", () => press("Tab")],
-  ["Paste", "Paste", () => paste()],
-  ["⌫", "Backspace", () => press("Backspace")],
-  ["↑", "Up", () => press("ArrowUp")],
-  ["↓", "Down", () => press("ArrowDown")],
-  ["←", "Left", () => press("ArrowLeft")],
-  ["→", "Right", () => press("ArrowRight")],
-  ["↵", "Enter", () => press("Enter")],
-  ["⌃C", "Control C", () => press("KeyC", 2, "c")],
-  ["⌃D", "Control D", () => press("KeyD", 2, "d")],
-  ["⌃R", "Control R", () => press("KeyR", 2, "r")],
-  ["⌃Z", "Control Z", () => press("KeyZ", 2, "z")],
-];
+const PASTE = ["Paste", "Paste", () => paste()];
 
-let shown = null;
 const drafts = new Map();
 let draftOf = null;
 
 /** A button of the key row: the field for text keeps the focus, so the keyboard stays. */
-function key([text, name, act, extra]) {
+function key([text, name, act, extra, mod]) {
   const button = el(`button${extra ? `.${extra}` : ""}`, { ariaLabel: name, tabIndex: -1 }, text);
+  if (mod) { button.dataset.mod = mod; button.ariaPressed = "false"; }
   const repeats = /^[↑↓←→⌫]$/.test(text);
   let repeat = 0;
   let repeated = false;
@@ -67,11 +81,6 @@ function key([text, name, act, extra]) {
 export function showHand() {
   if (!isHand()) return;
   const agent = !!focusedPane()?.agent;
-  if (shown !== agent) {
-    shown = agent;
-    $("keys").replaceChildren(...(agent ? AGENT_KEYS : SHELL_KEYS).map(key));
-    $("keys").scrollLeft = 0;
-  }
   if (draftOf !== S.focus) {
     // Each pane has its own text that is not sent yet.
     if (draftOf !== null) drafts.set(draftOf, draft());
@@ -136,10 +145,20 @@ function direct() {
   return !!pane?.full && !pane.agent;
 }
 
+/** A character after Control or Alt of the row is a key for the terminal. */
+function latchedKey(event) {
+  if (!latched || event.inputType !== "insertText" || event.isComposing || [...(event.data ?? "")].length !== 1) return;
+  event.preventDefault();
+  const text = event.data.toLowerCase();
+  const code = /[a-z]/.test(text) ? `Key${text.toUpperCase()}` : /\d/.test(text) ? `Digit${text}` : text === " " ? "Space" : "Unidentified";
+  tap(code, 0, text);
+}
+
 function typesAtOnce(event) {
+  if (event.defaultPrevented) return;
   if (!direct() || event.isComposing || draft()) return;
   if (event.inputType === "insertText" && event.data) typed(event.data);
-  else if (/^insert(LineBreak|Paragraph)$/.test(event.inputType)) press("Enter");
+  else if (/^insert(LineBreak|Paragraph)$/.test(event.inputType)) tap("Enter");
   else return;
   event.preventDefault();
 }
@@ -173,7 +192,7 @@ function grow() {
 function submit() {
   const text = draft();
   if (text) send("compose", { pane: S.focus, text, submit: true });
-  else press("Enter");
+  else tap("Enter");
   setDraft("");
 }
 
@@ -392,6 +411,7 @@ export function startHand() {
   field.addEventListener("keydown", (event) => {
     if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) { event.preventDefault(); submit(); }
   });
+  field.addEventListener("beforeinput", latchedKey);
   field.addEventListener("beforeinput", deletes);
   field.addEventListener("beforeinput", typesAtOnce);
   field.addEventListener("compositionend", () => setTimeout(() => changed({ target: field })));
@@ -414,6 +434,6 @@ export function startHand() {
   const button = el("button.send", { ariaLabel: "Send", onclick: submit }, icon("go-up"));
   button.addEventListener("mousedown", (event) => event.preventDefault());
   const attach = el("button.attach", { ariaLabel: "Send Files", onclick: () => chooseFiles() }, icon("list-add"));
-  $("hand").append(el("div", { id: "keys" }), el("div", { id: "write" }, attach, el("div.field", {}, field, el("span", { id: "hint" })), button));
+  $("hand").append(el("div", { id: "keys" }, el("div.scroll", {}, ...KEYS.map(key)), key(PASTE)), el("div", { id: "write" }, attach, el("div.field", {}, field, el("span", { id: "hint" })), button));
   startTouch();
 }

@@ -123,6 +123,30 @@ await phone.waitForTimeout(500);
 await phone.getByRole("button", { name: "Control C" }).tap();
 await type(phone, "echo key-row-$?");
 await check("the key row sends Control C", async () => (await text(phone)).includes("key-row-130"));
+await check("the arrows come first, and Paste is always there", async () => phone.evaluate(() => {
+  document.querySelector("#keys .scroll").scrollLeft = 0;
+  const row = document.querySelector("#keys").getBoundingClientRect();
+  const shows = [...document.querySelectorAll("#keys button")].filter((button) => {
+    const { left, right } = button.getBoundingClientRect();
+    return left >= row.left && right <= row.right && document.elementFromPoint((left + right) / 2, row.top + 10) === button;
+  }).map((button) => button.textContent);
+  return shows.slice(0, 5).join(" ") === "← ↓ ↑ → ↵" && shows.at(-1) === "Paste";
+}));
+await type(phone, "clear; sleep 100");
+await phone.waitForTimeout(500);
+await phone.getByRole("button", { name: "Control", exact: true }).tap();
+await check("Control waits for a key", async () => await phone.locator("#keys .on").textContent() === "ctrl");
+await phone.locator("#text").focus();
+await phone.keyboard.type("c");
+await type(phone, "echo latched-$?");
+await check("Control and a letter", async () => (await text(phone)).includes("latched-130"));
+await check("Control is for one key", async () => await phone.locator("#keys .on").count() === 0);
+await phone.locator("#text").focus();
+await phone.keyboard.type("echo a b");
+await phone.keyboard.press("ArrowLeft");
+await phone.locator("#keys").getByRole("button", { name: "/", exact: true }).tap();
+await check("a character of the row goes into the draft", async () => (await phone.locator("#text").inputValue()).endsWith("a /b"));
+await phone.getByRole("button", { name: "Send", exact: true }).tap();
 
 // Paste. The clipboard is a stand-in: WebKit gives a test no permission for the real one, and
 // apps/web/test/safari has the one of iOS.
@@ -212,7 +236,10 @@ await phone.waitForTimeout(800);
 await check("a draft goes first, and the terminal stays", async () => /echo abc\s*$/.test(await text(phone)));
 await phone.keyboard.press("Backspace");
 await check("the next Backspace is for the terminal", async () => /echo ab\s*$/.test(await text(phone)));
-const erase = await phone.locator("#keys").getByRole("button", { name: "Backspace" }).boundingBox();
+const eraseKey = phone.locator("#keys").getByRole("button", { name: "Backspace" });
+// Not under Paste, which stays at the end of the row.
+await eraseKey.evaluate((button) => button.scrollIntoView({ inline: "center" }));
+const erase = await eraseKey.boundingBox();
 await phone.evaluate(async ({ x, y }) => {
   const button = document.elementFromPoint(x, y);
   button.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 8, bubbles: true }));

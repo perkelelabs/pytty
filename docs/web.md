@@ -100,8 +100,10 @@ Add the page to the home screen: it then opens without the bars of the browser.
   waits for you.
 - `+`: a new agent (`agent` of `[web]`) on the machine that shows; the box with a plus: a new terminal.
 - The field at the bottom sends its text and Enter. Each pane keeps its own text that is not sent.
-- With an agent, the keys are: the previous and the next message of yours, Esc, arrows, Enter,
-  paste, Backspace, Ctrl+Enter, Shift+Tab, Tab, Ctrl+C and Ctrl+O. With a shell, those of a shell.
+- The row of keys is the same for each terminal, and the same as in the iPhone app: arrows, Enter, `/`, Control C,
+  `ctrl`, the previous and the next message of yours, `esc`, `tab`, `⇧tab`, `alt`, `|`, `~`, `-`, `_`, `` ` `` and
+  Backspace. Paste is always at its end. `ctrl` and `alt` wait for the next key, of the row or of the keyboard. A
+  character of the row goes into the text that you write, or to the terminal when there is none.
   The arrows and Backspace repeat while you hold them.
 - In a program with the whole screen, as vim or less, each character goes to the program at once.
 - Backspace of the keyboard of the phone deletes in the terminal when the field is empty, also held.
