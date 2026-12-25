@@ -591,7 +591,11 @@ impl State {
 
     /// Put `now` in the place of `was` in the tab that has it: a program that started again.
     pub fn replace_session(&mut self, was: &str, now: &str, clock: &mut Clock) -> Self {
-        let Some(tab) = self.owners().get(was).map(|tab| (*tab).to_owned()) else {
+        let has = |tab: &&(&String, &TabRecord)| sessions(tab.1.nodes()).any(|s| s == was);
+        let tabs = self.tabs.iter().collect::<Vec<_>>();
+        let last =
+            (tabs.iter().filter(has)).max_by_key(|(_, tab)| tab.nodes.as_ref().map(|n| &n.at));
+        let Some(tab) = last.map(|(id, _)| (*id).clone()) else {
             return Self::default();
         };
         let mut nodes = self.tabs[&tab].nodes().to_vec();
@@ -625,13 +629,6 @@ impl State {
         let record = SessionRecord { fate };
         new.sessions.insert(session.to_owned(), record);
         self.merge(new)
-    }
-
-    /// The time of the last change of the tab with `session`, in milliseconds since 1970.
-    pub fn tab_changed(&self, session: &str) -> u64 {
-        let owners = self.owners();
-        let tab = owners.get(session).and_then(|tab| self.tabs.get(*tab));
-        tab.map_or(0, TabRecord::newest)
     }
 
     /// Drop the records of what is gone for longer than [`KEPT`].
@@ -710,6 +707,9 @@ fn arrange(
         of.iter().filter(|id| with.contains(id)).cloned().collect()
     };
     let has_key = |id: &String| old.contains_key(&**id);
+    // Another member took it out of the list since.
+    let left = |id: &&String| before.contains(id) && !has_key(id);
+    let now: &Vec<String> = &now.iter().filter(|id| !left(id)).cloned().collect();
     let mut stays: HashSet<&str> = HashSet::new();
     if common(before, now) == common(now, before) {
         let (mut last, mut full) = ("", true);

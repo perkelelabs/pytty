@@ -282,6 +282,12 @@ impl Node {
         self.shared.inner.lock().problem.clone()
     }
 
+    /// The network goes away for a moment.
+    #[cfg(test)]
+    pub fn cut(&self) {
+        self.shared.inner.lock().close_links();
+    }
+
     /// Take a connection that is accepted and checked.
     pub fn accept(&self, stream: TcpStream, address: String) {
         let shared = self.shared.clone();

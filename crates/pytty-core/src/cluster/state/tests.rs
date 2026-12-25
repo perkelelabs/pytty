@@ -88,11 +88,21 @@ impl Member {
         new
     }
 
-    fn receive(&mut self, state: State) -> State {
+    /// The layout follows later ([`Member::look`]).
+    fn receive_only(&mut self, state: State) -> State {
         self.clock.saw(&state);
-        let new = self.state.merge(state);
+        self.state.merge(state)
+    }
+
+    fn receive(&mut self, state: State) -> State {
+        let new = self.receive_only(state);
         self.layout = self.state.spaces();
         new
+    }
+
+    /// The layout did not change here, but the state did.
+    fn look(&mut self) -> State {
+        self.change(self.layout.clone(), &[])
     }
 
     fn new_id(&mut self) -> String {
@@ -546,4 +556,23 @@ fn there_is_always_a_key_between() {
     assert!(last.len() < 12, "{last}");
     // Another member can send any key.
     assert!(*between("Z!", Some("Z!0")) > *"Z!" || !between("Z!", None).is_empty());
+}
+
+/// A pytty looks at the news later than they come, and before that its layout is an old one.
+#[test]
+fn a_look_at_news_changes_nothing() {
+    for seed in 0..300 {
+        let mut random = Random(seed);
+        let (mut a, mut b) = (Member::new("a"), Member::new("b"));
+        for _ in 0..30 {
+            for _ in 0..random.below(4) {
+                let new = a.act(&mut random);
+                b.receive_only(new);
+            }
+            let new = b.look();
+            assert!(new.is_empty(), "seed {seed}: {new:#?}");
+            assert_eq!(a.layout, b.layout, "seed {seed}");
+            std::mem::swap(&mut a, &mut b);
+        }
+    }
 }

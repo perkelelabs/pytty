@@ -186,10 +186,10 @@ impl Workspace {
 
     /// The layout of `window` changed: the others of its set follow.
     pub(super) fn share_layout(&mut self, window: WindowId) {
+        self.shared_layout_changed();
         if !self.shares(window) {
             return;
         }
-        self.shared_layout_changed();
         let Some(layout) = self.window(window).map(|w| w.layout.clone()) else {
             return;
         };
