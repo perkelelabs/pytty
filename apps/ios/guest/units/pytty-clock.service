@@ -1,0 +1,6 @@
+[Unit]
+Description=Corrects the clock, which iOS stops with the app in the background
+
+[Service]
+ExecStart=/run/pytty/bin/busybox sh -c 'while :; do hwclock -s -u; sleep 20; done'
+Restart=always

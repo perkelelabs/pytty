@@ -1,0 +1,13 @@
+#!/bin/sh
+# Links /run/pytty-port/<name> to the virtio serial port with that name, for a user.
+#   port <name> <uid>
+mkdir -p /run/pytty-port
+for file in /sys/class/virtio-ports/*/name; do
+    [ "$(cat "$file")" = "$1" ] || continue
+    device=/dev/$(basename "$(dirname "$file")")
+    chown "$2" "$device"
+    ln -sfn "$device" "/run/pytty-port/$1"
+    exit 0
+done
+echo "no port $1" >&2
+exit 1

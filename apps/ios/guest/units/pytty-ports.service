@@ -1,0 +1,7 @@
+[Unit]
+Description=Tells the app which TCP ports are open
+
+[Service]
+ExecStartPre=/run/pytty/bin/busybox sh /run/pytty/bin/port ports 0
+ExecStart=/run/pytty/bin/ports /run/pytty-port/ports
+Restart=always

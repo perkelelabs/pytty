@@ -1,0 +1,10 @@
+[Unit]
+Description=podman of the user
+After=user@1000.service
+
+[Service]
+User=1000
+EnvironmentFile=/run/pytty.env
+ExecStart=/usr/bin/podman system service --time=60
+KillMode=process
+Delegate=yes

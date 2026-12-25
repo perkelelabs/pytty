@@ -1,0 +1,9 @@
+#!/bin/sh
+# One front for each connection of the app. The sessions are processes of their own, so they go on
+# when the front ends. A read gives the end of the file while the app is not connected.
+#   terminal <device>
+cd || exit
+while :; do
+    tyttyy serve <>"$1" >&0
+    sleep 0.3
+done

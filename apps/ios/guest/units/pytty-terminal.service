@@ -1,0 +1,17 @@
+[Unit]
+Description=The terminals of the app
+Wants=user@1000.service
+After=user@1000.service
+
+[Service]
+User=1000
+EnvironmentFile=/run/pytty.env
+EnvironmentFile=-/etc/environment
+ExecStartPre=+/run/pytty/bin/busybox sh /run/pytty/bin/port pytty 1000
+ExecStart=/bin/sh /run/pytty/bin/terminal /run/pytty-port/pytty
+ExecStartPost=+/bin/sh -c 'echo "pytty: ready" > /dev/console'
+Restart=always
+# The sessions are in this group when they get no scope of their own.
+KillMode=process
+OOMPolicy=continue
+TasksMax=infinity
