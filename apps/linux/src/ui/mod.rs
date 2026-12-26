@@ -34,6 +34,7 @@ mod profiles_page;
 mod program_chooser;
 mod program_field;
 mod quick;
+mod read_view;
 mod relaunch;
 mod render;
 mod scheme_preview;

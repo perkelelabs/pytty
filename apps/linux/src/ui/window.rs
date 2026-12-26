@@ -98,6 +98,8 @@ mod imp {
         pub tab_swipe: Cell<tab_swipe::TabSwipe>,
         /// Active settle animation tick callback, if any.
         pub swipe_tick: RefCell<Option<gtk::TickCallbackId>>,
+        /// Per-session conversation mode choice (defaults to false on desktop).
+        pub reading_choices: RefCell<HashMap<String, bool>>,
     }
 
     #[glib::object_subclass]
@@ -446,8 +448,16 @@ impl PyTTYWindow {
         self.terminal(self.focused_pane()?)
     }
 
-    /// Moves keyboard focus to the core's focused pane.
+    /// Moves keyboard focus to the core's focused pane (or its conversation input).
     pub(crate) fn focus_terminal(&self) {
+        if let Some(pane) = self.focused_pane()
+            && self.is_reading(pane)
+        {
+            if let Some(content) = self.content_of(pane) {
+                content.focus_read(pane);
+            }
+            return;
+        }
         if let Some(term) = self.focused_terminal()
             && !term.has_focus()
         {
@@ -859,13 +869,14 @@ impl PyTTYWindow {
                 None => self.close_find(),
             }
         }
-        // Focus once new pane views are mapped; keep it in the find panel or composer while it has it.
+        // Focus once new pane views are mapped; keep it in the find panel, composer, or read view.
         self.sync_composer();
+        self.sync_reading();
         glib::idle_add_local_once(glib::clone!(
             #[weak(rename_to = win)]
             self,
             move || {
-                if !win.find_has_focus() && !win.composer_has_focus() {
+                if !win.find_has_focus() && !win.composer_has_focus() && !win.read_has_focus() {
                     win.focus_terminal();
                 }
             }
@@ -1109,6 +1120,7 @@ impl PyTTYWindow {
         if let Some(id) = self.id() {
             self.sidebar().refresh(id);
         }
+        self.sync_reading();
     }
 
     /// Shows the config problem banner (`ProblemBanner::of` the problems); `None` hides it.
@@ -1343,6 +1355,113 @@ impl PyTTYWindow {
         })
     }
 
+    fn all_read_views(&self) -> Vec<Rc<super::read_view::ReadView>> {
+        let mut out = Vec::new();
+        if let Some(group) = self.pinned_split().group() {
+            out.extend(group.all_read_views());
+        }
+        for tab in self.tab_contents() {
+            out.extend(tab.all_read_views());
+        }
+        out
+    }
+
+    pub fn read_has_focus(&self) -> bool {
+        gtk::prelude::GtkWindowExt::focus(self).is_some_and(|focus| {
+            self.all_read_views()
+                .iter()
+                .any(|view| view.root.is_visible() && view.contains(&focus))
+        })
+    }
+
+    pub fn is_reading(&self, pane: PaneId) -> bool {
+        self.content_of(pane).is_some_and(|c| c.is_reading(pane))
+    }
+
+    pub fn notify_read_screen(&self, pane: PaneId) {
+        if let Some(content) = self.content_of(pane) {
+            content.notify_read_screen(pane);
+        }
+    }
+
+    fn reading_key(pane: PaneId) -> String {
+        with_ws(|ws| {
+            ws.session(pane)
+                .and_then(pytty_core::Session::tyttyy_identity)
+                .map(|(host, id)| format!("{host}/{id}"))
+                .unwrap_or_else(|| format!("pane-{}", pane.get()))
+        })
+    }
+
+    fn readable_agent(pane: PaneId) -> Option<pytty_read::Agent> {
+        with_ws(|ws| pytty_read::Agent::named(&ws.agent_pane(pane)?.name))
+    }
+
+    pub fn toggle_reading(&self) {
+        let Some(pane) = self.focused_pane() else {
+            return;
+        };
+        if Self::readable_agent(pane).is_none() {
+            return;
+        }
+        let key = Self::reading_key(pane);
+        let next = !self
+            .imp()
+            .reading_choices
+            .borrow()
+            .get(&key)
+            .copied()
+            .unwrap_or(false);
+        self.set_reading_for(pane, next);
+    }
+
+    pub fn set_reading_for(&self, pane: PaneId, enabled: bool) {
+        let key = Self::reading_key(pane);
+        self.imp().reading_choices.borrow_mut().insert(key, enabled);
+        self.sync_reading();
+        self.focus_terminal();
+    }
+
+    pub fn sync_reading(&self) {
+        let focused = self.focused_pane();
+        let focused_agent = focused.and_then(Self::readable_agent);
+        let top_row = self.top_row();
+        if let Some(pane) = focused
+            && focused_agent.is_some()
+            && !top_row.is_only_tabs()
+        {
+            let key = Self::reading_key(pane);
+            let active = self
+                .imp()
+                .reading_choices
+                .borrow()
+                .get(&key)
+                .copied()
+                .unwrap_or(false);
+            top_row.read_button.set_visible(true);
+            top_row.read_button.set_active(active);
+        } else {
+            top_row.read_button.set_visible(false);
+            top_row.read_button.set_active(false);
+        }
+
+        let choices = self.imp().reading_choices.borrow().clone();
+        let mut contents = self.tab_contents();
+        if let Some(group) = self.pinned_split().group() {
+            contents.push(group.clone());
+        }
+        for content in contents {
+            for pane in content.pane_ids() {
+                let agent = Self::readable_agent(pane);
+                let wanted = agent.filter(|_| {
+                    let key = Self::reading_key(pane);
+                    choices.get(&key).copied().unwrap_or(false)
+                });
+                content.set_reading(pane, wanted);
+            }
+        }
+    }
+
     /// The docked composer widget of the focused pane (debug scripts).
     pub fn debug_composer(&self) -> Option<Rc<crate::ui::composer::ComposerBar>> {
         self.focused_pane().and_then(|pane| self.composer_of(pane))
@@ -1499,6 +1618,11 @@ impl PyTTYWindow {
             #[weak(rename_to = win)]
             self,
             move |_| win.sync_toggles()
+        ));
+        top_row.read_button.connect_clicked(glib::clone!(
+            #[weak(rename_to = win)]
+            self,
+            move |_| win.toggle_reading()
         ));
 
         let overview = adw::TabOverview::builder()
