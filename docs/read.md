@@ -67,6 +67,6 @@ What an agent writes becomes text nodes and elements that `markdown.js` makes, n
 
 The C API has the reader for an app: `pytty_app_read_open` with a callback for the messages, `pytty_app_read_screen` after
 each change of the terminal, `pytty_app_read_message` for `read_screen`, `read_older`, `read_answer` and `read_box` of the page, and
-`pytty_app_read_close`. `pytty_app_read_agent` has the name of the agent of a pane, and `pytty_app_pane_session` a key to
-remember the choice of the user. A message of the app goes out with `pytty_app_send_composer`. [The iPhone app](ios.md)
+`pytty_app_read_close`. `pytty_app_read_agent` has the name of the agent of a pane, and `pytty_app_pane_session` its session.
+A message of the app goes out with `pytty_app_send_composer`. [The iPhone app](ios.md)
 uses it.

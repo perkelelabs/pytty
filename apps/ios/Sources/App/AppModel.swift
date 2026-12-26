@@ -309,14 +309,8 @@ final class AppModel {
 
     // MARK: The conversation of an agent
 
-    /// Remembered for the session: the number of a pane is only for a while.
-    @ObservationIgnored private var choices: [UInt64: Bool] = [:]
-
-    private func choiceKey(_ pane: UInt64) -> String? {
-        guard let core, let session = pytty_app_pane_session(core.handle, pane) else { return nil }
-        defer { pytty_string_free(session) }
-        return "read:" + String(cString: session)
-    }
+    /// One choice for all agents: who goes from one to the next keeps the view.
+    private static let choice = "read"
 
     private func readAgent(_ pane: UInt64) -> String? {
         guard let core, let name = pytty_app_read_agent(core.handle, pane) else { return nil }
@@ -327,13 +321,13 @@ final class AppModel {
     /// A phone starts with the conversation: the terminal of an agent is hard to read there.
     func updateReading(_ view: TerminalView) {
         let agent = readAgent(view.pane)
-        let chosen = choiceKey(view.pane).flatMap { UserDefaults.standard.object(forKey: $0) as? Bool } ?? choices[view.pane]
+        let chosen = UserDefaults.standard.object(forKey: Self.choice) as? Bool
         view.read(chosen ?? (UIDevice.current.userInterfaceIdiom == .phone) ? agent : nil)
     }
 
     func read(_ reads: Bool, pane: UInt64) {
-        choices[pane] = reads
-        if let key = choiceKey(pane) { UserDefaults.standard.set(reads, forKey: key) }
+        UserDefaults.standard.set(reads, forKey: Self.choice)
+        for (other, view) in views where other != pane { updateReading(view) }
         guard let view = views[pane] else { return }
         if reads, let reading = view.reading {
             // It waits until the conversation is certain.
@@ -463,7 +457,6 @@ final class AppModel {
         for (pane, view) in views where !open.contains(pane) {
             view.teardown()
             views[pane] = nil
-            choices[pane] = nil
         }
         views.values.forEach(updateReading)
         readingChanged()

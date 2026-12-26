@@ -113,7 +113,7 @@ Add the page to the home screen: it then opens without the bars of the browser.
 
 In a terminal with Claude Code, Codex or Antigravity the page can show the conversation as text to read, in
 the place of the terminal. The agent runs on as before; the speech bubble at the top changes between the two.
-A phone shows the conversation first, a computer the terminal, and the choice stays for each terminal.
+A phone shows the conversation first, a computer the terminal. Your choice is for all agents and stays in this browser.
 
 - The conversation view has no terminal key row. It opens at the newest message, follows what is new,
   and stays where you are when you scroll up.
