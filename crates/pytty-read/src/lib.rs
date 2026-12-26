@@ -114,6 +114,7 @@ struct Screen {
     text: String,
     columns: usize,
     blocked: bool,
+    working: bool,
     status: Value,
     shown_text: String,
     answer: Option<Answer>,
@@ -195,20 +196,23 @@ impl Reader {
     }
 
     /// The text of the terminal changed. `text` is what shows, `all` also what was before it,
-    /// for [`Self::wants_text`]. `blocked`: the agent says that it waits for the user. The answer
-    /// is a key that the terminal gets now.
+    /// for [`Self::wants_text`]. `blocked`: the agent says that it waits for the user.
+    /// `working`: the agent reports that it is currently working. The answer is a key that the
+    /// terminal gets now.
     pub fn screen(
         &self,
         text: &str,
         all: Option<&str>,
         columns: usize,
         blocked: bool,
+        working: bool,
     ) -> Option<Key> {
         let mut screen = lock(&self.0.screen);
         let same = !screen.status.is_null()
             && screen.text == text
             && screen.columns == columns
-            && screen.blocked == blocked;
+            && screen.blocked == blocked
+            && screen.working == working;
         let key = if same && screen.answer.is_none() {
             None
         } else {
@@ -216,6 +220,7 @@ impl Reader {
                 text.clone_into(&mut screen.text);
                 screen.columns = columns;
                 screen.blocked = blocked;
+                screen.working = working;
             }
             let question = screen::question(text, columns);
             let key = step(&mut screen.answer, question.as_ref());
@@ -363,13 +368,16 @@ impl Shared {
 
     fn send_status(&self, screen: &mut Screen, question: Option<&Question>) {
         let text = &screen.text;
-        let work = screen::work(self.agent, text);
+        let waits = screen.blocked || self.waits.load(Ordering::Relaxed);
+        let work = screen::work(self.agent, text).or_else(|| {
+            (screen.working && !waits && question.is_none())
+                .then(|| ("Working…".to_owned(), String::new()))
+        });
         // The status line of Codex has what is left of its limits; its log has what is used.
         let limits = match self.agent {
             Agent::Codex => Vec::new(),
             Agent::Claude | Agent::Antigravity => screen::limits(text),
         };
-        let waits = screen.blocked || self.waits.load(Ordering::Relaxed);
         // The user never answers blind: whatever this does not understand shows as it is.
         let unclear = waits || (work.is_none() && !screen::has_prompt(self.agent, text));
         let tail =
@@ -610,13 +618,31 @@ mod cache_tests {
                 sent_cb.fetch_add(1, Ordering::Relaxed);
             }
         });
-        assert_eq!(reader.screen("hello", None, 80, false), None);
+        assert_eq!(reader.screen("hello", None, 80, false, false), None);
         assert_eq!(sent.load(Ordering::Relaxed), 1);
         // Repeating the identical screen skips resending/recomputing status.
-        assert_eq!(reader.screen("hello", None, 80, false), None);
+        assert_eq!(reader.screen("hello", None, 80, false, false), None);
         assert_eq!(sent.load(Ordering::Relaxed), 1);
         // Changing blocked triggers status recomputation.
-        assert_eq!(reader.screen("hello", None, 80, true), None);
+        assert_eq!(reader.screen("hello", None, 80, true, false), None);
         assert_eq!(sent.load(Ordering::Relaxed), 2);
+        // Changing working triggers status recomputation.
+        assert_eq!(reader.screen("hello", None, 80, false, true), None);
+        assert_eq!(sent.load(Ordering::Relaxed), 3);
+    }
+
+    #[test]
+    fn screen_keeps_working_status_without_spinner_row() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let reader = Reader::open(2, Agent::Claude, None, move |v| {
+            let _ = tx.send(v);
+        });
+        assert_eq!(reader.screen("plain output", None, 80, false, true), None);
+        let status = rx
+            .try_iter()
+            .find(|v| v["t"] == "read_status")
+            .expect("read_status");
+        assert_eq!(status["work"]["text"], "Working…");
+        assert_eq!(status["work"]["about"], "");
     }
 }

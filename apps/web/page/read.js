@@ -35,11 +35,12 @@ export class View {
     this.host = host;
     this.list = el("div.items");
     this.waiting = el("div.waiting");
+    this.thinking = el("div.thinking", { hidden: true, role: "status", ariaLive: "polite" });
     this.live = el("div.live", { role: "status" });
     this.note = el("div.note-top", { hidden: true });
     this.older = el("div.older", { hidden: true }, "Loading older messages…");
     this.box = new Box(host, () => this.settle());
-    this.content = el("div.content", {}, this.older, this.note, this.list, this.waiting, this.live, this.box.questions);
+    this.content = el("div.content", {}, this.older, this.note, this.list, this.waiting, this.thinking, this.live, this.box.questions);
     this.scroller = el("div.scroller", { tabIndex: -1 }, this.content);
     this.prevBtn = el("button.jump", { ariaLabel: "Previous Message of Mine", title: "Previous Message of Mine", onclick: () => this.jump(-1) }, icon("go-up"));
     this.nextBtn = el("button.jump", { hidden: true, ariaLabel: "Next Message of Mine", title: "Next Message of Mine", onclick: () => this.jump(1) }, icon("go-down"));
@@ -75,7 +76,9 @@ export class View {
     this.asks = false;
     this.unseen = 0;
     this.lastScrollTop = 0;
+    this.thinkingKey = "";
     this.drawWaiting();
+    this.drawThinking();
     this.updateNav();
   }
 
@@ -127,6 +130,7 @@ export class View {
       this.pending = this.pending.filter((each) => !texts.includes(plain(each.text)));
     }
     this.drawWaiting();
+    this.drawThinking();
     this.drawEmpty();
     if (!fresh && !this.sticks) {
       this.unseen += items.filter((item) => item.is === "agent" || item.is === "me").length;
@@ -275,6 +279,7 @@ export class View {
     if (this.state === null || this.live.childElementCount || /^\s*[/!]/.test(text) || !text.trim()) return;
     this.pending.push({ text, since: Date.now() });
     this.drawWaiting();
+    this.drawThinking();
     this.toEnd(false);
   }
 
@@ -307,6 +312,30 @@ export class View {
       }, "Send Now"));
     }
     this.waiting.replaceChildren(...rows);
+    this.drawThinking();
+  }
+
+  /** Shows an in-stream typing indicator below the last message while the agent is responding. */
+  drawThinking() {
+    const shows = this.showsLog() && (!!this.work || this.pending.length > 0) && !this.live.childElementCount;
+    const text = this.work ? this.work.text : "Thinking…";
+    const about = this.work?.about || "";
+    const key = shows ? JSON.stringify([text, about]) : "";
+    if (key === this.thinkingKey) return;
+    const wasHidden = this.thinking.hidden;
+    this.thinkingKey = key;
+    if (!shows) {
+      this.thinking.hidden = true;
+      this.thinking.replaceChildren();
+      return;
+    }
+    this.thinking.replaceChildren(...[
+      el("span.typing-dots", { ariaHidden: "true" }, el("i"), el("i"), el("i")),
+      el("b", {}, text),
+      about ? el("span.about", {}, about) : null,
+    ].filter(Boolean));
+    this.thinking.hidden = false;
+    if (wasHidden) this.settle();
   }
 
   // What the terminal shows
@@ -324,6 +353,7 @@ export class View {
         el("pre.tail.pans", {}, tail), el("button.pill", { onclick: () => this.host.terminal() }, "Show the Terminal")),
     ] : []));
     if (question) this.toEnd(false); else this.settle();
+    this.drawThinking();
   }
 
   showsLog() { return this.state === "log" || this.state === "empty"; }

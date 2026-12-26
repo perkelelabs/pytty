@@ -509,6 +509,7 @@ pub struct ReadView {
     screen_dirty: Cell<bool>,
     last_content_gen: Cell<Option<u64>>,
     last_blocked: Cell<bool>,
+    last_working: Cell<bool>,
     last_cols: Cell<u16>,
     last_wants_text: Cell<bool>,
     last_submit: Cell<Option<Instant>>,
@@ -650,6 +651,7 @@ impl ReadView {
             screen_dirty: Cell::new(false),
             last_content_gen: Cell::new(None),
             last_blocked: Cell::new(false),
+            last_working: Cell::new(false),
             last_cols: Cell::new(0),
             last_wants_text: Cell::new(false),
             last_submit: Cell::new(None),
@@ -873,12 +875,13 @@ impl ReadView {
         let snapshot = with_ws(|ws| {
             let session = ws.session(pane)?;
             let content_gen = session.content_generation();
-            let blocked = ws
-                .agent_pane(pane)
-                .is_some_and(|a| a.state == AgentPaneState::Blocked);
+            let state = ws.agent_pane(pane).map(|a| a.state);
+            let blocked = state == Some(AgentPaneState::Blocked);
+            let working = state == Some(AgentPaneState::Working);
             let columns = session.size().cols;
             if self.last_content_gen.get() == Some(content_gen)
                 && self.last_blocked.get() == blocked
+                && self.last_working.get() == working
                 && self.last_cols.get() == columns
                 && self.last_wants_text.get() == wants_text
             {
@@ -886,14 +889,15 @@ impl ReadView {
             }
             self.last_content_gen.set(Some(content_gen));
             self.last_blocked.set(blocked);
+            self.last_working.set(working);
             self.last_cols.set(columns);
             self.last_wants_text.set(wants_text);
             let text = session.text(false).unwrap_or_default();
             let all = wants_text.then(|| session.text_tail(200_000).unwrap_or_default());
-            Some((text, all, usize::from(columns), blocked))
+            Some((text, all, usize::from(columns), blocked, working))
         });
-        let key = snapshot.and_then(|(text, all, columns, blocked)| {
-            reader.screen(&text, all.as_deref(), columns, blocked)
+        let key = snapshot.and_then(|(text, all, columns, blocked, working)| {
+            reader.screen(&text, all.as_deref(), columns, blocked, working)
         });
         drop(reader_ref);
         if let Some(key) = key {

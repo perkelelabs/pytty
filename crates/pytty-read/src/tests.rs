@@ -119,12 +119,12 @@ fn a_likely_log_must_be_on_the_screen() {
     );
     let (reader, rx) = open(Agent::Codex, &fake);
     assert_eq!(next(&rx).0, "unknown");
-    reader.screen("• Something else\n\n› Ask", None, 40, false);
+    reader.screen("• Something else\n\n› Ask", None, 40, false, false);
     std::thread::sleep(Duration::from_millis(900));
     let read = rx.try_iter().find(|value| value["t"] == "read");
     assert_eq!(read, None);
     let shown = "• The tomatoes need two\n  litres each morning.\n\n› Ask";
-    reader.screen(shown, None, 40, false);
+    reader.screen(shown, None, 40, false, false);
     assert_eq!(next(&rx).0, "log");
 }
 
@@ -141,7 +141,7 @@ fn an_answer_goes_one_key_at_a_time_and_only_to_its_question() {
         };
         "Go on?\n".to_owned() + &row(1, "Yes") + &row(2, "Always") + &row(3, "No")
     };
-    let screen = |text: &str| reader.screen(text, None, 80, false);
+    let screen = |text: &str| reader.screen(text, None, 80, false, false);
     let texts = ["Yes", "Always", "No"];
     assert_eq!(screen(&ask(1)), None);
     assert_eq!(reader.answer(&["Yes", "No"], 1), None, "another question");

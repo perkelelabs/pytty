@@ -146,11 +146,13 @@ fn show_screen(app: &mut PyTTYApp, pane: PaneId) {
     let (Some(reader), Some(session)) = (app.readers.get(&pane), app.ws.session(pane)) else {
         return;
     };
-    let blocked = (app.ws.agent_pane(pane)).is_some_and(|a| a.state == AgentPaneState::Blocked);
+    let state = app.ws.agent_pane(pane).map(|a| a.state);
+    let blocked = state == Some(AgentPaneState::Blocked);
+    let working = state == Some(AgentPaneState::Working);
     let text = session.text(false).unwrap_or_default();
     let all = (reader.wants_text()).then(|| session.text_tail(200_000).unwrap_or_default());
     let columns = session.size().cols.into();
-    if let Some(key) = reader.screen(&text, all.as_deref(), columns, blocked) {
+    if let Some(key) = reader.screen(&text, all.as_deref(), columns, blocked, working) {
         press(&mut app.ws, pane, key);
     }
 }

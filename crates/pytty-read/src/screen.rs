@@ -39,19 +39,23 @@ fn whole(text: &str, about: &str) -> Option<(String, String)> {
     fits.then(|| (text.to_owned(), about.trim().to_owned()))
 }
 
-/// `✽ Transmuting… (14m 24s · ↓ 5.0k tokens)`
+/// `✽ Transmuting… (14m 24s · ↓ 5.0k tokens)` or `✽ Transmuting... (4s)`
 fn claude(row: &str) -> Option<(String, String)> {
     let row = after_sign(row, |c| "·✢✳✶✻✽*".contains(c))?;
-    let end = row.find('…')? + '…'.len_utf8();
-    let (text, rest) = row.split_at(end);
-    let rest = rest.trim();
+    let (end, normalized) = match (row.find('…'), row.find("...")) {
+        (Some(u), Some(a)) if a < u => (a + 3, format!("{}…", &row[..a])),
+        (Some(u), _) => (u + '…'.len_utf8(), row[..u + '…'.len_utf8()].to_owned()),
+        (None, Some(a)) => (a + 3, format!("{}…", &row[..a])),
+        (None, None) => return None,
+    };
+    let rest = row[end..].trim();
     // Other text can have such a start and an ellipsis too, but it goes on after it.
     let about = match rest.strip_prefix('(') {
         Some(about) => about.strip_suffix(')').unwrap_or(about),
         None if rest.is_empty() => "",
         None => return None,
     };
-    whole(text, &without_hint(about))
+    whole(&normalized, &without_hint(about))
 }
 
 /// `• Working (5s • esc to interrupt)`
