@@ -1670,6 +1670,28 @@ fn precise_scrolling_reports_wheel_events() {
     h.wait_for_text("^[[<65;5;3M^[[<65;5;3M");
 }
 
+/// A tap opens the keyboard of a phone, and the terminal gets fewer rows than the tap was at.
+#[cfg(unix)]
+#[test]
+fn scrolling_is_reported_after_the_terminal_got_smaller_than_the_pointer() {
+    let Some(mut h) = Harness::spawn(&[
+        "/bin/sh",
+        "-c",
+        "printf '\\033[?1000h\\033[?1006h'; echo ready; cat -v",
+    ]) else {
+        return;
+    };
+    h.wait_for("mouse reporting", |h| {
+        h.lines().iter().any(|l| l == "ready")
+    });
+    let size = h.session.size();
+    h.click(MouseAction::Motion, 4, size.rows - 1);
+    let rows = size.rows / 2;
+    h.session.resize(GridSize { rows, ..size }).unwrap();
+    assert_eq!(h.session.scroll_lines(1.0).unwrap(), MouseOutcome::Reported);
+    h.wait_for_text(&format!("^[[<65;5;{rows}M"));
+}
+
 #[cfg(unix)]
 #[test]
 fn mouse_reporting_shows_the_arrow() {

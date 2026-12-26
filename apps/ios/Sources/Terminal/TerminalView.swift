@@ -337,6 +337,11 @@ final class TerminalView: UIView, UIGestureRecognizerDelegate, UIEditMenuInterac
     /// A key with the modifiers that wait for it.
     func tap(_ code: UInt16, mods: UInt16 = 0, text: String? = nil, unshifted: Character? = nil) {
         let mods = mods | latched
+        // Option Return is a new line in the prompt of an agent, which goes on.
+        if code == Key.enter, mods == 0, Preferences.closesKeyboard {
+            // Later: iOS is in the middle of its own key.
+            DispatchQueue.main.async { [weak self] in _ = self?.resignFirstResponder() }
+        }
         if latched != 0 {
             latched = 0
             showMods()
@@ -440,9 +445,9 @@ final class TerminalView: UIView, UIGestureRecognizerDelegate, UIEditMenuInterac
     }
 
     @discardableResult
-    private func mouse(_ action: PyTTYMouseAction, at location: CGPoint) -> PyTTYMouseOutcome {
+    private func mouse(_ action: PyTTYMouseAction, button: PyTTYMouseButton = PY_TTY_MOUSE_BUTTON_LEFT, at location: CGPoint) -> PyTTYMouseOutcome {
         let p = point(location)
-        var event = PyTTYMouseEvent(action: action, button: PY_TTY_MOUSE_BUTTON_LEFT, mods: 0, x: p.x, y: p.y)
+        var event = PyTTYMouseEvent(action: action, button: button, mods: 0, x: p.x, y: p.y)
         let outcome = pytty_app_mouse(core.handle, pane, &event)
         renderer.wake()
         return outcome
@@ -482,7 +487,11 @@ final class TerminalView: UIView, UIGestureRecognizerDelegate, UIEditMenuInterac
     }
 
     @objc private func panned(_ pan: UIPanGestureRecognizer) {
-        if pan.state == .began { stopGlide() }
+        if pan.state == .began {
+            stopGlide()
+            // A program that scrolls itself wants to know where.
+            mouse(PY_TTY_MOUSE_ACTION_MOTION, button: PY_TTY_MOUSE_BUTTON_NONE, at: pan.location(in: self))
+        }
         guard let cell = metrics.map({ Double($0.cell_height) / scale }) else { return }
         switch pan.state {
         case .changed:

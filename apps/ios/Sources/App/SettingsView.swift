@@ -9,6 +9,7 @@ struct SettingsView: View {
     @State private var background = Preferences.background
     #endif
     @State private var agent = Preferences.agent
+    @State private var closesKeyboard = Preferences.closesKeyboard
     @State private var deviceName = Preferences.deviceName
     @State private var asksLogout = false
     private let tailnet = Tailnet.shared
@@ -25,6 +26,11 @@ struct SettingsView: View {
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                     }
+                }
+                Section {
+                    Toggle("Close Keyboard After Return", isOn: $closesKeyboard)
+                } footer: {
+                    Text("Tap the terminal to open it again.")
                 }
                 #if PYTTY_VM
                 Section {
@@ -62,6 +68,7 @@ struct SettingsView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .onChange(of: agent) { _, value in Preferences.agent = value.isEmpty ? "claude" : value }
+            .onChange(of: closesKeyboard) { _, value in Preferences.closesKeyboard = value }
             #if PYTTY_VM
             .onChange(of: memory) { _, value in Preferences.memory = value }
             .onChange(of: cores) { _, value in Preferences.cores = value }
