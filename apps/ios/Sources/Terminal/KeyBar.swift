@@ -49,6 +49,8 @@ final class KeyBar: UIInputView {
     }()
     private var control: UIButton!
     private var option: UIButton!
+    private var lastReportedFrame: CGRect = .null
+    private var lastHasWindow = false
 
     init() {
         super.init(frame: CGRect(x: 0, y: 0, width: 400, height: 46), inputViewStyle: .keyboard)
@@ -109,14 +111,22 @@ final class KeyBar: UIInputView {
         ])
     }
 
+    private func reportFrameIfChanged() {
+        let hasWindow = window != nil
+        guard frame != lastReportedFrame || hasWindow != lastHasWindow else { return }
+        lastReportedFrame = frame
+        lastHasWindow = hasWindow
+        Self.onFrameChange?()
+    }
+
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        Self.onFrameChange?()
+        reportFrameIfChanged()
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        Self.onFrameChange?()
+        reportFrameIfChanged()
     }
 
     @available(*, unavailable)

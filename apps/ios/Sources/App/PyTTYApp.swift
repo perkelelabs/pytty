@@ -124,6 +124,7 @@ private struct PathMenu: ViewModifier {
 /// waits: somebody looks at this one.
 private struct OfflineNote: View {
     let machine: Core.Machine?
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         if let machine, machine.isUnreachable {
@@ -132,8 +133,17 @@ private struct OfflineNote: View {
                 refuses ? "\(machine.name) refused the connection" : "\(machine.name) is offline",
                 systemImage: refuses ? "xmark.circle" : "wifi.slash"
             )
-                .task {
-                    while (try? await Task.sleep(for: .seconds(5))) != nil { AppModel.shared.reconnect() }
+                .task(id: "\(machine.id)-\(scenePhase == .active)-\(Tailnet.shared.isRunning)") {
+                    guard scenePhase == .active, Tailnet.shared.isRunning else { return }
+                    let delays = [5, 15, 30]
+                    var attempt = 0
+                    while !Task.isCancelled {
+                        let seconds = delays[min(attempt, delays.count - 1)]
+                        attempt += 1
+                        guard (try? await Task.sleep(for: .seconds(seconds))) != nil else { return }
+                        guard !Task.isCancelled, scenePhase == .active, Tailnet.shared.isRunning else { return }
+                        AppModel.shared.reconnect()
+                    }
                 }
                 .font(.footnote.weight(.medium))
                 .padding(.horizontal, 12)

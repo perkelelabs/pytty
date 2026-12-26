@@ -30,6 +30,13 @@ use super::window::PyTTYWindow;
 use super::{debug, file_manager, gnome_extension, hotkey, preferences, quick, relaunch};
 use crate::APP_ID;
 
+/// Coalesced cross-thread notifications from the workspace core.
+#[derive(Default)]
+struct PendingNotifies {
+    panes: std::collections::HashSet<PaneId>,
+    workspace: bool,
+}
+
 /// The app's action (and option) that toggles the quick terminal.
 pub const TOGGLE_QUICK: &str = "toggle-quick-terminal";
 /// The app's action that a click on a pane's desktop notification activates.
@@ -186,6 +193,7 @@ mod imp {
 
         fn shutdown(&self) {
             crate::ui::watchdog::stop();
+            crate::ui::read_view::shutdown();
             // A relaunch shows the hotkey window again when it is on the screen now.
             if let Some(quick) = self.obj().quick_window()
                 && self.workspace.get().is_some()
@@ -337,13 +345,35 @@ impl PyTTYApplication {
     }
 
     fn start_workspace(&self) {
-        // Called from any thread: only hop to the UI thread (never re-enter synchronously).
-        let notifier: pytty_core::Notifier = Arc::new(|what: Notify| {
-            glib::MainContext::default().spawn_with_priority(glib::Priority::DEFAULT, async move {
-                if let Some(app) = PyTTYApplication::get() {
-                    app.notified(what);
+        // Called from any thread: coalesce notifications into a single UI-thread invoke.
+        let pending = Arc::new(std::sync::Mutex::new(PendingNotifies::default()));
+        let wake_queued = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let notifier: pytty_core::Notifier = Arc::new(move |what: Notify| {
+            {
+                let mut batch = pending.lock().unwrap_or_else(|e| e.into_inner());
+                match what {
+                    Notify::Pane(pane) => {
+                        batch.panes.insert(pane);
+                    }
+                    Notify::Workspace => {
+                        batch.workspace = true;
+                    }
                 }
-            });
+            }
+            if !wake_queued.swap(true, std::sync::atomic::Ordering::AcqRel) {
+                let pending = Arc::clone(&pending);
+                let wake_queued = Arc::clone(&wake_queued);
+                glib::MainContext::default().invoke(move || {
+                    wake_queued.store(false, std::sync::atomic::Ordering::Release);
+                    let batch = {
+                        let mut p = pending.lock().unwrap_or_else(|e| e.into_inner());
+                        std::mem::take(&mut *p)
+                    };
+                    if let Some(app) = PyTTYApplication::get() {
+                        app.notified_batch(batch);
+                    }
+                });
+            }
         });
         let (mut ws, diagnostics) = Workspace::load(None, notifier);
         // The windows show their spaces in the sidebar (`sidebar.rs`). Before the restore,
@@ -598,19 +628,18 @@ impl PyTTYApplication {
         }
     }
 
-    fn notified(&self, what: Notify) {
-        if let Notify::Pane(pane) = what {
+    fn notified_batch(&self, batch: PendingNotifies) {
+        let any = batch.workspace || !batch.panes.is_empty();
+        for pane in batch.panes {
             if let Some(term) = self.terminal(pane)
                 && term.is_mapped()
             {
                 term.queue_frame();
             }
-            if let Some(win) = self.window_of(pane) {
-                win.notify_read_screen(pane);
-            }
+            super::read_view::notify_screen(pane);
         }
         // Pane notifications may carry session events too; drain them once per main-loop turn.
-        if !self.imp().pump_scheduled.replace(true) {
+        if any && !self.imp().pump_scheduled.replace(true) {
             glib::idle_add_local_once(glib::clone!(
                 #[weak(rename_to = app)]
                 self,
@@ -621,6 +650,7 @@ impl PyTTYApplication {
 
     /// Drains workspace events and applies them to the native UI.
     pub fn pump(&self) {
+        crate::ui::watchdog::record_activity();
         let _phase = pytty_core::diagnostics::enter_ui_phase(pytty_core::Op::UiPump, None);
         let start = std::time::Instant::now();
         self.imp().pump_scheduled.set(false);
@@ -1072,14 +1102,13 @@ impl PyTTYApplication {
                 }
             }
         }
-        super::read_view::schedule_prewarm();
     }
 
     fn pane_event(&self, pane: PaneId, event: Event) {
         match event {
             Event::TitleChanged(_) | Event::CwdChanged(_) => {
                 if let Some(win) = self.window_of(pane) {
-                    win.sync_titles();
+                    win.sync_pane_title(pane);
                 }
             }
             Event::Bell => {
@@ -1509,8 +1538,20 @@ impl PyTTYApplication {
     /// pane's tab selected and the pane focused, so the core removes the notification. A
     /// pane that is gone (a notification of an earlier process) shows a window.
     fn show_pane(&self, pane: PaneId) {
-        if with_ws(|ws| ws.activate_pane(pane)) {
+        let activated = with_ws(|ws| {
+            if let Some(target) = ws.window_of(pane)
+                && ws.is_view(target)
+                && let Some(native) = self.main_window().and_then(|win| win.id())
+            {
+                ws.use_view(native);
+            }
+            ws.activate_pane(pane)
+        });
+        if activated {
             self.pump();
+            if let Some(win) = self.window_of(pane) {
+                win.focus_terminal();
+            }
         } else if let Some(win) = self.main_window() {
             if !gnome_extension::is_held(&win) {
                 win.present();

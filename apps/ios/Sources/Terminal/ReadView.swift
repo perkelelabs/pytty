@@ -24,6 +24,9 @@ final class ReadView: UIView, WKNavigationDelegate, WKScriptMessageHandler, UITe
     private let hideKeyboard = UIButton(configuration: .gray())
     private let send = UIButton(configuration: .filled())
     private var fieldHeight: NSLayoutConstraint!
+    private var lastFieldText: String?
+    private var lastFieldLayoutSize: CGSize = .zero
+    private static let sharedDataStore = WKWebsiteDataStore.nonPersistent()
     /// The page can take messages. Those before that wait.
     private var isReady = false
     private var waiting: [String] = []
@@ -64,7 +67,7 @@ final class ReadView: UIView, WKNavigationDelegate, WKScriptMessageHandler, UITe
         self.core = core
         self.terminal = terminal
         let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = .nonPersistent()
+        configuration.websiteDataStore = Self.sharedDataStore
         configuration.dataDetectorTypes = []
         configuration.setURLSchemeHandler(PageFiles.shared, forURLScheme: PageFiles.scheme)
         web = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 500), configuration: configuration)
@@ -203,7 +206,7 @@ final class ReadView: UIView, WKNavigationDelegate, WKScriptMessageHandler, UITe
         let size = min(traitCollection.preferredContentSizeCategory, .accessibilityMedium)
         field.font = .preferredFont(forTextStyle: .body, compatibleWith: UITraitCollection(preferredContentSizeCategory: size))
         field.placeholder.font = field.font
-        fieldChanged()
+        fieldChanged(forceLayout: true)
     }
 
     /// The web view knows no region that differs from the one of the language.
@@ -257,15 +260,157 @@ final class ReadView: UIView, WKNavigationDelegate, WKScriptMessageHandler, UITe
         DispatchQueue.main.async { open[number]?.view?.show(text) }
     }
 
-    private struct State: Decodable {
-        let t: String
-        var state: String?
+    private static func skipWS(_ bytes: String.UTF8View, _ i: inout String.UTF8View.Index) {
+        while i < bytes.endIndex {
+            switch bytes[i] {
+            case 0x20, 0x09, 0x0A, 0x0D: bytes.formIndex(after: &i)
+            default: return
+            }
+        }
+    }
+
+    private struct JSONStringSlice {
+        let start: String.UTF8View.Index
+        let end: String.UTF8View.Index
+        let hasEscape: Bool
+    }
+
+    /// Advances past a JSON string starting at its opening quote.
+    private static func scanJSONString(_ bytes: String.UTF8View, _ i: inout String.UTF8View.Index) -> JSONStringSlice? {
+        guard i < bytes.endIndex, bytes[i] == 0x22 /* " */ else { return nil }
+        bytes.formIndex(after: &i)
+        let start = i
+        var hasEscape = false
+        while i < bytes.endIndex {
+            let b = bytes[i]
+            if b == 0x5C /* \ */ {
+                hasEscape = true
+                bytes.formIndex(after: &i)
+                guard i < bytes.endIndex else { return nil }
+                bytes.formIndex(after: &i)
+            } else if b == 0x22 /* " */ {
+                let end = i
+                bytes.formIndex(after: &i)
+                return JSONStringSlice(start: start, end: end, hasEscape: hasEscape)
+            } else {
+                bytes.formIndex(after: &i)
+            }
+        }
+        return nil
+    }
+
+    private static func decodeJSONString(_ bytes: String.UTF8View, _ slice: JSONStringSlice) -> String? {
+        if !slice.hasEscape { return String(decoding: bytes[slice.start..<slice.end], as: UTF8.self) }
+        let raw = "\"" + String(decoding: bytes[slice.start..<slice.end], as: UTF8.self) + "\""
+        return try? JSONDecoder().decode(String.self, from: Data(raw.utf8))
+    }
+
+    private static func matchesASCII(_ bytes: String.UTF8View, _ slice: JSONStringSlice, _ ascii: StaticString) -> Bool {
+        if !slice.hasEscape {
+            return ascii.withUTF8Buffer { bytes[slice.start..<slice.end].elementsEqual($0) }
+        }
+        return decodeJSONString(bytes, slice).map { decoded in
+            ascii.withUTF8Buffer { decoded.utf8.elementsEqual($0) }
+        } ?? false
+    }
+
+    private static func skipJSONValue(_ bytes: String.UTF8View, _ i: inout String.UTF8View.Index) -> Bool {
+        skipWS(bytes, &i)
+        guard i < bytes.endIndex else { return false }
+        switch bytes[i] {
+        case 0x22 /* " */:
+            return scanJSONString(bytes, &i) != nil
+        case 0x7B /* { */, 0x5B /* [ */:
+            var depth = 0
+            while i < bytes.endIndex {
+                let b = bytes[i]
+                if b == 0x22 /* " */ {
+                    guard scanJSONString(bytes, &i) != nil else { return false }
+                } else if b == 0x7B || b == 0x5B {
+                    depth += 1
+                    bytes.formIndex(after: &i)
+                } else if b == 0x7D || b == 0x5D {
+                    depth -= 1
+                    bytes.formIndex(after: &i)
+                    if depth == 0 { return true }
+                } else {
+                    bytes.formIndex(after: &i)
+                }
+            }
+            return false
+        default:
+            while i < bytes.endIndex {
+                switch bytes[i] {
+                case 0x2C /* , */, 0x7D /* } */, 0x5D /* ] */, 0x20, 0x09, 0x0A, 0x0D: return true
+                default: bytes.formIndex(after: &i)
+                }
+            }
+            return true
+        }
+    }
+
+    /// Reads top-level `"state"` when top-level `"t" == "read"`, without decoding `"items"`.
+    /// Returns `nil` when the message is not a `"read"` payload.
+    private static func readState(from message: String) -> String?? {
+        let bytes = message.utf8
+        var i = bytes.startIndex
+        skipWS(bytes, &i)
+        guard i < bytes.endIndex, bytes[i] == 0x7B /* { */ else { return nil }
+        bytes.formIndex(after: &i)
+        skipWS(bytes, &i)
+        if i < bytes.endIndex, bytes[i] == 0x7D /* } */ { return nil }
+
+        var isRead = false
+        var sawT = false
+        var sawState = false
+        var stateValue: String?
+
+        while i < bytes.endIndex {
+            skipWS(bytes, &i)
+            guard let key = scanJSONString(bytes, &i) else { return nil }
+            skipWS(bytes, &i)
+            guard i < bytes.endIndex, bytes[i] == 0x3A /* : */ else { return nil }
+            bytes.formIndex(after: &i)
+            skipWS(bytes, &i)
+            guard i < bytes.endIndex else { return nil }
+
+            if matchesASCII(bytes, key, "t") {
+                guard let value = scanJSONString(bytes, &i) else { return nil }
+                sawT = true
+                isRead = matchesASCII(bytes, value, "read")
+                if !isRead { return nil }
+            } else if matchesASCII(bytes, key, "state") {
+                if bytes[i] == 0x22 /* " */ {
+                    guard let value = scanJSONString(bytes, &i) else { return nil }
+                    sawState = true
+                    stateValue = decodeJSONString(bytes, value)
+                } else {
+                    guard skipJSONValue(bytes, &i) else { return nil }
+                    sawState = true
+                    stateValue = nil
+                }
+            } else {
+                guard skipJSONValue(bytes, &i) else { return nil }
+            }
+
+            if sawT && sawState { return .some(stateValue) }
+            skipWS(bytes, &i)
+            guard i < bytes.endIndex else { return nil }
+            if bytes[i] == 0x2C /* , */ {
+                bytes.formIndex(after: &i)
+            } else if bytes[i] == 0x7D /* } */ {
+                break
+            } else {
+                return nil
+            }
+        }
+        return isRead ? .some(stateValue) : nil
     }
 
     private func show(_ message: String) {
         // The rest is for the page.
-        if message.contains("\"t\":\"read\""), let news = try? JSONDecoder().decode(State.self, from: Data(message.utf8)), news.t == "read" {
-            switch news.state {
+        if let state = Self.readState(from: message) {
+            switch state {
             case "log", "empty": isSure = true
             // What was read stays.
             case "offline" where isSure == true: break
@@ -372,18 +517,26 @@ final class ReadView: UIView, WKNavigationDelegate, WKScriptMessageHandler, UITe
 
     func textViewDidChange(_ textView: UITextView) { fieldChanged() }
 
-    private func fieldChanged() {
+    private func fieldChanged(forceLayout: Bool = false) {
         guard fieldHeight != nil else { return }
         let text = field.text ?? ""
-        pytty_app_set_composer_draft(core.handle, pane, text, text.utf8.count)
-        field.placeholder.isHidden = !text.isEmpty
+        let textChanged = text != lastFieldText
+        if textChanged {
+            lastFieldText = text
+            pytty_app_set_composer_draft(core.handle, pane, text, text.utf8.count)
+            field.placeholder.isHidden = !text.isEmpty
+            send.accessibilityLabel = text.isEmpty ? "Enter" : "Send"
+            send.configuration?.image = UIImage(systemName: text.isEmpty ? "return" : "arrow.up")
+        }
         let width = max(100, field.bounds.width > 0 ? field.bounds.width : bounds.width - 64)
-        let needs = field.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
-        let height = min(max(38, needs.rounded(.up)), max(38, min(150, bounds.height * 0.4)))
-        field.isScrollEnabled = needs > height + 1
-        if fieldHeight.constant != height { fieldHeight.constant = height }
-        send.accessibilityLabel = text.isEmpty ? "Enter" : "Send"
-        send.configuration?.image = UIImage(systemName: text.isEmpty ? "return" : "arrow.up")
+        let layoutSize = CGSize(width: width, height: bounds.height)
+        if forceLayout || textChanged || layoutSize != lastFieldLayoutSize {
+            lastFieldLayoutSize = layoutSize
+            let needs = field.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
+            let height = min(max(38, needs.rounded(.up)), max(38, min(150, bounds.height * 0.4)))
+            field.isScrollEnabled = needs > height + 1
+            if fieldHeight.constant != height { fieldHeight.constant = height }
+        }
     }
 
     override func layoutSubviews() {

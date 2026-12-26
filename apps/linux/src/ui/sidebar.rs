@@ -118,6 +118,8 @@ struct Row {
     name: gtk::Label,
     /// The accessible label of the row.
     label: RefCell<String>,
+    /// Cached row data to skip redundant GTK updates.
+    data: RefCell<Option<RowData>>,
 }
 
 /// The widgets of one row of the machines list.
@@ -129,6 +131,8 @@ struct MachineWidgets {
     link: gtk::Label,
     /// The accessible label of the row.
     label: RefCell<String>,
+    /// Cached row data to skip redundant GTK updates.
+    data: RefCell<Option<MachineRow>>,
 }
 
 /// The machines list above the spaces list.
@@ -166,6 +170,8 @@ struct AgentRow {
     title: gtk::Label,
     /// The accessible label of the row (debug scripts read it).
     label: RefCell<String>,
+    /// Cached row data and `priority` mode to skip redundant GTK/`pango::AttrList` updates.
+    data: RefCell<Option<(AgentsListRow, bool)>>,
 }
 
 /// The state symbol at the start of a row, in the colour of the state. Its column is one
@@ -242,6 +248,8 @@ struct Agents {
     states: Rc<RefCell<Vec<Option<AgentPaneState>>>>,
     /// Whether the list currently shows in `priority` order.
     priority: Rc<Cell<bool>>,
+    /// Index of the row that currently shows the priority tier divider, if any.
+    tier_divider: Cell<Option<usize>>,
 }
 
 pub struct Sidebar {
@@ -262,8 +270,9 @@ pub struct Sidebar {
     /// read it.
     spaces: Rc<RefCell<Vec<SpaceId>>>,
     agents: Agents,
-    /// The `agent_panes_revision` of the rows that show. It changes also when the spaces
-    /// change and when a pane reports a status, so it is the revision of the two lists.
+    /// The `spaces_revision` of the spaces list that shows.
+    spaces_revision: Cell<Option<u64>>,
+    /// The `agent_panes_revision` of the agents/machines rows that show.
     revision: Cell<Option<u64>>,
     /// The two lists, each in its scrolled window, and the divider between them.
     lists: SidebarLists,
@@ -277,6 +286,8 @@ pub struct Sidebar {
     /// The selection of navigation mode that the sidebar draws. `None` while the mode is
     /// off.
     navigation: Cell<Option<SidebarItem>>,
+    /// The row that currently has `NAVIGATION_CLASS`, if any.
+    nav_row: glib::WeakRef<gtk::ListBoxRow>,
     /// The last text that the screen reader got for the selection (debug scripts).
     announced: RefCell<String>,
 }
@@ -395,27 +406,29 @@ impl Sidebar {
             rows: RefCell::default(),
             spaces,
             agents,
+            spaces_revision: Cell::default(),
             revision: Cell::default(),
             lists,
             agents_heading,
             sort,
             sort_text,
             navigation: Cell::default(),
+            nav_row: glib::WeakRef::new(),
             announced: RefCell::default(),
         }
     }
 
-    /// Shows or hides the sidebar of `window` as the core says, and reads the rows again
-    /// when the spaces or the agent panes changed since the last read
-    /// (`agent_panes_revision`). It never asks the PTY.
+    /// Shows or hides the sidebar of `window` as the core says, tracking `spaces_revision`
+    /// separately from `agent_panes_revision`. It never asks the PTY.
     pub fn refresh(&self, window: WindowId) {
-        let (shown, width, split, sort, revision, focused) = with_ws(|ws| {
+        let (shown, width, split, sort, spaces_rev, agent_rev, focused) = with_ws(|ws| {
             let (width, split) = (ws.sidebar_width(window), ws.sidebar_split(window));
             (
                 ws.sidebar_shown(window),
                 width,
                 split,
                 ws.agents_sort(window),
+                ws.spaces_revision(),
                 ws.agent_panes_revision(),
                 ws.focused_pane(window),
             )
@@ -424,6 +437,7 @@ impl Sidebar {
         self.grip.set_visible(shown);
         if !shown {
             // A hidden sidebar does not follow the lists: it reads them when it shows.
+            self.spaces_revision.set(None);
             self.revision.set(None);
             self.draw_navigation(None);
             return;
@@ -439,10 +453,15 @@ impl Sidebar {
             self.sort
                 .update_property(&[gtk::accessible::Property::Description(sort.label())]);
         }
-        if self.revision.get() != Some(revision) {
-            self.revision.set(Some(revision));
-            self.machines.update(window);
+        if self.spaces_revision.get() != Some(spaces_rev) {
+            self.spaces_revision.set(Some(spaces_rev));
             self.update(window);
+        } else if self.revision.get() != Some(agent_rev) {
+            self.update_statuses(window);
+        }
+        if self.revision.get() != Some(agent_rev) {
+            self.revision.set(Some(agent_rev));
+            self.machines.update(window);
             self.agents.update(window, sort);
         }
         self.agents.select(focused);
@@ -542,22 +561,38 @@ impl Sidebar {
     /// Draws the selection of navigation mode, and tells each newly selected item to the
     /// screen reader: the accessible label of its row, after a hint at the start of the mode.
     fn draw_navigation(&self, navigation: Option<SidebarNavigation>) {
-        let rows = self.rows.borrow();
-        let agent_rows = self.agents.rows.borrow();
-        let machine_rows = self.machines.rows.borrow();
+        if navigation.is_none() && self.navigation.get().is_none() {
+            return;
+        }
         let selected = navigation.and_then(|n| match n.item {
-            SidebarItem::Machine(_) => machine_rows.get(n.row).map(|r| (&r.row, &r.label)),
-            SidebarItem::Space(_) => rows.get(n.row).map(|r| (&r.row, &r.label)),
-            SidebarItem::AgentPane(_) => agent_rows.get(n.row).map(|r| (&r.row, &r.label)),
+            SidebarItem::Machine(_) => self
+                .machines
+                .rows
+                .borrow()
+                .get(n.row)
+                .map(|r| (r.row.clone(), r.label.borrow().clone())),
+            SidebarItem::Space(_) => self
+                .rows
+                .borrow()
+                .get(n.row)
+                .map(|r| (r.row.clone(), r.label.borrow().clone())),
+            SidebarItem::AgentPane(_) => self
+                .agents
+                .rows
+                .borrow()
+                .get(n.row)
+                .map(|r| (r.row.clone(), r.label.borrow().clone())),
         });
-        let all = rows.iter().map(|r| &r.row);
-        let all = all.chain(machine_rows.iter().map(|r| &r.row));
-        for row in all.chain(agent_rows.iter().map(|r| &r.row)) {
-            if Some(row) == selected.map(|(row, _)| row) {
-                row.add_css_class(NAVIGATION_CLASS);
-            } else {
-                row.remove_css_class(NAVIGATION_CLASS);
+        let prev_row = self.nav_row.upgrade();
+        let next_row = selected.as_ref().map(|(row, _)| row);
+        if prev_row.as_ref() != next_row {
+            if let Some(prev) = prev_row {
+                prev.remove_css_class(NAVIGATION_CLASS);
             }
+            if let Some(next) = next_row {
+                next.add_css_class(NAVIGATION_CLASS);
+            }
+            self.nav_row.set(next_row);
         }
         let (Some(navigation), Some((row, label))) = (navigation, selected) else {
             self.navigation.replace(None);
@@ -569,12 +604,11 @@ impl Sidebar {
         if before == Some(navigation.item) {
             return;
         }
-        let label = label.borrow().clone();
         let text = match before {
             Some(_) => label,
             None => format!("Navigate the sidebar: {label}. Enter goes there, Escape goes back"),
         };
-        self.lists.scroll_to(row);
+        self.lists.scroll_to(&row);
         row.announce(&text, gtk::AccessibleAnnouncementPriority::Medium);
         self.announced.replace(text);
     }
@@ -819,6 +853,41 @@ impl Sidebar {
             None => self.list.unselect_all(),
         }
     }
+
+    /// Updates only the status symbols of existing space rows when `agent_panes_revision`
+    /// changed without `spaces_revision` changing.
+    fn update_statuses(&self, window: WindowId) {
+        let updates: Vec<(usize, RowData)> = {
+            let spaces = self.spaces.borrow();
+            let rows = self.rows.borrow();
+            with_ws(|ws| {
+                rows.iter()
+                    .zip(spaces.iter())
+                    .enumerate()
+                    .filter_map(|(idx, (row, &space))| {
+                        let status = ws.space_state(window, space);
+                        let cached = row.data.borrow();
+                        let data = cached.as_ref()?;
+                        if data.status == status {
+                            return None;
+                        }
+                        let mut updated = data.clone();
+                        updated.status = status;
+                        Some((idx, updated))
+                    })
+                    .collect()
+            })
+        };
+        if updates.is_empty() {
+            return;
+        }
+        let rows = self.rows.borrow();
+        for (idx, data) in updates {
+            if let Some(row) = rows.get(idx) {
+                fill_row(row, &data);
+            }
+        }
+    }
 }
 
 /// The point `x`, `y` of the widget of `drag` (a grip) in its parent `P`, and that parent.
@@ -1004,10 +1073,15 @@ fn new_row() -> Row {
         number,
         name,
         label: RefCell::default(),
+        data: RefCell::default(),
     }
 }
 
 fn fill_row(row: &Row, data: &RowData) {
+    if row.data.borrow().as_ref() == Some(data) {
+        return;
+    }
+    row.data.replace(Some(data.clone()));
     // Only spaces 1 to 9 have a number: their shortcuts select them.
     let number = if data.number <= 9 {
         data.number.to_string()
@@ -1119,10 +1193,15 @@ fn new_machine_row() -> MachineWidgets {
         name,
         link,
         label: RefCell::default(),
+        data: RefCell::default(),
     }
 }
 
 fn fill_machine_row(row: &MachineWidgets, data: &MachineRow) {
+    if row.data.borrow().as_ref() == Some(data) {
+        return;
+    }
+    row.data.replace(Some(data.clone()));
     row.name.set_label(&data.name);
     row.status.set(data.state);
     let (link, words) = match data.link {
@@ -1228,6 +1307,7 @@ impl Agents {
             targets,
             states,
             priority,
+            tier_divider: Cell::default(),
         }
     }
 
@@ -1265,14 +1345,19 @@ impl Agents {
                 AgentsListRow::Heading(heading) => Target::Space(heading.space),
             })
             .collect();
-        *self.states.borrow_mut() = data
+        let new_states: Vec<Option<AgentPaneState>> = data
             .iter()
             .map(|row| match row {
                 AgentsListRow::Agent(row) => Some(row.agent.state),
                 AgentsListRow::Heading(_) => None,
             })
             .collect();
-        self.list.invalidate_headers();
+        let next_divider =
+            (1..new_states.len()).find(|&i| shows_tier_divider(is_priority, &new_states, i));
+        *self.states.borrow_mut() = new_states;
+        if self.tier_divider.replace(next_divider) != next_divider {
+            self.list.invalidate_headers();
+        }
     }
 
     /// Highlights the row of `focused` (the focused pane of the window), or clears the
@@ -1388,6 +1473,7 @@ fn new_agent_row() -> AgentRow {
         program,
         title,
         label: RefCell::default(),
+        data: RefCell::default(),
     }
 }
 
@@ -1396,6 +1482,18 @@ fn new_agent_row() -> AgentRow {
 const SUFFIX_ALPHA: u16 = 36045;
 
 fn fill_agent_row(row: &AgentRow, data: &AgentPaneRow, priority: bool) {
+    {
+        let cached = row.data.borrow();
+        if matches!(
+            cached.as_ref(),
+            Some((AgentsListRow::Agent(prev), prev_priority))
+                if *prev_priority == priority && prev == data
+        ) {
+            return;
+        }
+    }
+    row.data
+        .replace(Some((AgentsListRow::Agent(data.clone()), priority)));
     let agent = &data.agent;
     let subtitle = agent.subtitle();
     row.heading.remove_css_class(DIM_CLASS);
@@ -1469,6 +1567,17 @@ fn fill_agent_row(row: &AgentRow, data: &AgentPaneRow, priority: bool) {
 /// A heading row in the widgets of an agent row: the title in the dim colour at the start of
 /// the row, with no symbol and no other line. The row of the space has the state already.
 fn fill_heading_row(row: &AgentRow, data: &AgentsHeading) {
+    {
+        let cached = row.data.borrow();
+        if matches!(
+            cached.as_ref(),
+            Some((AgentsListRow::Heading(prev), _)) if prev == data
+        ) {
+            return;
+        }
+    }
+    row.data
+        .replace(Some((AgentsListRow::Heading(data.clone()), false)));
     row.heading.set_wrap(false);
     row.heading.set_lines(-1);
     row.heading.set_label(&data.title);

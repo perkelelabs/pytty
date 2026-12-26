@@ -113,6 +113,12 @@ nonisolated final class PaneRenderer: NSObject, @unchecked Sendable {
 
     init(name: String) {
         self.name = name
+        #if os(iOS)
+        thread = Self.sharedThread
+        ownsThread = false
+        super.init()
+        return
+        #else
         #if DEBUG || PYTTY_AUTOMATION
         // Benchmark A/B: PYTTY_SHARED_RENDER_THREAD=1 renders every pane on one thread.
         if ProcessInfo.processInfo.environment["PYTTY_SHARED_RENDER_THREAD"] != nil {
@@ -125,9 +131,10 @@ nonisolated final class PaneRenderer: NSObject, @unchecked Sendable {
         thread = RenderThread(name: name)
         ownsThread = true
         super.init()
+        #endif
     }
 
-    #if DEBUG || PYTTY_AUTOMATION
+    #if os(iOS) || DEBUG || PYTTY_AUTOMATION
     private static let sharedThread = RenderThread(name: "pytty-render-shared")
     #endif
     private let ownsThread: Bool
@@ -145,7 +152,11 @@ nonisolated final class PaneRenderer: NSObject, @unchecked Sendable {
         let surface = UncheckedBox(surface)
         thread.perform { [self] in
             self.surface = surface.value
-            self.resume()
+            if surface.value != nil {
+                self.resume()
+            } else {
+                self.link?.isPaused = true
+            }
         }
     }
 
@@ -171,8 +182,8 @@ nonisolated final class PaneRenderer: NSObject, @unchecked Sendable {
     /// next refresh. The link runs afterwards either way, so a burst of output that follows
     /// is paced by vsync, not drawn on every wake.
     private func resume() {
-        guard let link else { return }
-        if Self.wakeDraw.withLock({ $0 }), link.isPaused, surface != nil { _ = draw() }
+        guard let link, surface != nil else { return }
+        if Self.wakeDraw.withLock({ $0 }), link.isPaused { _ = draw() }
         link.isPaused = false
     }
 

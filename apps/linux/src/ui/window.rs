@@ -100,6 +100,8 @@ mod imp {
         pub swipe_tick: RefCell<Option<gtk::TickCallbackId>>,
         /// Per-session conversation mode choice (defaults to false on desktop).
         pub reading_choices: RefCell<HashMap<String, bool>>,
+        pub reading_choices_version: Cell<u64>,
+        pub last_reading_sync: Cell<Option<(Option<PaneId>, u64, u64)>>,
     }
 
     #[glib::object_subclass]
@@ -552,13 +554,6 @@ impl PyTTYWindow {
             .collect()
     }
 
-    /// The page of `tab`, in any space.
-    fn page_of(&self, tab: TabId) -> Option<adw::TabPage> {
-        self.all_pages()
-            .into_iter()
-            .find(|p| tab_of(p) == Some(tab))
-    }
-
     /// A new tab view for a space, with the handlers of the tab views.
     fn new_view(&self) -> adw::TabView {
         let view = adw::TabView::new();
@@ -732,13 +727,14 @@ impl PyTTYWindow {
         for view in &spare {
             view.detach();
         }
-        let tabs = self.tab_contents();
         let mut lost_panes = Vec::new();
-        for tab in &tabs {
-            for pane in &snapshot.pinned {
-                if let Some(view) = tab.take_pane(*pane) {
-                    lost_panes.push(tab.tab());
-                    spare.push(view);
+        if !snapshot.pinned.is_empty() {
+            for tab in &self.tab_contents() {
+                for pane in &snapshot.pinned {
+                    if let Some(view) = tab.take_pane(*pane) {
+                        lost_panes.push(tab.tab());
+                        spare.push(view);
+                    }
                 }
             }
         }
@@ -780,6 +776,12 @@ impl PyTTYWindow {
             // The tab that moved goes first: the loop below would move each tab that it
             // passed instead, and the tab bar scrolls only to a selected tab that moves.
             let pages = pages_of(view);
+            let mut by_tab: HashMap<TabId, adw::TabPage> = HashMap::with_capacity(pages.len());
+            for page in &pages {
+                if let Some(id) = tab_of(page) {
+                    by_tab.insert(id, page.clone());
+                }
+            }
             let positions: Option<Vec<usize>> = space
                 .tabs
                 .iter()
@@ -794,14 +796,20 @@ impl PyTTYWindow {
                 }
             }
             for (index, tab) in space.tabs.iter().enumerate() {
-                let page = pages_of(view)
-                    .into_iter()
-                    .find(|p| tab_of(p) == Some(tab.id))
-                    .unwrap_or_else(|| view.insert(&TabContent::new(tab.id), index as i32));
+                let page = match by_tab.get(&tab.id) {
+                    Some(page) => page.clone(),
+                    None => {
+                        let page = view.insert(&TabContent::new(tab.id), index as i32);
+                        by_tab.insert(tab.id, page.clone());
+                        page
+                    }
+                };
                 if view.page_position(&page) != index as i32 {
                     view.reorder_page(&page, index as i32);
                 }
-                page.set_title(&tab.title);
+                if page.title().as_str() != tab.title {
+                    page.set_title(&tab.title);
+                }
                 // A tab that gained or lost panes shows the status of the ones it has now.
                 if let Ok(content) = page.child().downcast::<TabContent>() {
                     let (own, _) = subtrees(tab, &snapshot.pinned);
@@ -812,11 +820,13 @@ impl PyTTYWindow {
                     }
                 }
             }
-            let selected = space.tabs.get(space.active_tab);
-            if let Some(page) =
-                selected.and_then(|t| pages_of(view).into_iter().find(|p| tab_of(p) == Some(t.id)))
+            if let Some(page) = space
+                .tabs
+                .get(space.active_tab)
+                .and_then(|t| by_tab.get(&t.id))
+                && view.selected_page().as_ref() != Some(page)
             {
-                view.set_selected_page(&page);
+                view.set_selected_page(page);
             }
         }
         if let Some(view) = views.get(all.active_space) {
@@ -854,7 +864,9 @@ impl PyTTYWindow {
             imp.view_stack.get().expect("built").remove(&view);
         }
         imp.syncing.set(false);
-        self.sync_titles();
+        if self.title().as_deref() != Some(active.title.as_str()) {
+            self.set_title(Some(&active.title));
+        }
         self.sync_toggles();
         self.refresh_sidebar();
         // The searched pane closed: the find panel closes too. It moved between a tab and the
@@ -870,8 +882,6 @@ impl PyTTYWindow {
             }
         }
         // Focus once new pane views are mapped; keep it in the find panel, composer, or read view.
-        self.sync_composer();
-        self.sync_reading();
         glib::idle_add_local_once(glib::clone!(
             #[weak(rename_to = win)]
             self,
@@ -910,6 +920,64 @@ impl PyTTYWindow {
         }
     }
 
+    /// Resolves `pane`'s `TabContent` and enclosing `AdwTabPage` (if not pinned) in O(1)
+    /// via GTK ancestor lookup instead of scanning every tab page.
+    fn content_and_page_of(&self, pane: PaneId) -> Option<(TabContent, Option<adw::TabPage>)> {
+        let term = PyTTYApplication::get()?.terminal(pane)?;
+        if term.root().and_downcast::<Self>().as_ref() != Some(self) {
+            return None;
+        }
+        let content = term
+            .ancestor(TabContent::static_type())
+            .and_downcast::<TabContent>()?;
+        let page = content
+            .tab()
+            .and_then(|_| content.ancestor(adw::TabView::static_type()))
+            .and_downcast::<adw::TabView>()
+            .map(|view| view.page(&content));
+        Some((content, page))
+    }
+
+    /// Updates `pane`'s title bar, its tab page title, and (if active) the window title
+    /// without scanning all tabs or panes.
+    pub fn sync_pane_title(&self, pane: PaneId) {
+        let Some((content, page)) = self.content_and_page_of(pane) else {
+            return;
+        };
+        content.refresh_title(pane);
+        let Some(tab_id) = content.tab() else {
+            return;
+        };
+        let tab_info = self.id().and_then(|id| {
+            with_ws(|ws| {
+                if let Some(snapshot) = ws.snapshot(id)
+                    && let Some(tab) = snapshot.tabs.iter().find(|t| t.id == tab_id)
+                {
+                    let is_active =
+                        snapshot.tabs.get(snapshot.active_tab).map(|t| t.id) == Some(tab_id);
+                    return Some((tab.title.clone(), is_active));
+                }
+                let spaces = ws.spaces(id)?;
+                for space in &spaces.spaces {
+                    if let Some(tab) = space.tabs.iter().find(|t| t.id == tab_id) {
+                        return Some((tab.title.clone(), false));
+                    }
+                }
+                None
+            })
+        });
+        if let Some((title, is_active)) = tab_info {
+            if let Some(page) = page
+                && page.title().as_str() != title
+            {
+                page.set_title(&title);
+            }
+            if is_active && self.title().as_deref() != Some(title.as_str()) {
+                self.set_title(Some(&title));
+            }
+        }
+    }
+
     /// Tab titles follow the focused pane's terminal title (or a user-set title); pane title
     /// bars show their own pane's.
     pub fn sync_titles(&self) {
@@ -922,12 +990,22 @@ impl PyTTYWindow {
         if let Some(group) = self.pinned_split().group() {
             group.refresh_titles();
         }
+        let mut by_tab: HashMap<TabId, adw::TabPage> = HashMap::new();
+        for page in self.all_pages() {
+            if let Some(id) = tab_of(&page) {
+                by_tab.insert(id, page);
+            }
+        }
         for tab in &snapshot.tabs {
-            if let Some(page) = self.page_of(tab.id) {
+            if let Some(page) = by_tab.get(&tab.id)
+                && page.title().as_str() != tab.title
+            {
                 page.set_title(&tab.title);
             }
         }
-        if let Some(active) = snapshot.tabs.get(snapshot.active_tab) {
+        if let Some(active) = snapshot.tabs.get(snapshot.active_tab)
+            && self.title().as_deref() != Some(active.title.as_str())
+        {
             self.set_title(Some(&active.title));
         }
     }
@@ -936,14 +1014,7 @@ impl PyTTYWindow {
     /// in view), so it marks none. The sidebar shows it at the end of the pump: a status
     /// changes `agent_panes_revision`.
     pub fn refresh_pane_status(&self, pane: PaneId) {
-        // In all spaces: the tab of a hidden space shows the status when its space comes back.
-        let page = self.all_pages().into_iter().find(|p| {
-            p.child()
-                .downcast::<TabContent>()
-                .ok()
-                .is_some_and(|c| c.terminal(pane).is_some())
-        });
-        if let Some(page) = page {
+        if let Some((_, Some(page))) = self.content_and_page_of(pane) {
             self.refresh_page_status(&page);
         }
     }
@@ -954,18 +1025,17 @@ impl PyTTYWindow {
         let Ok(content) = page.child().downcast::<TabContent>() else {
             return;
         };
-        let panes: Vec<PaneId> = content
-            .terminals()
-            .iter()
-            .filter_map(TerminalWidget::pane)
-            .collect();
+        let panes: Vec<PaneId> = content.pane_ids();
         let mark = with_ws(|ws| pane_status::most_urgent(ws, &panes));
+        let needs_attention =
+            mark.as_ref().is_some_and(StatusMark::needs_attention) && !page.is_selected();
+        if !content.update_status_mark(mark.clone(), needs_attention) {
+            return;
+        }
         page.set_loading(false);
         page.set_indicator_icon(mark.as_ref().map(|m| gio::ThemedIcon::new(m.icon)).as_ref());
         page.set_indicator_tooltip(mark.as_ref().map_or("", |m| m.tooltip.as_str()));
-        page.set_needs_attention(
-            mark.as_ref().is_some_and(StatusMark::needs_attention) && !page.is_selected(),
-        );
+        page.set_needs_attention(needs_attention);
     }
 
     /// The row at the top: window controls, buttons, and the tabs.
@@ -1379,9 +1449,7 @@ impl PyTTYWindow {
     }
 
     pub fn notify_read_screen(&self, pane: PaneId) {
-        if let Some(content) = self.content_of(pane) {
-            content.notify_read_screen(pane);
-        }
+        super::read_view::notify_screen(pane);
     }
 
     fn reading_key(pane: PaneId) -> String {
@@ -1417,14 +1485,28 @@ impl PyTTYWindow {
 
     pub fn set_reading_for(&self, pane: PaneId, enabled: bool) {
         let key = Self::reading_key(pane);
-        self.imp().reading_choices.borrow_mut().insert(key, enabled);
+        let imp = self.imp();
+        imp.reading_choices.borrow_mut().insert(key, enabled);
+        imp.reading_choices_version
+            .set(imp.reading_choices_version.get().wrapping_add(1));
         self.sync_reading();
         self.focus_terminal();
     }
 
     pub fn sync_reading(&self) {
         let focused = self.focused_pane();
+        let agent_rev = with_ws(|ws| ws.agent_panes_revision());
+        let choices_ver = self.imp().reading_choices_version.get();
+        let sync_key = (focused, agent_rev, choices_ver);
+        if self.imp().last_reading_sync.get() == Some(sync_key) {
+            return;
+        }
+        self.imp().last_reading_sync.set(Some(sync_key));
+
         let focused_agent = focused.and_then(Self::readable_agent);
+        if focused_agent.is_some() {
+            super::read_view::schedule_prewarm();
+        }
         let top_row = self.top_row();
         if let Some(pane) = focused
             && focused_agent.is_some()
@@ -1445,6 +1527,9 @@ impl PyTTYWindow {
             top_row.read_button.set_active(false);
         }
 
+        if self.imp().reading_choices.borrow().is_empty() && !super::read_view::has_open_views() {
+            return;
+        }
         let choices = self.imp().reading_choices.borrow().clone();
         let mut contents = self.tab_contents();
         if let Some(group) = self.pinned_split().group() {

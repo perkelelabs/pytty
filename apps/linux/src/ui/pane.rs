@@ -623,6 +623,9 @@ impl PaneView {
     }
 
     pub fn set_reading(&self, agent: Option<pytty_read::Agent>) {
+        if !self.reading.get() && agent.is_none() && self.read_view.borrow().is_none() {
+            return;
+        }
         let show = self.collapsed.get().is_none() && agent.is_some();
         self.reading.set(agent.is_some());
         if let Some(agent) = agent
@@ -734,9 +737,11 @@ impl PaneView {
     }
 
     /// Mirrors the core: whether the pane shows its title bar, whether another pane's zoom
-    /// collapsed it, its title and its pin.
-    pub fn sync(&self, title_bar: bool, collapsed: Option<Axis>) {
-        self.collapsed.set(collapsed);
+    /// collapsed it, its title and its pin. Returns `true` when title-bar or collapse layout
+    /// state changed.
+    pub fn sync(&self, title_bar: bool, collapsed: Option<Axis>) -> bool {
+        let prev_collapsed = self.collapsed.replace(collapsed);
+        let prev_bar = self.bar.is_visible();
         match collapsed {
             None => {
                 self.bar.remove_css_class("collapsed");
@@ -771,6 +776,7 @@ impl PaneView {
                 self.strip.set_visible(true);
             }
         }
+        let layout_changed = prev_collapsed != collapsed || prev_bar != self.bar.is_visible();
         if self.bar.is_visible() || self.strip.is_visible() {
             self.refresh_title();
         }
@@ -778,6 +784,7 @@ impl PaneView {
             refresh_pin(&self.pin, self.id);
         }
         self.sync_composer();
+        layout_changed
     }
 
     /// The pane's program changed its title.
@@ -851,5 +858,13 @@ impl PaneView {
     pub fn measure(&self, orientation: gtk::Orientation, for_size: i32) -> (i32, i32) {
         let (min, nat, ..) = self.root.measure(orientation, for_size);
         (min, nat)
+    }
+}
+
+impl Drop for PaneView {
+    fn drop(&mut self) {
+        if let Some(view) = self.read_view.borrow_mut().take() {
+            view.close();
+        }
     }
 }

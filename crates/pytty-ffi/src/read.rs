@@ -148,7 +148,7 @@ fn show_screen(app: &mut PyTTYApp, pane: PaneId) {
     };
     let blocked = (app.ws.agent_pane(pane)).is_some_and(|a| a.state == AgentPaneState::Blocked);
     let text = session.text(false).unwrap_or_default();
-    let all = (reader.wants_text()).then(|| session.text(true).unwrap_or_default());
+    let all = (reader.wants_text()).then(|| session.text_tail(200_000).unwrap_or_default());
     let columns = session.size().cols.into();
     if let Some(key) = reader.screen(&text, all.as_deref(), columns, blocked) {
         press(&mut app.ws, pane, key);

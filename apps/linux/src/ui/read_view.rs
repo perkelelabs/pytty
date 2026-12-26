@@ -26,8 +26,14 @@ const MAX_INPUT_HEIGHT: i32 = 190; // 8 lines
 const STOP_GUARD: Duration = Duration::from_millis(600);
 const SCREEN_COALESCE: Duration = Duration::from_millis(80);
 const SCREEN_SETTLE: Duration = Duration::from_millis(500);
-const MAX_WARM_VIEWS: usize = 2;
+const MAX_WARM_VIEWS: usize = 1;
 const PREWARM_DELAY: Duration = Duration::from_millis(800);
+const POOL_EVICT_DELAY: Duration = Duration::from_secs(60);
+
+fn debug_script_active() -> bool {
+    static ACTIVE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ACTIVE.get_or_init(|| std::env::var_os("PYTTY_DEBUG_SCRIPT").is_some())
+}
 
 fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
     let trimmed = path.strip_prefix('/').unwrap_or(path);
@@ -111,9 +117,77 @@ impl WarmWebView {
 thread_local! {
     static SHARED_CONTEXT: RefCell<Option<webkit6::WebContext>> = const { RefCell::new(None) };
     static SHARED_SESSION: RefCell<Option<webkit6::NetworkSession>> = const { RefCell::new(None) };
-    static READ_VIEWS: RefCell<HashMap<u64, Weak<ReadView>>> = RefCell::new(HashMap::new());
+    static READ_VIEWS: RefCell<HashMap<PaneId, Weak<ReadView>>> = RefCell::new(HashMap::new());
     static WARM_POOL: RefCell<Vec<WarmWebView>> = const { RefCell::new(Vec::new()) };
     static PREWARM_SCHEDULED: Cell<bool> = const { Cell::new(false) };
+    static POOL_EVICT_TIMER: RefCell<Option<glib::SourceId>> = const { RefCell::new(None) };
+    static SHUTTING_DOWN: Cell<bool> = const { Cell::new(false) };
+}
+
+/// O(1) check whether any `ReadView` is currently open.
+pub fn has_open_views() -> bool {
+    READ_VIEWS.with(|map| !map.borrow().is_empty())
+}
+
+/// O(1) screen-update notification for `pane`; early-returns when no `ReadView` is open.
+pub fn notify_screen(pane: PaneId) {
+    let view = READ_VIEWS.with(|map| {
+        let map = map.borrow();
+        if map.is_empty() {
+            return None;
+        }
+        map.get(&pane).and_then(Weak::upgrade)
+    });
+    if let Some(view) = view {
+        view.screen_changed();
+    }
+}
+
+/// Drops pooled WebViews and prevents recycling during application shutdown.
+pub fn shutdown() {
+    SHUTTING_DOWN.with(|flag| flag.set(true));
+    cancel_pool_eviction();
+    WARM_POOL.with(|pool| {
+        for entry in pool.borrow_mut().drain(..) {
+            entry.disconnect_pool_handlers();
+            entry.ucm.unregister_script_message_handler("read", None);
+        }
+    });
+}
+
+fn cancel_pool_eviction() {
+    POOL_EVICT_TIMER.with(|slot| {
+        if let Some(id) = slot.borrow_mut().take() {
+            id.remove();
+        }
+    });
+}
+
+fn schedule_pool_eviction() {
+    if SHUTTING_DOWN.with(Cell::get)
+        || has_open_views()
+        || WARM_POOL.with(|pool| pool.borrow().is_empty())
+    {
+        return;
+    }
+    cancel_pool_eviction();
+    let id = glib::timeout_add_local_once(POOL_EVICT_DELAY, || {
+        POOL_EVICT_TIMER.with(|slot| {
+            slot.borrow_mut().take();
+        });
+        if has_open_views() {
+            return;
+        }
+        WARM_POOL.with(|pool| {
+            for entry in pool.borrow_mut().drain(..) {
+                entry.disconnect_pool_handlers();
+                entry.ucm.unregister_script_message_handler("read", None);
+            }
+        });
+    });
+    POOL_EVICT_TIMER.with(|slot| {
+        slot.borrow_mut().replace(id);
+    });
 }
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
@@ -180,9 +254,14 @@ fn spawn_warm_web_view() -> WarmWebView {
     }
 }
 
-/// Prewarms a hidden `WebView` shortly after startup so opening conversation mode is instant.
+/// Prewarms a hidden `WebView` once an agent pane is present so opening conversation mode is
+/// instant without spawning WebKitGTK for terminal-only sessions.
 pub fn schedule_prewarm() {
-    if std::env::var_os("PYTTY_DEBUG_SCRIPT").is_some() || gdk::Display::default().is_none() {
+    if SHUTTING_DOWN.with(Cell::get)
+        || debug_script_active()
+        || gdk::Display::default().is_none()
+        || has_open_views()
+    {
         return;
     }
     if PREWARM_SCHEDULED.get() || WARM_POOL.with(|pool| !pool.borrow().is_empty()) {
@@ -191,6 +270,9 @@ pub fn schedule_prewarm() {
     PREWARM_SCHEDULED.set(true);
     glib::timeout_add_local_once(PREWARM_DELAY, || {
         PREWARM_SCHEDULED.set(false);
+        if SHUTTING_DOWN.with(Cell::get) || has_open_views() {
+            return;
+        }
         let needs_spawn = WARM_POOL.with(|pool| {
             let mut pool = pool.borrow_mut();
             let mut keep = Vec::with_capacity(pool.len());
@@ -208,11 +290,13 @@ pub fn schedule_prewarm() {
         if needs_spawn {
             let warm = spawn_warm_web_view();
             WARM_POOL.with(|pool| pool.borrow_mut().push(warm));
+            schedule_pool_eviction();
         }
     });
 }
 
 fn acquire_web_view() -> (webkit6::WebView, webkit6::UserContentManager, bool) {
+    cancel_pool_eviction();
     let acquired = WARM_POOL.with(|pool| {
         let mut pool = pool.borrow_mut();
         while let Some(entry) = pool.pop() {
@@ -225,16 +309,14 @@ fn acquire_web_view() -> (webkit6::WebView, webkit6::UserContentManager, bool) {
         }
         None
     });
-    let result = match acquired {
+    match acquired {
         Some(pair) => pair,
         None => {
             let warm = spawn_warm_web_view();
             warm.disconnect_pool_handlers();
             (warm.web, warm.ucm, false)
         }
-    };
-    schedule_prewarm();
-    result
+    }
 }
 
 fn web_context() -> webkit6::WebContext {
@@ -421,8 +503,14 @@ pub struct ReadView {
     ready: Cell<bool>,
     web_dead: Cell<bool>,
     closed: Cell<bool>,
+    recycled: Cell<bool>,
     syncing: Cell<bool>,
     working: Cell<bool>,
+    screen_dirty: Cell<bool>,
+    last_content_gen: Cell<Option<u64>>,
+    last_blocked: Cell<bool>,
+    last_cols: Cell<u16>,
+    last_wants_text: Cell<bool>,
     last_submit: Cell<Option<Instant>>,
     waiting: RefCell<Vec<String>>,
     coalesce_timer: RefCell<Option<glib::SourceId>>,
@@ -431,6 +519,14 @@ pub struct ReadView {
     ucm_handler: RefCell<Option<glib::SignalHandlerId>>,
     term_handler: RefCell<Option<glib::SignalHandlerId>>,
     on_terminal: RefCell<Option<Box<dyn Fn()>>>,
+}
+
+impl Drop for ReadView {
+    fn drop(&mut self) {
+        if !self.closed.get() {
+            self.close_internal(false);
+        }
+    }
 }
 
 impl ReadView {
@@ -548,8 +644,14 @@ impl ReadView {
             ready: Cell::new(initially_ready),
             web_dead: Cell::new(false),
             closed: Cell::new(false),
+            recycled: Cell::new(false),
             syncing: Cell::new(false),
             working: Cell::new(false),
+            screen_dirty: Cell::new(false),
+            last_content_gen: Cell::new(None),
+            last_blocked: Cell::new(false),
+            last_cols: Cell::new(0),
+            last_wants_text: Cell::new(false),
             last_submit: Cell::new(None),
             waiting: RefCell::new(Vec::new()),
             coalesce_timer: RefCell::new(None),
@@ -561,7 +663,7 @@ impl ReadView {
         });
 
         READ_VIEWS.with(|map| {
-            map.borrow_mut().insert(id, Rc::downgrade(&view));
+            map.borrow_mut().insert(pane, Rc::downgrade(&view));
         });
         view.connect_signals(&attach_button, &card);
         view.sync_draft();
@@ -602,13 +704,30 @@ impl ReadView {
     }
 
     pub fn close(&self) {
-        self.closed.set(true);
+        self.close_internal(true);
+    }
+
+    fn close_internal(&self, allow_recycle: bool) {
+        if self.closed.replace(true) {
+            return;
+        }
         READ_VIEWS.with(|map| {
-            map.borrow_mut().remove(&self.id);
+            let mut map = map.borrow_mut();
+            if map
+                .get(&self.pane)
+                .and_then(Weak::upgrade)
+                .is_none_or(|v| v.id == self.id)
+            {
+                map.remove(&self.pane);
+            }
         });
-        let style = adw::StyleManager::default();
-        for handler in self.style_handlers.borrow_mut().drain(..) {
-            style.disconnect(handler);
+        if gdk::Display::default().is_some() {
+            let style = adw::StyleManager::default();
+            for handler in self.style_handlers.borrow_mut().drain(..) {
+                style.disconnect(handler);
+            }
+        } else {
+            self.style_handlers.borrow_mut().clear();
         }
         if let Some(id) = self.ucm_handler.borrow_mut().take() {
             self.ucm.disconnect(id);
@@ -619,12 +738,18 @@ impl ReadView {
         self.cancel_timers();
         self.reader.borrow_mut().take();
         self.waiting.borrow_mut().clear();
-        self.root.remove(&self.web);
+        if allow_recycle {
+            self.root.remove(&self.web);
+        }
 
-        let can_recycle = !self.web_dead.get()
+        let can_recycle = allow_recycle
+            && !SHUTTING_DOWN.with(Cell::get)
+            && gdk::Display::default().is_some()
+            && !self.web_dead.get()
             && self.ready.get()
             && WARM_POOL.with(|pool| pool.borrow().len() < MAX_WARM_VIEWS);
         if can_recycle {
+            self.recycled.set(true);
             self.web.evaluate_javascript(
                 "window.pyttyRead && window.pyttyRead.close && window.pyttyRead.close();",
                 None,
@@ -650,13 +775,18 @@ impl ReadView {
                     pool_term_handler: RefCell::new(Some(pool_term_handler)),
                 });
             });
-        } else {
+            schedule_pool_eviction();
+        } else if !self.recycled.get() {
             self.ucm.unregister_script_message_handler("read", None);
         }
     }
 
     pub fn screen_changed(self: &Rc<Self>) {
         if self.closed.get() {
+            return;
+        }
+        if !self.root.is_mapped() {
+            self.screen_dirty.set(true);
             return;
         }
         if let Some(id) = self.settle_timer.borrow_mut().take() {
@@ -699,6 +829,7 @@ impl ReadView {
             return;
         }
         self.working.set(false);
+        self.last_content_gen.set(None);
         self.sync_action();
         let pane = self.pane;
         let agent = self.agent.get();
@@ -713,8 +844,10 @@ impl ReadView {
                 (msg["t"].as_str() == Some("read_status")).then(|| !msg["work"].is_null());
             let text = msg.to_string();
             glib::MainContext::default().invoke(move || {
-                let view = READ_VIEWS.with(|map| map.borrow().get(&id).and_then(Weak::upgrade));
-                if let Some(view) = view {
+                let view = READ_VIEWS.with(|map| map.borrow().get(&pane).and_then(Weak::upgrade));
+                if let Some(view) = view
+                    && view.id == id
+                {
                     view.deliver_message(text, working_update);
                 }
             });
@@ -727,6 +860,10 @@ impl ReadView {
         if self.closed.get() {
             return;
         }
+        if !self.root.is_mapped() {
+            self.screen_dirty.set(true);
+            return;
+        }
         let reader_ref = self.reader.borrow();
         let Some(reader) = reader_ref.as_ref() else {
             return;
@@ -735,13 +872,25 @@ impl ReadView {
         let pane = self.pane;
         let snapshot = with_ws(|ws| {
             let session = ws.session(pane)?;
+            let content_gen = session.content_generation();
             let blocked = ws
                 .agent_pane(pane)
                 .is_some_and(|a| a.state == AgentPaneState::Blocked);
+            let columns = session.size().cols;
+            if self.last_content_gen.get() == Some(content_gen)
+                && self.last_blocked.get() == blocked
+                && self.last_cols.get() == columns
+                && self.last_wants_text.get() == wants_text
+            {
+                return None;
+            }
+            self.last_content_gen.set(Some(content_gen));
+            self.last_blocked.set(blocked);
+            self.last_cols.set(columns);
+            self.last_wants_text.set(wants_text);
             let text = session.text(false).unwrap_or_default();
-            let all = wants_text.then(|| session.text(true).unwrap_or_default());
-            let columns = usize::from(session.size().cols);
-            Some((text, all, columns, blocked))
+            let all = wants_text.then(|| session.text_tail(200_000).unwrap_or_default());
+            Some((text, all, usize::from(columns), blocked))
         });
         let key = snapshot.and_then(|(text, all, columns, blocked)| {
             reader.screen(&text, all.as_deref(), columns, blocked)
@@ -809,6 +958,14 @@ impl ReadView {
     }
 
     fn connect_signals(self: &Rc<Self>, attach_button: &gtk::Button, card: &gtk::Box) {
+        let weak = Rc::downgrade(self);
+        self.root.connect_map(move |_| {
+            if let Some(view) = weak.upgrade()
+                && view.screen_dirty.replace(false)
+            {
+                view.push_screen();
+            }
+        });
         // Keep the web page synchronized with Adwaita dark/light, accent, and contrast settings.
         let style = adw::StyleManager::default();
         let mut handlers = self.style_handlers.borrow_mut();
@@ -1051,7 +1208,10 @@ impl ReadView {
                 self.input.grab_focus();
             }
             Some("stop") => press_escape(self.pane),
-            Some("read_screen") => self.push_screen(),
+            Some("read_screen") => {
+                self.last_content_gen.set(None);
+                self.push_screen();
+            }
             Some("read_older") => {
                 if let Some(reader) = self.reader.borrow().as_ref() {
                     reader.older();

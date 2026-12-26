@@ -15,8 +15,18 @@ struct TerminalPager: UIViewRepresentable {
     let space: Core.Space
 
     func makeUIView(context: Context) -> PagerView { PagerView() }
-    // Later: it changes what other views show, which SwiftUI does not allow during an update.
-    func updateUIView(_ view: PagerView, context: Context) { DispatchQueue.main.async { view.show(space) } }
+    func updateUIView(_ view: PagerView, context: Context) {
+        guard space != (view.pendingSpace ?? view.shownSpace) else { return }
+        let needsDispatch = view.pendingSpace == nil
+        view.pendingSpace = space
+        guard needsDispatch else { return }
+        // Later: it changes what other views show, which SwiftUI does not allow during an update.
+        DispatchQueue.main.async {
+            guard let next = view.pendingSpace else { return }
+            view.pendingSpace = nil
+            view.show(next)
+        }
+    }
 }
 
 /// Only the page where it settles has the focus, the keyboard and the size of its session. The
@@ -24,6 +34,8 @@ struct TerminalPager: UIViewRepresentable {
 final class PagerView: UIView, UIScrollViewDelegate {
     private let scroll = UIScrollView()
     private var space: Core.Space?
+    fileprivate var pendingSpace: Core.Space?
+    fileprivate var shownSpace: Core.Space? { space }
     /// The page of the last settling.
     private var current: TerminalView?
     /// Where an animation without a finger goes.
@@ -115,8 +127,10 @@ final class PagerView: UIView, UIScrollViewDelegate {
         var wanted = Set([Int(at.rounded(.down)), Int(at.rounded(.up))])
         if let middle = current.flatMap({ index(of: $0.pane) }) { wanted.formUnion(middle - 1...middle + 1) }
         for index in wanted where tabs.indices.contains(index) {
-            guard let view = AppModel.shared.view(for: tabs[index].pane), view.superview !== scroll else { continue }
-            view.isPreview = view !== current
+            let pane = tabs[index].pane
+            let isPreview = current?.pane != pane
+            guard let view = AppModel.shared.view(for: pane, preview: isPreview), view.superview !== scroll else { continue }
+            view.isPreview = isPreview
             view.frame = CGRect(x: CGFloat(index) * width, y: 0, width: width, height: scroll.bounds.height)
             scroll.addSubview(view)
         }
@@ -131,7 +145,7 @@ final class PagerView: UIView, UIScrollViewDelegate {
         load()
         let page = max(0, min(Int((scroll.contentOffset.x / width).rounded()), tabs.count - 1))
         update()
-        guard let space, tabs.indices.contains(page), let view = AppModel.shared.view(for: tabs[page].pane) else { return }
+        guard let space, tabs.indices.contains(page), let view = AppModel.shared.view(for: tabs[page].pane, preview: false) else { return }
         guard view !== current || view.superview !== scroll else { return }
         let old = current
         // Without a view before it, or after a tab closed, the keyboard opens.
@@ -139,8 +153,8 @@ final class PagerView: UIView, UIScrollViewDelegate {
         let hadField = old.map { $0.isReading && $0.hasKeyboard } ?? false
         current = view
         load()
-        AppModel.shared.updateReading(view)
         view.isPreview = false
+        AppModel.shared.updateReading(view)
         view.focus()
         if view.isReading ? hadField : hadKeyboard && TerminalView.wantsKeyboard {
             openKeyboard(view)

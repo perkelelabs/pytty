@@ -69,6 +69,15 @@ pub unsafe extern "C" fn pytty_app_warm_up(app: *mut PyTTYApp, scale: f32) {
     ));
 }
 
+/// Immediately compresses scrollback for every session (e.g. on an OS memory warning).
+///
+/// # Safety
+/// `app` is a live `PyTTYApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pytty_app_memory_pressure(app: *mut PyTTYApp) {
+    unsafe { self::app(app) }.ws.compress_scrollback_now();
+}
+
 /// Creates the app: loads the config file (`config_path`, or the platform default when
 /// NULL) and watches it for changes. Problems arrive as `PYTTY_EVENT_KIND_CONFIG_WARNING`
 /// events. Free with `pytty_app_free`.
@@ -97,11 +106,14 @@ pub unsafe extern "C" fn pytty_app_new(
     });
     let mut helper_warning = install_ctty_helper();
     let (mut ws, startup_warnings) = Workspace::load(path, notifier);
-    // Programs outlive the app in `tyttyy` when installed, falling back to `pytty-ptyd`.
-    if let Some(daemon) = Workspace::find_process_daemon() {
-        ws.enable_process_daemon(daemon);
+    #[cfg(not(target_os = "ios"))]
+    {
+        // Programs outlive the app in `tyttyy` when installed, falling back to `pytty-ptyd`.
+        if let Some(daemon) = Workspace::find_process_daemon() {
+            ws.enable_process_daemon(daemon);
+        }
+        ws.enable_local_tyttyy();
     }
-    ws.enable_local_tyttyy();
     let startup_warnings = helper_warning
         .take()
         .into_iter()
