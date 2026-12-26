@@ -161,7 +161,7 @@ fn a_terminal_over_tcp_survives_the_network() {
     };
     let network = Network::to(machine.port, 100_000_000);
     let conn = machine.connect_to(network.port);
-    assert_eq!(conn.protocol(), (1, 6));
+    assert_eq!(conn.protocol(), (1, 7));
     let command = ["/bin/sh", "-c", "stty -echo; echo ready; cat"].map(str::to_owned);
     let (_, mut pty) = conn
         .spawn_and_attach(None, &command, None, &[], PtySize::default(), &[])

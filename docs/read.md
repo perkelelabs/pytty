@@ -50,7 +50,7 @@ of the box: `do` is `answer`, `give` or `kill`).
 
 A program can keep an agent in a container that sees only its project, such as `koppi box`
 ([koppi](https://github.com/perkelelabs/koppi/blob/main/docs/box.md) has the format). Its process has `TYTTYY_CONTROL` in its
-environment, a socket that tells what the agent asks for and may do. `tyttyy` 1.6 carries one line to it and
+environment, a socket that tells what the agent asks for and may do. `tyttyy` 1.7 carries one line to it and
 one back. Then the view has a bar with the project and the rights, where the user gives more or ends the box, and each question
 is a card: allow, always allow, do not allow. pytty decides nothing by itself. Without such a program, or with an older `tyttyy`,
 nothing of this shows.

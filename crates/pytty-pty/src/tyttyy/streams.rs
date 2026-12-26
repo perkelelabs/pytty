@@ -17,7 +17,7 @@ pub const STREAMS_MINOR: u16 = 3;
 /// First minor version with the logs of agents.
 pub const LOGS_MINOR: u16 = 5;
 /// First minor version that carries a line to the program in a session.
-pub const CONTROL_MINOR: u16 = 6;
+pub const CONTROL_MINOR: u16 = 7;
 /// What the other side of one stream can send ahead.
 const WINDOW: u32 = 256 << 10;
 /// What all streams together can, roughly: the output of a terminal waits behind it.
@@ -34,7 +34,7 @@ const END: u8 = 23;
 pub(super) const PONG: u8 = 24;
 const AGENT_LOG: u8 = 28;
 const READ_LOG: u8 = 29;
-const CONTROL: u8 = 30;
+const CONTROL: u8 = 31;
 
 /// How sure the machine is that a log is the one of the agent in the session.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

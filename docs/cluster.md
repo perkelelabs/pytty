@@ -110,7 +110,7 @@ changed the size of the terminal. With several versions:
 Version 1.5 finds and reads the log of the agent in a session, for [read.md](read.md). `tyttyy` decides on
 its own machine which file that is and reads no other one; pytty never gives it a path.
 
-Version 1.6 carries one line to the control socket of the program in a session, for the box of an agent ([read.md](read.md)).
+Version 1.7 carries one line to the control socket of the program in a session, for the box of an agent ([read.md](read.md)).
 
 | Call | Gives |
 |---|---|
