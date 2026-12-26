@@ -34,13 +34,14 @@ export class View {
   constructor(host) {
     this.host = host;
     this.list = el("div.items");
+    this.streaming = el("div.agent.streaming", { hidden: true, ariaLive: "off" });
     this.waiting = el("div.waiting");
     this.thinking = el("div.thinking", { hidden: true, role: "status", ariaLive: "polite" });
     this.live = el("div.live", { role: "status" });
     this.note = el("div.note-top", { hidden: true });
     this.older = el("div.older", { hidden: true }, "Loading older messages…");
     this.box = new Box(host, () => this.settle());
-    this.content = el("div.content", {}, this.older, this.note, this.list, this.waiting, this.thinking, this.live, this.box.questions);
+    this.content = el("div.content", {}, this.older, this.note, this.list, this.streaming, this.waiting, this.thinking, this.live, this.box.questions);
     this.scroller = el("div.scroller", { tabIndex: -1 }, this.content);
     this.prevBtn = el("button.jump", { ariaLabel: "Previous Message of Mine", title: "Previous Message of Mine", onclick: () => this.jump(-1) }, icon("go-up"));
     this.nextBtn = el("button.jump", { hidden: true, ariaLabel: "Next Message of Mine", title: "Next Message of Mine", onclick: () => this.jump(1) }, icon("go-down"));
@@ -77,12 +78,17 @@ export class View {
     this.unseen = 0;
     this.lastScrollTop = 0;
     this.thinkingKey = "";
+    clearTimeout(this.streamHoldTimer);
+    this.streamHoldTimer = null;
+    this.streamText = null;
+    this.streamKey = "";
+    this.drawStream();
     this.drawWaiting();
     this.drawThinking();
     this.updateNav();
   }
 
-  close() { this.sizes.disconnect(); this.element.remove(); clearTimeout(this.timer); }
+  close() { this.sizes.disconnect(); this.element.remove(); clearTimeout(this.timer); clearTimeout(this.streamHoldTimer); }
 
   message(message) {
     this[{ read: "news", read_older: "olderNews", read_status: "statusNews", read_text: "textNews", read_box: "boxNews", read_box_done: "boxDone" }[message.t]]?.(message);
@@ -128,6 +134,12 @@ export class View {
     if (own.length) {
       const texts = own.map(plain);
       this.pending = this.pending.filter((each) => !texts.includes(plain(each.text)));
+    }
+    if (fresh || items.some((item) => item.is === "agent" || item.is === "me")) {
+      clearTimeout(this.streamHoldTimer);
+      this.streamHoldTimer = null;
+      this.streamText = null;
+      this.drawStream();
     }
     this.drawWaiting();
     this.drawThinking();
@@ -315,9 +327,28 @@ export class View {
     this.drawThinking();
   }
 
+  /** Shows the live in-progress assistant reply extracted from the terminal screen. */
+  drawStream() {
+    const shows = this.showsLog() && !!this.streamText && !this.live.childElementCount;
+    const key = shows ? this.streamText : "";
+    if (key === this.streamKey) return;
+    this.streamKey = key;
+    if (!shows) {
+      this.streaming.hidden = true;
+      this.streaming.replaceChildren();
+      return;
+    }
+    this.streaming.replaceChildren(
+      ...markdown(this.streamText, this.host),
+      el("div.stream-footer", {}, el("span.typing-dots", { ariaHidden: "true" }, el("i"), el("i"), el("i"))),
+    );
+    this.streaming.hidden = false;
+    this.settle();
+  }
+
   /** Shows an in-stream typing indicator below the last message while the agent is responding. */
   drawThinking() {
-    const shows = this.showsLog() && (!!this.work || this.pending.length > 0) && !this.live.childElementCount;
+    const shows = this.showsLog() && (!!this.work || this.pending.length > 0) && !this.live.childElementCount && !this.streamText;
     const text = this.work ? this.work.text : "Thinking…";
     const about = this.work?.about || "";
     const key = shows ? JSON.stringify([text, about]) : "";
@@ -340,19 +371,32 @@ export class View {
 
   // What the terminal shows
 
-  statusNews({ work, limits, question, tail, waits }) {
+  statusNews({ work, limits, question, tail, waits, stream }) {
     this.work = work;
     if (limits.length) this.limits = limits;
+    clearTimeout(this.streamHoldTimer);
+    this.streamHoldTimer = null;
+    this.streamText = typeof stream === "string" && stream.trim() ? stream : null;
+    if (this.streamText && !work) {
+      this.streamHoldTimer = setTimeout(() => {
+        this.streamHoldTimer = null;
+        this.streamText = null;
+        this.drawStream();
+        this.drawThinking();
+      }, 1800);
+    }
     this.drawStatus();
     this.drawWaiting();
     const key = JSON.stringify([question?.text, question?.choices, tail, waits]);
-    if (key === this.liveKey) return;
-    this.liveKey = key;
-    this.live.replaceChildren(...(question ? this.question(question) : tail && this.showsLog() ? [
-      el("div.asks", {}, el("b", {}, waits ? `${this.host.name} waits for you` : "The terminal shows now"),
-        el("pre.tail.pans", {}, tail), el("button.pill", { onclick: () => this.host.terminal() }, "Show the Terminal")),
-    ] : []));
-    if (question) this.toEnd(false); else this.settle();
+    if (key !== this.liveKey) {
+      this.liveKey = key;
+      this.live.replaceChildren(...(question ? this.question(question) : tail && this.showsLog() ? [
+        el("div.asks", {}, el("b", {}, waits ? `${this.host.name} waits for you` : "The terminal shows now"),
+          el("pre.tail.pans", {}, tail), el("button.pill", { onclick: () => this.host.terminal() }, "Show the Terminal")),
+      ] : []));
+      if (question) this.toEnd(false); else this.settle();
+    }
+    this.drawStream();
     this.drawThinking();
   }
 

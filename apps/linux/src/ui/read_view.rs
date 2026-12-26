@@ -512,6 +512,7 @@ pub struct ReadView {
     last_working: Cell<bool>,
     last_cols: Cell<u16>,
     last_wants_text: Cell<bool>,
+    last_streaming: Cell<bool>,
     last_submit: Cell<Option<Instant>>,
     waiting: RefCell<Vec<String>>,
     coalesce_timer: RefCell<Option<glib::SourceId>>,
@@ -654,6 +655,7 @@ impl ReadView {
             last_working: Cell::new(false),
             last_cols: Cell::new(0),
             last_wants_text: Cell::new(false),
+            last_streaming: Cell::new(false),
             last_submit: Cell::new(None),
             waiting: RefCell::new(Vec::new()),
             coalesce_timer: RefCell::new(None),
@@ -871,6 +873,7 @@ impl ReadView {
             return;
         };
         let wants_text = reader.wants_text();
+        let is_streaming = reader.is_streaming();
         let pane = self.pane;
         let snapshot = with_ws(|ws| {
             let session = ws.session(pane)?;
@@ -884,6 +887,7 @@ impl ReadView {
                 && self.last_working.get() == working
                 && self.last_cols.get() == columns
                 && self.last_wants_text.get() == wants_text
+                && self.last_streaming.get() == is_streaming
             {
                 return None;
             }
@@ -892,8 +896,15 @@ impl ReadView {
             self.last_working.set(working);
             self.last_cols.set(columns);
             self.last_wants_text.set(wants_text);
+            self.last_streaming.set(is_streaming);
             let text = session.text(false).unwrap_or_default();
-            let all = wants_text.then(|| session.text_tail(200_000).unwrap_or_default());
+            let all = if wants_text {
+                Some(session.text_tail(200_000).unwrap_or_default())
+            } else if working || is_streaming {
+                Some(session.text_tail(16_384).unwrap_or_default())
+            } else {
+                None
+            };
             Some((text, all, usize::from(columns), blocked, working))
         });
         let key = snapshot.and_then(|(text, all, columns, blocked, working)| {

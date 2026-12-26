@@ -44,6 +44,7 @@
 .read .agent { margin: 12px 0; }
 .read .agent > time { float: right; font-size: 12px; color: var(--read-soft); margin: 3px 0 0 10px; }
 .read .agent-actions { display: flex; justify-content: flex-end; margin-top: 4px; }
+.read .stream-footer { display: flex; align-items: center; min-height: 28px; margin-top: 4px; }
 .read .copy-msg { min-height: 28px; padding: 0 9px; border-radius: 8px; font-size: 12.5px; font-weight: 500; color: var(--read-soft); }
 @media (hover: hover) { .read .copy-msg:hover { background: var(--read-box); color: var(--read-text); } }
 .read .copy-msg:active { background: var(--read-box); color: var(--read-text); }
@@ -184,6 +185,7 @@
 :root[data-host="gtk"] .read .me { border-radius: 15px 15px 5px 15px; padding: 8px 13px; }
 :root[data-host="gtk"] .read .steps { font-size: 13.5px; }
 :root[data-host="gtk"] .read .copy-msg { min-height: 24px; opacity: 0; transition: opacity .12s; }
+:root[data-host="gtk"] .read .stream-footer { min-height: 24px; }
 :root[data-host="gtk"] .read :is(.agent:hover .copy-msg, .copy-msg:focus-visible) { opacity: 1; }
 :root[data-host="gtk"] .read .box > summary { padding-inline: var(--gtk-gutter); }
 :root[data-host="gtk"] .read .status {

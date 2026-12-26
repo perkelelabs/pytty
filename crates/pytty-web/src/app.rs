@@ -427,8 +427,13 @@ impl App {
         };
         let columns = session.size().cols.into();
         let text = session.text(false).unwrap_or_default();
-        let all = readers.iter().any(|reader| reader.wants_text());
-        let all = all.then(|| session.text_tail(200_000).unwrap_or_default());
+        let all = if readers.iter().any(|reader| reader.wants_text()) {
+            Some(session.text_tail(200_000).unwrap_or_default())
+        } else if working || readers.iter().any(|reader| reader.is_streaming()) {
+            Some(session.text_tail(16_384).unwrap_or_default())
+        } else {
+            None
+        };
         let keys: Vec<Key> = readers
             .iter()
             .filter_map(|reader| reader.screen(&text, all.as_deref(), columns, blocked, working))

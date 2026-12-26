@@ -201,3 +201,66 @@ fn agent_named_is_case_insensitive_and_accepts_display_names() {
     assert_eq!(Agent::named("Antigravity"), Some(Agent::Antigravity));
     assert_eq!(Agent::named("zsh"), None);
 }
+
+fn claude_assistant(text: &str) -> String {
+    json!({
+        "type": "assistant",
+        "message": { "content": [{ "type": "text", "text": text }] }
+    })
+    .to_string()
+        + "\n"
+}
+
+fn next_status(rx: &Receiver<Value>) -> Value {
+    loop {
+        let value = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        if value["t"] == "read_status" {
+            return value;
+        }
+    }
+}
+
+#[test]
+fn live_stream_emits_updates_and_clears_when_log_commits() {
+    let fake = Arc::new(Fake::default());
+    let prompt = "Tell me about streaming";
+    fake.set(LogCertainty::Sure, "s1", &line(prompt));
+    let (reader, rx) = open(Agent::Claude, &fake);
+    assert_eq!(next(&rx).0, "log");
+    // Wait for the follow thread's initial read_status before pushing the first screen.
+    let _initial = next_status(&rx);
+
+    let screen1 = concat!(
+        "❯ Tell me about streaming\n",
+        "\n",
+        "● Streaming starts immediately as\n",
+        "\n",
+        "✻ Writing… (1s)\n",
+        "────────\n",
+        "❯ \n",
+        "────────\n",
+    );
+    reader.screen(screen1, None, 80, false, true);
+    let st1 = next_status(&rx);
+    assert_eq!(st1["stream"], "Streaming starts immediately as");
+    assert!(reader.is_streaming());
+
+    let reply = "Streaming starts immediately as tokens arrive on the screen.";
+    let screen2 = format!(
+        "❯ Tell me about streaming\n\n● {reply}\n\n✻ Writing… (2s)\n────────\n❯ \n────────\n"
+    );
+    reader.screen(&screen2, None, 80, false, true);
+    let st2 = next_status(&rx);
+    assert_eq!(st2["stream"], reply);
+    assert!(reader.is_streaming());
+
+    fake.set(
+        LogCertainty::Sure,
+        "s1",
+        &(line(prompt) + &claude_assistant(reply)),
+    );
+    assert_eq!(next(&rx), ("log".to_owned(), vec![reply.to_owned()], false));
+    let st3 = next_status(&rx);
+    assert!(st3["stream"].is_null(), "got stream: {}", st3["stream"]);
+    assert!(!reader.is_streaming());
+}

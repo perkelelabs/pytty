@@ -150,7 +150,13 @@ fn show_screen(app: &mut PyTTYApp, pane: PaneId) {
     let blocked = state == Some(AgentPaneState::Blocked);
     let working = state == Some(AgentPaneState::Working);
     let text = session.text(false).unwrap_or_default();
-    let all = (reader.wants_text()).then(|| session.text_tail(200_000).unwrap_or_default());
+    let all = if reader.wants_text() {
+        Some(session.text_tail(200_000).unwrap_or_default())
+    } else if working || reader.is_streaming() {
+        Some(session.text_tail(16_384).unwrap_or_default())
+    } else {
+        None
+    };
     let columns = session.size().cols.into();
     if let Some(key) = reader.screen(&text, all.as_deref(), columns, blocked, working) {
         press(&mut app.ws, pane, key);
