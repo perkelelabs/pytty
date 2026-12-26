@@ -2269,6 +2269,7 @@ impl Workspace {
         }
         if session.set_reported_title(cleaned) {
             self.mark_checkpoint_dirty();
+            self.shared_layout_changed();
         }
         Ok(true)
     }
@@ -4192,6 +4193,7 @@ impl Workspace {
             self.keyboard_focus(&self.all_windows())
         };
         let mut seen = Vec::new();
+        let mut title_changed = Vec::new();
         for (&pane, state) in &mut self.panes {
             for event in state.session.poll_events() {
                 if let Event::SearchUpdated(status) = event {
@@ -4239,6 +4241,7 @@ impl Workspace {
                     Event::TitleChanged(_) => {
                         moved.push(pane);
                         command_activity = true;
+                        title_changed.push(pane);
                     }
                     Event::RemoteHostChanged(_) | Event::ITerm2 { .. } => moved.push(pane),
                     Event::BadgeFormat(format) => {
@@ -4251,6 +4254,13 @@ impl Workspace {
         }
         for pane in seen {
             self.see_result_in_focus(pane);
+        }
+        title_changed.dedup();
+        if title_changed
+            .iter()
+            .any(|&pane| self.shared_reported_title_changed(pane))
+        {
+            self.shared_layout_changed();
         }
         if cwd_changed || (command_activity && self.config.restore.commands) {
             self.checkpoint_dirty = true;

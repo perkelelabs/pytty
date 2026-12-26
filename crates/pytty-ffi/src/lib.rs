@@ -30,6 +30,7 @@ mod lists;
 mod logging;
 mod problems;
 mod profiles;
+mod read;
 mod search;
 mod shortcuts;
 mod snapshot;

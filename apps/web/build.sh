@@ -14,14 +14,19 @@ if [ -n "${PYTTY_WASM_SYSROOT:-}" ]; then
 elif [ ! -d "$(rustc --print sysroot)/lib/rustlib/$wasm" ]; then
   rustup target add "$wasm"
 fi
-cargo build --release --target "$wasm" -p pytty-web-client
+cargo build --profile web --target "$wasm" -p pytty-web-client
 cargo build --release -p pytty-web-bindgen
 
 find "$out" -mindepth 1 -delete
-mkdir "$out/fonts"
-cp -r apps/web/page/. "$out/"
+# The page asks for the files at the top each time; those of the folders get names with a hash.
+mkdir "$out/fonts" "$out/page"
+cp -r apps/web/page/. "$out/page/"
+for file in index.html sw.js manifest.json icon.svg icon-180.png icon-512.png; do
+  mv "$out/page/$file" "$out/"
+done
 cp docs/licenses.md "$out/"
-"$target/release/pytty-web-bindgen" "$target/$wasm/release/pytty_web_client.wasm" "$out/client"
+cp crates/pytty-text/fonts/SymbolsNerdFont-Regular.ttf "$out/fonts/"
+"$target/release/pytty-web-bindgen" "$target/$wasm/web/pytty_web_client.wasm" "$out/client"
 fonts=${PYTTY_FONTS:-/usr/share/fonts}
 if [ -z "$(find "$fonts" -name AdwaitaMono-Regular.ttf 2>/dev/null)" ]; then
   # macOS and Windows do not have them.
@@ -34,10 +39,11 @@ if [ -z "$(find "$fonts" -name AdwaitaMono-Regular.ttf 2>/dev/null)" ]; then
     tar -xJf "$target/$name.tar.xz" -C "$target"
   fi
 fi
-for font in AdwaitaMono-{Regular,Bold,Italic,BoldItalic} AdwaitaSans-Regular; do
+for font in AdwaitaMono-{Regular,Bold,Italic,BoldItalic}; do
   file=$(find "$fonts" -name "$font.ttf" | head -1)
   [ -n "$file" ] || { echo "the font $font.ttf is not there" >&2; exit 1; }
   cp "$file" "$out/fonts/"
 done
+"$target/release/pytty-web-bindgen" pack "$out"
 find "$out" -type f \( -name '*.wasm' -o -name '*.js' -o -name '*.css' -o -name '*.ttf' \) \
   -exec gzip -9 -k {} +

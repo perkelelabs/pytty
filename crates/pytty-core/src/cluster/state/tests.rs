@@ -75,12 +75,15 @@ impl Member {
 
     fn change(&mut self, to: Spaces, fates: &[(&str, Fate)]) -> State {
         let fates = fates.iter().map(|(id, fate)| ((*id).to_owned(), *fate));
+        let empty = BTreeMap::new();
         let new = self.state.edit(
             &Edit {
                 base: &self.layout,
                 mine: &to,
                 fates: &fates.collect(),
                 pinned: &HashSet::new(),
+                base_titles: &empty,
+                mine_titles: &empty,
             },
             &mut self.clock,
         );
@@ -457,6 +460,8 @@ fn a_hidden_session_stays_in_its_tab() {
             mine: &mine,
             fates: &BTreeMap::new(),
             pinned: &HashSet::new(),
+            base_titles: &BTreeMap::new(),
+            mine_titles: &BTreeMap::new(),
         },
         &mut a.clock,
     );
@@ -575,4 +580,112 @@ fn a_look_at_news_changes_nothing() {
             std::mem::swap(&mut a, &mut b);
         }
     }
+}
+
+#[test]
+fn session_reported_titles_sync_with_lww_and_prune() {
+    let [mut a, mut b] = ["x", "main"].map(Member::new);
+    let spaces = Spaces(vec![space("s", vec![tab("1", &["x/1"])])]);
+    a.change(spaces.clone(), &[]);
+    b.receive(a.state.clone());
+
+    let empty = BTreeMap::new();
+    let none_title = BTreeMap::from([("x/1".to_owned(), None)]);
+    let no_edit = a.state.edit(
+        &Edit {
+            base: &a.layout,
+            mine: &a.layout,
+            fates: &BTreeMap::new(),
+            pinned: &HashSet::new(),
+            base_titles: &empty,
+            mine_titles: &none_title,
+        },
+        &mut a.clock,
+    );
+    assert!(no_edit.is_empty(), "absent None emits no edit");
+
+    let first_title = BTreeMap::from([("x/1".to_owned(), Some("Traficom".to_owned()))]);
+    let delta1 = a.state.edit(
+        &Edit {
+            base: &a.layout,
+            mine: &a.layout,
+            fates: &BTreeMap::new(),
+            pinned: &HashSet::new(),
+            base_titles: &none_title,
+            mine_titles: &first_title,
+        },
+        &mut a.clock,
+    );
+    assert_eq!(b.receive(delta1.clone()).sessions.len(), 1);
+    assert_eq!(b.state.session_titles(), first_title);
+
+    let same_edit = a.state.edit(
+        &Edit {
+            base: &a.layout,
+            mine: &a.layout,
+            fates: &BTreeMap::new(),
+            pinned: &HashSet::new(),
+            base_titles: &first_title,
+            mine_titles: &first_title,
+        },
+        &mut a.clock,
+    );
+    assert!(same_edit.is_empty(), "matching title emits no edit");
+
+    let second_title = BTreeMap::from([("x/1".to_owned(), Some("pkilo".to_owned()))]);
+    let delta2 = b.state.edit(
+        &Edit {
+            base: &b.layout,
+            mine: &b.layout,
+            fates: &BTreeMap::new(),
+            pinned: &HashSet::new(),
+            base_titles: &first_title,
+            mine_titles: &second_title,
+        },
+        &mut b.clock,
+    );
+    a.receive(delta2);
+    assert_eq!(a.state.session_titles(), second_title);
+    assert_eq!(b.state.session_titles(), second_title);
+
+    let cleared = BTreeMap::from([("x/1".to_owned(), None)]);
+    let delta3 = a.state.edit(
+        &Edit {
+            base: &a.layout,
+            mine: &a.layout,
+            fates: &BTreeMap::new(),
+            pinned: &HashSet::new(),
+            base_titles: &second_title,
+            mine_titles: &cleared,
+        },
+        &mut a.clock,
+    );
+    b.receive(delta3);
+    assert_eq!(a.state.session_titles(), cleared);
+    assert_eq!(b.state.session_titles(), cleared);
+
+    // Commutative & idempotent merge check.
+    let mut ab = a.state.clone();
+    ab.merge(b.state.clone());
+    let mut ba = b.state.clone();
+    ba.merge(a.state.clone());
+    assert_eq!(ab, ba);
+    assert_eq!(ab.clone().merge(a.state.clone()), State::default());
+
+    // Referenced session titles survive pruning; unreferenced expired records drop.
+    let active_newest = a.state.sessions["x/1"].newest();
+    a.state.forget_before(active_newest + 1);
+    assert!(a.state.sessions.contains_key("x/1"));
+    a.state.sessions.insert(
+        "old/9".to_owned(),
+        SessionRecord {
+            fate: None,
+            title: Some(Field {
+                at: Stamp(10, "x".to_owned()),
+                is: Some("stale".to_owned()),
+            }),
+        },
+    );
+    a.state.forget_before(20);
+    assert!(!a.state.sessions.contains_key("old/9"));
 }

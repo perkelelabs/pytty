@@ -16,7 +16,8 @@ use crate::app::{PyTTYApp, app};
 use crate::read_str;
 
 /// Connects to `address` ("host:port", valid during the call) and returns a socket that the
-/// core closes, or the negative number of the error (-1 when it is not known). Blocks for `timeout_ms` at most. Runs on any thread.
+/// core closes, or the negative number of the error (-1 when it is not known). Blocks for
+/// `timeout_ms` at most. Runs on any thread.
 pub type PyTTYDialer =
     Option<unsafe extern "C" fn(address: *const c_char, timeout_ms: c_int) -> c_int>;
 

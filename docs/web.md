@@ -112,6 +112,24 @@ Add the page to the home screen: it then opens without the bars of the browser.
 - Paste takes text, links and images; an image goes as a file. Safari shows a small "Paste" of its own
   after the tap: tap that too. A page without https gets no clipboard.
 
+## The conversation of an agent
+
+In a terminal with Claude Code, Codex or Antigravity the page can show the conversation as text to read, in
+the place of the terminal. The agent runs on as before; the speech bubble at the top changes between the two.
+A phone shows the conversation first, a computer the terminal, and the choice stays for each terminal.
+
+- It opens at the newest message, follows what is new, and stays where you are when you scroll up. The
+  round button goes to the newest, the blue keys to your messages. Older messages load when you scroll up.
+- What the agent does is one line for each step: tap it for the command and its result.
+- When the agent asks something, its answers are buttons. A screen that the page does not know shows below
+  the text as it is, so that you see what you answer.
+- A tap on a path offers to copy it or to add it to your message.
+- The machine of the terminal needs `tyttyy` 1.5. Without it, or when it is not certain which conversation
+  the terminal has, the page says so and shows the text of the terminal, with its broken lines joined. For
+  Codex, `thread-id` in its status line (`/statusline`) makes it certain.
+
+How it works is in [read.md](read.md).
+
 ## Files and photos
 
 The button left of the text field on the phone sends photos and files to the machine of the pane. In a desktop
@@ -142,11 +160,31 @@ A browser does not give a page Ctrl+T, Ctrl+N and Ctrl+W. In a window of its own
 an app) or in full screen in Chrome it gives them. Ctrl+Shift+V, Shift+Insert and Super+V paste, and
 in an agent also Ctrl+V.
 
+## How the page loads
+
+On a mobile network (80 ms for a round trip, 1.5 MB/s) a first visit shows a terminal after about 2 s,
+and a later one after about 0.6 s. What keeps it that way:
+
+- `apps/web/build.sh` ends with `pytty-web-bindgen pack`: the folders `client`, `fonts` and `page` get
+  a hash of their contents in their name, and a browser keeps their files forever. A file of `page` names
+  the others relative to itself (`../fonts/`, `import.meta.url`), and a module can `import()` another one
+  later. Each file has a Brotli copy and, for a browser without HTTPS, a gzip copy.
+- `index.html` asks for the renderer and the regular font before any module runs, and names all modules
+  that `main.js` imports. Add a new one there.
+- The connection starts at the same time, so the tabs show before the renderer is there. The other
+  styles of the font come after the first picture, and Symbols Nerd Font when a text needs it.
+- `keep.js` keeps the files of the page in the browser, and `sw.js` shows them. A later visit starts
+  from there, with the look and the size of the last one, and only then connects. After the first
+  picture the page asks for `files.json`, the list of the files. When the server has another version,
+  the page gets its files and loads itself again.
+
 ## Tests
 
 `just web test` opens the page of a real pytty in a browser in Docker, as a phone and as a computer,
 does what a user does, and keeps screenshots in `build/web-test/`. `just web test webkit` takes the
 engine of Safari. `PYTTY_TEST_TYTTYY=<a static tyttyy>` adds other machines, one of them offline.
+With that, `just web test webkit read` checks the conversations with false agents
+(`apps/web/test/agents.py`).
 
 `apps/web/test/safari/run.sh` on a Mac uses the page in the Safari of an iOS simulator, with touches,
 the keyboard and the clipboard of iOS; `serve.sh` next to it starts the server on a machine with Docker.

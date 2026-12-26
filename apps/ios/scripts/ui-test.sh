@@ -16,6 +16,7 @@ for test in "$@"; do only+=("-only-testing:UITests/UseTests/$test"); done
 
 xcrun simctl boot "$simulator" 2>/dev/null || true
 xcrun simctl bootstatus "$simulator" >/dev/null
+xcrun simctl ui "$simulator" appearance "${PYTTY_UI_APPEARANCE:-light}"
 xcodegen generate --quiet
 
 # XCTest waits while a finger is down, so the pictures in the middle of a drag come from here.

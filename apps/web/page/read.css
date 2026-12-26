@@ -1,0 +1,97 @@
+/* The conversation of an agent (read.js). */
+.read { position: absolute; inset: 0; z-index: 5; display: flex; flex-direction: column; background: var(--read-bg); color: var(--read-text);
+  --read-bg: light-dark(#fff, #1b1d22); --read-text: light-dark(#1d1d20, #e6e6e8); --read-soft: light-dark(#66666e, #9d9da6);
+  --read-line: light-dark(rgb(0 0 0 / .12), rgb(255 255 255 / .13)); --read-box: light-dark(#f3f4f6, #25282e);
+  --read-me: light-dark(#dcebfd, #24476f); --read-link: light-dark(#0461be, #81c4ff);
+  font: 16px/1.5 "Adwaita Sans", system-ui, sans-serif; cursor: auto; }
+.read .scroller { flex: 1; min-height: 0; overflow: hidden auto; overscroll-behavior: contain; touch-action: pan-y; outline: 0;
+  overflow-anchor: none; user-select: text; -webkit-user-select: text; }
+.read .content { max-width: 780px; margin: 0 auto; padding: 14px 16px 18px; overflow-wrap: anywhere; }
+.read button { user-select: none; -webkit-user-select: none; touch-action: manipulation; }
+.read .items:not([data-empty=""])::before { content: attr(data-empty); display: block; text-align: center; color: var(--read-soft); padding: 30vh 0 0; }
+.read .older, .read .day { text-align: center; color: var(--read-soft); font-size: 13px; padding: 6px 0; }
+.read .day { margin: 14px 0 2px; }
+.read .note-top { background: var(--read-box); color: var(--read-soft); border-radius: 10px; padding: 9px 12px; font-size: 14px; line-height: 1.4; margin-bottom: 12px; }
+.read .screen { font: 14px/1.5 "Adwaita Mono", ui-monospace, monospace; white-space: pre-wrap; }
+
+.read .me { margin: 18px 0 14px auto; width: fit-content; max-width: 88%; background: var(--read-me); border-radius: 16px 16px 4px 16px; padding: 9px 13px; }
+.read .me .words { white-space: pre-wrap; }
+.read .me .long { max-height: 14.5em; overflow: hidden; mask: linear-gradient(#000 80%, transparent); -webkit-mask: linear-gradient(#000 80%, transparent); }
+.read .me time { display: block; text-align: right; font-size: 12px; line-height: 1.3; opacity: .65; margin-top: 2px; }
+.read .me .all { font-weight: 600; font-size: 14px; min-height: 32px; color: var(--read-link); }
+.read .waiting .me { opacity: .65; }
+
+.read .agent { margin: 12px 0; }
+.read .agent > time { float: right; font-size: 12px; color: var(--read-soft); margin: 3px 0 0 10px; }
+.read :is(.agent, .thought, li, blockquote) > :first-child { margin-top: 0; }
+.read :is(.agent, .thought, li, blockquote) > :last-child { margin-bottom: 0; }
+.read p { margin: .65em 0; }
+.read :is(h2, h3, h4, h5, h6) { margin: 1.15em 0 .4em; line-height: 1.3; font-weight: 700; font-size: 1em; }
+.read h2 { font-size: 1.28em; } .read h3 { font-size: 1.16em; } .read h4 { font-size: 1.06em; }
+.read :is(ul, ol) { margin: .5em 0; padding-left: 1.45em; }
+.read li { margin: .28em 0; }
+.read li::marker { color: var(--read-soft); }
+.read li.task { list-style: none; margin-left: -1.45em; }
+.read li.task .box { display: inline-grid; place-items: center; width: 1.05em; height: 1.05em; margin-right: .4em; border: 1.5px solid var(--read-soft);
+  border-radius: 4px; font-size: .85em; line-height: 1; vertical-align: -.1em; }
+.read li.task .done { background: var(--accent, #3584e4); border-color: transparent; color: #fff; }
+.read blockquote { margin: .7em 0; padding-left: 12px; border-left: 3px solid var(--read-line); color: var(--read-soft); }
+.read hr { border: 0; border-top: 1px solid var(--read-line); margin: 1.1em 0; }
+.read a, .read .path { color: var(--read-link); text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 35%, transparent); text-underline-offset: 3px; }
+.read .path { display: inline; font: inherit; text-align: left; cursor: pointer; }
+.read code { font: .86em/1.45 "Adwaita Mono", ui-monospace, monospace; }
+.read :not(pre) > code { background: var(--read-box); border-radius: 5px; padding: .12em .34em; }
+.read .pans { overflow-x: auto; overscroll-behavior-x: contain; touch-action: pan-x pan-y; scrollbar-width: thin; }
+.read .code { margin: .75em 0; background: var(--read-box); border-radius: 10px; overflow: hidden; }
+.read .code .about { display: flex; justify-content: space-between; align-items: center; padding-left: 12px; font-size: 12.5px; color: var(--read-soft); }
+.read .code .copy { min-height: 34px; padding: 0 12px; font-weight: 600; }
+.read .code pre { margin: 0; padding: 0 12px 11px; overflow-wrap: normal; }
+.read .table { margin: .75em 0; border: 1px solid var(--read-line); border-radius: 10px; width: fit-content; max-width: 100%; }
+.read table { border-collapse: collapse; font-size: 14.5px; line-height: 1.4; overflow-wrap: normal; }
+.read :is(th, td) { padding: 7px 11px; text-align: left; vertical-align: top; max-width: 270px; min-width: 56px; }
+.read th { background: var(--read-box); font-weight: 650; }
+.read td { border-top: 1px solid var(--read-line); }
+.read :is(th, td) + :is(th, td) { border-left: 1px solid var(--read-line); }
+
+/* What the agent does: one line for each step. */
+.read .steps { margin: 8px 0; border-left: 2px solid var(--read-line); padding-left: 9px; font-size: 14px; }
+.read .steps.folds:not(.all) > .step:not(:nth-last-child(-n+3)) { display: none; }
+.read .steps.all > .more { display: none; }
+.read .steps > .more { min-height: 32px; color: var(--read-soft); font-weight: 600; }
+.read summary { display: flex; align-items: center; gap: 7px; min-height: 32px; list-style: none; cursor: pointer; color: var(--read-soft); user-select: none; -webkit-user-select: none; }
+.read summary::-webkit-details-marker { display: none; }
+.read summary b { font-weight: 600; flex: none; max-width: 55%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: color-mix(in srgb, var(--read-text) 80%, transparent); }
+.read summary span:not(.icon) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.read summary .icon { width: 12px; height: 12px; opacity: .5; transform: rotate(-90deg); }
+.read details[open] > summary .icon { transform: none; }
+.read .step.error > summary b { color: light-dark(#c30000, #ff938c); }
+.read .step .code { margin: 4px 0 8px; }
+.read .step pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 50vh; overflow-y: auto; font-size: 14.5px; }
+.read .step .none { color: var(--read-soft); margin: 4px 0 8px; }
+.read .thought { color: var(--read-soft); padding-bottom: 8px; font-size: 15px; }
+.read .note { text-align: center; color: var(--read-soft); font-size: 13.5px; margin: 14px 8px; white-space: pre-wrap; }
+.read .note.error { color: light-dark(#c30000, #ff938c); }
+
+/* What the terminal shows now, and the way to the newest. */
+.read .asks { margin: 14px 0 0; padding: 12px; border-radius: 14px; background: var(--read-box); box-shadow: inset 0 0 0 1.5px var(--accent, #3584e4); display: grid; gap: 9px; }
+.read .asks .words { white-space: pre-wrap; }
+.read .asks .choice { text-align: left; min-height: 44px; padding: 9px 13px; border-radius: 11px; background: color-mix(in srgb, var(--accent, #3584e4) 20%, transparent); }
+.read .asks .choice b { display: block; font-weight: 600; }
+.read .asks .choice small { display: block; font-size: 13.5px; line-height: 1.35; opacity: .75; }
+.read .asks .choice:disabled { opacity: .5; }
+.read .asks .choice.taken { opacity: 1; background: var(--accent, #3584e4); color: #fff; }
+.read .tail { margin: 0; font: 12.5px/1.4 "Adwaita Mono", ui-monospace, monospace; white-space: pre; overflow-wrap: normal; }
+.read .asks .pill { justify-self: start; min-height: 40px; padding: 0 16px; border-radius: 20px; font-weight: 600; background: color-mix(in srgb, currentColor 12%, transparent); }
+.read .status { flex: none; display: flex; align-items: baseline; gap: 8px; padding: 6px 16px; font-size: 13.5px; border-top: 1px solid var(--read-line);
+  color: var(--read-soft); white-space: nowrap; overflow: hidden; }
+.read .status b { font-weight: 600; color: var(--read-text); overflow: hidden; text-overflow: ellipsis; }
+.read .status .about { flex: 1; overflow: hidden; text-overflow: ellipsis; }
+.read .status .limits { margin-left: auto; }
+.read .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--accent, #3584e4); animation: read-pulse 1.6s ease-in-out infinite; }
+@keyframes read-pulse { 50% { opacity: .3; } }
+.read .newest { position: absolute; right: 14px; bottom: 46px; z-index: 2; display: flex; align-items: center; justify-content: center; gap: 6px; min-width: 44px; height: 44px;
+  padding: 0 13px; border-radius: 22px; background: light-dark(#fff, #3a3d45); box-shadow: 0 1px 6px rgb(0 0 0 / .35); font-size: 14px; font-weight: 600; }
+.read .newest span:not(.icon):empty { display: none; }
+.read .write { flex: none; padding: 8px 16px 12px; }
+.read .write textarea { display: block; width: 100%; max-width: 780px; margin: 0 auto; min-height: 40px; max-height: 200px; padding: 9px 12px; border-radius: 12px; resize: none; line-height: 22px;
+  background: var(--read-box); border: 1px solid var(--read-line); outline-offset: 0; }

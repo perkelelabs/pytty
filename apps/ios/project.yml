@@ -30,6 +30,11 @@ targets:
       - path: ../../docs/licenses.md
         buildPhase: resources
         group: Shared
+      # The conversation of an agent (docs/read.md).
+      - path: ../web/page
+        type: folder
+        buildPhase: resources
+        group: Shared
       - path: build/guest
         type: folder
         buildPhase: resources

@@ -121,6 +121,23 @@ The home disk stays. At the first start `/home/dev` gets the name of the new use
 old path, and the conversations of Claude Code move with it. The old `system.qcow2` stays until the user
 deletes it in the settings.
 
+## The conversation of an agent
+
+The terminal of an agent is hard to read on a phone. A terminal with Claude Code, Codex or Antigravity shows its
+conversation first ([docs/read.md](read.md)), and the button with the speech bubble changes between the two. The choice
+stays for the session (its machine and its id in `tyttyy`).
+
+- `ReadView` lies over the `TerminalView`, beside it and not in it, so that the pages, the size of the session and the focus stay the same. In it are
+  the page `read.html` of `apps/web/page`, a native field for the message, and the row of keys while the
+  keyboard is closed.
+- `PageFiles` gives the page only the files of the app (`pytty-page:`). The page has no network and no navigation: its links
+  and paths go to the app as messages. A link then opens as one of the terminal does.
+- Only the terminal of the user has a live reader (`pytty_app_read_open`). The pages next to it keep what they showed.
+- When it is not certain which conversation the terminal has, the terminal shows. The button then tells why. The conversation
+  comes by itself when it is certain.
+- The keyboard opens with a tap on the field, not with the page. Paste, photos and files go into the field.
+- A swipe to the side on the text turns the page. A table or code that is wider than the screen goes to the side itself.
+
 ## Tailscale in the Linux
 
 The programs in the Linux do not see the tailnet of the app. For them, such as SSH to a server that has no
@@ -205,8 +222,11 @@ each build for a phone, and look at the pictures that it leaves. It needs no win
   (`PYTTY_TAILNET_SERVER`; the step `login` of `PYTTY_STEPS`).
 - A machine there (`PYTTY_UI_MACHINE`, `desk` without it) with a pytty of the cluster, the phone in its list of devices,
   these programs, `python3`, and `~/work/long.txt` with the lines `line 1` to `line 400`. `claude` starts without a login
-  when `ANTHROPIC_API_KEY` has any value and `~/.claude.json` has it as approved.
-- `PYTTY_UI_SHOTS`: the folder for the pictures. `PYTTY_UI_SLEEP`: seconds in the background, 90 without it.
+  when `ANTHROPIC_API_KEY` has any value and `~/.claude.json` has it as approved. Instead of the pytty of the cluster
+  the machine can be in `[[hosts]]` of the app.
+- `tyttyy` 1.5 there, and `apps/web/test/agents.py` as `~/agents/claude`, `~/agents/codex` and `~/agents/agy`: false agents
+  with conversations that they make up, for the tests with `Conversation` in the name.
+- `PYTTY_UI_SHOTS`: the folder for the pictures. `PYTTY_UI_SLEEP`: seconds in the background, 90 without it. `PYTTY_UI_APPEARANCE=dark`.
 
 `just ios ui-test testPages testPaste` runs only these.
 

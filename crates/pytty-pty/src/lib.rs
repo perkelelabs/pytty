@@ -745,6 +745,11 @@ impl PtyMaster {
         self.0.tyttyy_echo_state()
     }
 
+    /// If backed by `tyttyy`, its connection and the id of the session there.
+    pub fn tyttyy_connection(&self) -> Option<(std::sync::Arc<tyttyy::TyttyyConnection>, String)> {
+        self.0.tyttyy_connection()
+    }
+
     /// If backed by `tyttyy`, return `(host, session_id)`.
     pub fn tyttyy_identity(&self) -> Option<(String, String)> {
         self.0.tyttyy_identity()

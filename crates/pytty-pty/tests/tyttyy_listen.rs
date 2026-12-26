@@ -1,4 +1,4 @@
-//! The connection to `tyttyy listen` over TCP and the streams in it, with a real `tyttyy` 1.4
+//! The connection to `tyttyy listen` over TCP and the streams in it, with a real `tyttyy` 1.5
 //! from `PYTTY_TYTTYY`. `PYTTY_TYTTYY_OLD` is one of version 1.2.
 
 #![cfg(unix)]
@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use pytty_pty::tyttyy::{PortForward, TyttyyConnection};
+use pytty_pty::tyttyy::{AgentLog, LogCertainty, PortForward, TyttyyConnection};
 use pytty_pty::{InputSource, PtySize};
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -161,7 +161,7 @@ fn a_terminal_over_tcp_survives_the_network() {
     };
     let network = Network::to(machine.port, 100_000_000);
     let conn = machine.connect_to(network.port);
-    assert_eq!(conn.protocol(), (1, 4));
+    assert_eq!(conn.protocol(), (1, 5));
     let command = ["/bin/sh", "-c", "stty -echo; echo ready; cat"].map(str::to_owned);
     let (_, mut pty) = conn
         .spawn_and_attach(None, &command, None, &[], PtySize::default(), &[])
@@ -179,38 +179,6 @@ fn a_terminal_over_tcp_survives_the_network() {
     read_until(&mut pty.reader, "two");
     assert!(conn.wait_connected(WAIT));
     assert!(conn.open_port(port).is_ok());
-}
-
-#[test]
-fn typing_and_answers_stay_in_order_when_the_network_breaks() {
-    let Some(machine) = Machine::start() else {
-        return;
-    };
-    let network = Network::to(machine.port, 1 << 20);
-    let conn = machine.connect_to(network.port);
-    let command = ["/bin/sh", "-c", "stty raw -echo; echo ready; cat"].map(str::to_owned);
-    let (_, mut pty) = conn
-        .spawn_and_attach(None, &command, None, &[], PtySize::default(), &[])
-        .unwrap();
-    read_until(&mut pty.reader, "ready");
-    let mut expected = String::new();
-    for n in 0..300 {
-        let source = if n % 3 == 0 {
-            InputSource::Terminal
-        } else {
-            InputSource::User
-        };
-        let text = format!("{n}.");
-        (pty.writer)
-            .write_all_from(text.as_bytes(), source)
-            .unwrap();
-        expected += &text;
-        if n == 150 {
-            network.cut();
-        }
-    }
-    // In this order and once.
-    read_until(&mut pty.reader, &expected);
 }
 
 #[test]
@@ -243,6 +211,38 @@ fn a_host_that_refused_is_not_offline_and_comes_back() {
     machine.listener = Machine::listen(&machine.program, &machine.dir, machine.port).0;
     assert!(conn.wait_connected(WAIT));
     assert!(!conn.refused() && !conn.failed());
+}
+
+#[test]
+fn typing_and_answers_stay_in_order_when_the_network_breaks() {
+    let Some(machine) = Machine::start() else {
+        return;
+    };
+    let network = Network::to(machine.port, 1 << 20);
+    let conn = machine.connect_to(network.port);
+    let command = ["/bin/sh", "-c", "stty raw -echo; echo ready; cat"].map(str::to_owned);
+    let (_, mut pty) = conn
+        .spawn_and_attach(None, &command, None, &[], PtySize::default(), &[])
+        .unwrap();
+    read_until(&mut pty.reader, "ready");
+    let mut expected = String::new();
+    for n in 0..300 {
+        let source = if n % 3 == 0 {
+            InputSource::Terminal
+        } else {
+            InputSource::User
+        };
+        let text = format!("{n}.");
+        (pty.writer)
+            .write_all_from(text.as_bytes(), source)
+            .unwrap();
+        expected += &text;
+        if n == 150 {
+            network.cut();
+        }
+    }
+    // In this order and once.
+    read_until(&mut pty.reader, &expected);
 }
 
 #[test]
@@ -429,4 +429,54 @@ fn a_listener_that_restarts_keeps_the_connections() {
     assert_eq!(port, machine.port);
     assert!(machine.connect().sessions().is_ok());
     assert!(conn.is_connected());
+}
+
+#[test]
+fn the_log_of_an_agent_is_found_and_read_there() {
+    let Some(machine) = Machine::start() else {
+        return;
+    };
+    let id = "01a2a978-53b0-7083-9806-d0a2f0d4e834";
+    let program = machine.dir.join("claude");
+    let script = format!(
+        "#!/bin/sh\nmkdir -p $HOME/.claude/sessions $HOME/.claude/projects/-work\n\
+         log=$HOME/.claude/projects/-work/{id}.jsonl; echo one > $log\n\
+         echo '{{\"sessionId\":\"{id}\"}}' > $HOME/.claude/sessions/$$.json\n\
+         echo ready; read line; echo two >> $log; read line\n"
+    );
+    std::fs::write(&program, script).unwrap();
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(&program, mode).unwrap();
+    let conn = machine.connect();
+    let home = ("HOME".to_owned(), machine.dir.display().to_string());
+    let command = [program.display().to_string()];
+    let (session, mut pty) = conn
+        .spawn_and_attach(None, &command, None, &[home], PtySize::default(), &[])
+        .unwrap();
+    read_until(&mut pty.reader, "ready");
+    let find = |known: &AgentLog| conn.agent_log(&session, "", known, WAIT).unwrap();
+    let mut log = AgentLog::default();
+    while log.size == 0 {
+        log = find(&log);
+    }
+    assert_eq!(
+        (log.certainty, log.conversation.as_str()),
+        (LogCertainty::Sure, id)
+    );
+    let read = |from| {
+        let stream = conn.read_log(&session, &log.file, from, 100);
+        let mut text = String::new();
+        stream.unwrap().read_to_string(&mut text).unwrap();
+        text
+    };
+    assert_eq!(read(0), "one\n");
+    pty.writer.write_all(b"\n").unwrap();
+    assert_eq!(find(&log).size, 8, "it waits for what is new");
+    assert_eq!(read(4), "two\n");
+    let other = conn.read_log(&session, "1-1", 0, 100);
+    assert!(
+        other
+            .and_then(|mut s| s.read_to_end(&mut Vec::new()))
+            .is_err()
+    );
 }

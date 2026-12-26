@@ -14,11 +14,13 @@ crate-type = ["staticlib", "lib"]
 pytty-core = { path = "../pytty-core" }
 pytty-ipc = { path = "../pytty-ipc" }
 pytty-pty = { path = "../pytty-pty" }
+pytty-read = { path = "../pytty-read" }
 pytty-render = { path = "../pytty-render" }
 pytty-text = { path = "../pytty-text" }
 pytty-version = { path = "../pytty-version" }
 pytty-web = { path = "../pytty-web" }
 log = "0.4"
+serde_json = "1.0.154"
 
 [lints]
 workspace = true
