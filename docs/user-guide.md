@@ -1452,6 +1452,8 @@ its tabs stay in the list, and what you change meanwhile gets there when it is b
 4. Turn it on in Settings > Shared Tabs, and write the name of one other computer in **Connect with**. The
    computers tell each other about the rest.
 
+- A server with only `tyttyy listen` and no pytty: add it on the Machines page of one computer, with the command
+  `tcp web:9092`. The others learn it. Its own list of devices says who can connect.
 - A device in the list has your shell on that computer, so do not list what does not need it, such as your servers.
   Another user of Tailscale never gets in. When a device is refused, the log of pytty has the line to add.
 - Each computer has its own tab on the screen. A new tab from another one opens in the background.

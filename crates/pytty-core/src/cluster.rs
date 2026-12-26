@@ -8,6 +8,7 @@ use std::time::Duration;
 
 mod gate;
 pub(crate) mod net;
+pub(crate) mod servers;
 pub(crate) mod state;
 
 pub use gate::{Gate, Tailscale};

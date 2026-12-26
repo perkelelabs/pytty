@@ -4942,7 +4942,7 @@ impl Workspace {
                 let bars_changed = old.window.pane_title_bars != self.config.window.pane_title_bars;
                 let order_changed = old.window.tab_order != self.config.window.tab_order;
                 self.hosts_changed(&old);
-                if old.cluster != self.config.cluster {
+                if old.cluster != self.config.cluster || old.hosts != self.config.hosts {
                     self.cluster_changed();
                 }
                 if old.sidebar != self.config.sidebar {

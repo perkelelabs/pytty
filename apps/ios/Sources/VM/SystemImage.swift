@@ -3,7 +3,7 @@ import Foundation
 import Network
 import Observation
 
-/// The system that the Linux starts: the disk of a peti, which the app downloads
+/// The system that the Linux starts: the disk of a koppi, which the app downloads
 /// (guest/system-image.sh makes it, docs/ios.md). The home directory is on a disk of its own, so a
 /// new system does not touch it. The files are in `VirtualMachine.directory`:
 ///

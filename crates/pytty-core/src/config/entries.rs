@@ -290,7 +290,7 @@ const MACHINE_FIELDS: &[EntryField] = &[
     field(
         "transport",
         "Command",
-        "The command that connects to tyttyy on the machine, such as peti connect main. Empty: ssh with the name.",
+        "The command that connects to tyttyy on the machine, such as koppi connect main. Empty: ssh with the name.",
         EntryFieldKind::Command,
     ),
     field(
@@ -1094,17 +1094,17 @@ text = "$0"
     #[test]
     fn a_machine_has_its_command_as_a_line_of_words() {
         let kind = EntryKind::Machine;
-        let text = "# mine\n[[hosts]]\nname = \"main\"\ntransport = [\"peti\", \"connect\", \"my box\"] # vpn\nudp = false\n";
+        let text = "# mine\n[[hosts]]\nname = \"main\"\ntransport = [\"koppi\", \"connect\", \"my box\"] # vpn\nudp = false\n";
         let (dir, file) = temp_file("machine", text);
         let config = file.load().unwrap();
         let main = entry(
             kind,
-            &[("name", "main"), ("transport", "peti connect 'my box'")],
+            &[("name", "main"), ("transport", "koppi connect 'my box'")],
         );
         assert_eq!(config.entries(kind), std::slice::from_ref(&main));
         assert_eq!(
             config.entry_summary(kind, &main),
-            ("main".to_owned(), "peti connect 'my box'".to_owned())
+            ("main".to_owned(), "koppi connect 'my box'".to_owned())
         );
         // The same values change nothing, and a new command keeps the other keys.
         file.set_entry(kind, 0, &main).unwrap();

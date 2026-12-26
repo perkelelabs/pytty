@@ -2,7 +2,7 @@
 
 `apps/ios` is pytty for the phone. It shows the terminals of the other computers of the user, which it
 reaches as a device of the tailnet, and it has a computer of its own: a Linux that runs inside the app,
-so a coding agent works on the phone. The Linux is a [peti](https://github.com/perkelelabs/peti), the same Ubuntu as on the
+so a coding agent works on the phone. The Linux is a [koppi](https://github.com/perkelelabs/koppi), the same Ubuntu as on the
 servers of the user ([ADR 0042](adr/0042-the-linux-of-the-iphone-app-is-a-peti.md)).
 The app is not for the App Store. Each user signs it with their own developer account ([ADR 0040](adr/0040-the-iphone-app-runs-linux-in-qemu.md)). [The web version](web.md)
 needs no app.
@@ -98,13 +98,13 @@ The kernel mounts three disks (`guest/initramfs-init`) and starts the systemd of
 
 ### The system
 
-The app does not have it, because it has the name and the tools of the user in it. Make it from a peti image
+The app does not have it, because it has the name and the tools of the user in it. Make it from a koppi image
 for arm64, and put both files into one folder of an HTTP server that knows ranges, such as one in the
 tailnet:
 
 ```sh
-peti image export peti-arm64.tar.zst --arch arm64
-apps/ios/guest/system-image.sh peti-arm64.tar.zst <folder>   # needs docker or podman
+koppi image export koppi-arm64.tar.zst --arch arm64
+apps/ios/guest/system-image.sh koppi-arm64.tar.zst <folder>   # needs docker or podman
 ```
 
 The user name and the home path come from the image, so the app has no setting for them.

@@ -162,7 +162,7 @@ impl Workspace {
         let sandbox = pytty_pty::in_flatpak_sandbox();
         let member = match cfg {
             Some(_) => None,
-            None => self.member_transport(host),
+            None => self.shared_transport(host)?,
         };
         let transport = member
             .unwrap_or_else(|| tyttyy_transport_command(host, cfg, local_bin.as_deref(), sandbox));
@@ -194,7 +194,7 @@ impl Workspace {
     pub(super) fn connect_machines(&mut self) {
         if self.shows_machines || self.shows_new_sessions() {
             let hosts = self.config.hosts.iter().map(|host| host.name.clone());
-            let hosts = hosts.chain(self.member_machines());
+            let hosts = hosts.chain(self.shared_machines());
             for host in hosts.filter(|host| host != "local").collect::<Vec<_>>() {
                 match self.remote_connection(&host) {
                     Ok(conn) => conn.keep_always(),
@@ -292,7 +292,7 @@ impl Workspace {
         let local_bin = local_bin.or_else(Self::find_tyttyy);
         let member = match cfg {
             Some(_) => None,
-            None => self.member_transport(host),
+            None => self.shared_transport(host)?,
         };
         let sandbox = pytty_pty::in_flatpak_sandbox();
         let transport = member
