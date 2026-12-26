@@ -38,6 +38,9 @@ impl Gate for Net {
     fn trusts(&self, _: SocketAddr, _: &str) -> io::Result<()> {
         self.check()
     }
+    fn has_servers_at(&self, address: std::net::IpAddr) -> bool {
+        address.is_loopback()
+    }
     fn login(&self) -> io::Result<String> {
         Ok("me".to_owned())
     }
@@ -832,4 +835,123 @@ fn reported_pane_titles_sync_between_members() {
                 .is_none()
         },
     );
+}
+
+/// `tyttyy listen` of a machine without a pytty: each connection gets its `serve`.
+fn listen(machine: &Machine) -> u16 {
+    use std::os::fd::OwnedFd;
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let script = machine.dir.join("serve");
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let stream = OwnedFd::from(stream.unwrap());
+            let output = stream.try_clone().unwrap();
+            let serve = std::process::Command::new("/bin/sh")
+                .arg(&script)
+                .stdin(stream)
+                .stdout(output)
+                .spawn();
+            std::thread::spawn(move || serve.unwrap().wait());
+        }
+    });
+    port
+}
+
+/// Only x has the server in its config. The phone knows only main.
+#[test]
+fn a_server_without_a_pytty_is_a_machine_for_all() {
+    let Some(world) = World::new(&["x", "main", "phone", "web"]) else {
+        return;
+    };
+    let port = listen(world.machine("web"));
+    let address = ["tcp".to_owned(), format!("127.0.0.1:{port}")];
+    let config = |name, peers: &[&str]| {
+        let mut config = world.config(name, peers);
+        config.hosts.retain(|host| host.name != "web");
+        config
+    };
+    let mut of_x = config("x", &["main"]);
+    of_x.hosts.push(HostConfig {
+        name: "web".to_owned(),
+        transport: Some(address.to_vec()),
+        ..HostConfig::default()
+    });
+    let mut main = world.start_with("main", config("main", &[]));
+    main.ws.open_window(None).unwrap();
+    let mut x = world.start_with("x", of_x);
+    let mut phone = world.start_with("phone", config("phone", &["main"]));
+    let link = |app: &App| {
+        let rows = app.ws.machines(app.ws.current_view()?);
+        let row = rows.into_iter().find(|row| row.name == "web")?;
+        Some(row.link)
+    };
+    let apps = &mut [&mut x, &mut main, &mut phone];
+    wait(apps, "the server on all", LONG, |apps| {
+        let connected = |app: &&mut App| link(app) == Some(super::super::MachineLink::Connected);
+        apps.iter().all(connected)
+    });
+    let conn = &phone.ws.processes.tyttyy_hosts["web"];
+    assert_eq!(conn.transport(), address);
+
+    // A tab on it from the phone.
+    let window = phone.window();
+    assert!(phone.ws.select_machine(window, Some("web")).unwrap());
+    phone.ws.poll_events();
+    let apps = &mut [&mut x, &mut main, &mut phone];
+    wait(apps, "the tab on all", LONG, |apps| {
+        let has = |app: &&mut App| app.sessions().iter().any(|s| s.starts_with("web/"));
+        apps.iter().all(has)
+    });
+    let session = world.machine("web").running().remove(0);
+    let pane = main.ws.session(main.pane_of(&session)).unwrap();
+    assert!(pane.send_typed_bytes(b"from-main\r"));
+    let apps = &mut [&mut x, &mut main, &mut phone];
+    wait(apps, "the text on all", LONG, |apps| {
+        apps.iter()
+            .all(|app| app.text(&session).contains("from-main"))
+    });
+
+    // An own entry wins, and without it the learnt one is back.
+    let old = main.ws.config().clone();
+    let mut own = old.clone();
+    own.hosts.push(HostConfig {
+        name: "web".to_owned(),
+        transport: Some(world.machine("web").transport()),
+        ..HostConfig::default()
+    });
+    main.ws.apply_config(Ok(own));
+    let transport = |app: &App| app.ws.processes.tyttyy_hosts["web"].transport();
+    assert_eq!(transport(&main), world.machine("web").transport());
+    main.ws.apply_config(Ok(old));
+    assert_eq!(transport(&main), address);
+
+    // x takes it out of its config: no pytty has it any more, but the open tab stays.
+    let mut without = x.ws.config().clone();
+    without.hosts.retain(|host| host.name != "web");
+    x.ws.apply_config(Ok(without));
+    let apps = &mut [&mut x, &mut main, &mut phone];
+    wait(apps, "no server", LONG, |apps| {
+        let gone = |app: &&mut App| !app.ws.processes.tyttyy_hosts.contains_key("web");
+        apps.iter().all(gone)
+    });
+    assert_eq!(world.machine("web").running(), [session]);
+}
+
+/// Neither a member without an address that can be used, nor a name like an option of `ssh`.
+#[test]
+fn a_name_from_a_member_never_starts_ssh() {
+    let Some(world) = World::new(&["x"]) else {
+        return;
+    };
+    let mut x = world.start("x", &[]);
+    let node = x.ws.shared.node.clone().unwrap();
+    node.learn_for_test("member", "evil.example");
+    x.ws.poll_events();
+    // The second one is of no member: a shared tab can have any name.
+    for name in ["member", "-oProxyCommand=id"] {
+        assert!(x.ws.remote_connection(name).is_err());
+        assert!(x.ws.tyttyy_connection(name).is_err());
+        assert!(!x.ws.processes.tyttyy_hosts.contains_key(name));
+    }
 }

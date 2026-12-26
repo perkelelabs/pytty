@@ -553,6 +553,8 @@ move_command = ["peti-sync", "move"]
 
 - Each machine has its own spaces. A new tab, split, space or window starts on the machine on
   screen. A tab with a command or a directory of its own starts on this computer.
+- With `[cluster]`, your other pyttys learn each entry with `tcp`, so it is necessary on one computer only
+  ([cluster.md](cluster.md#servers-without-pytty)).
 - When the machine does not answer, no terminal opens, and pytty says so.
 - When the connection ends, pytty connects again until the machine answers, and then sends what
   you typed in the meantime. Restored panes wait for the machine in the same way.

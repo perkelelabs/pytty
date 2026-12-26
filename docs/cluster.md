@@ -137,6 +137,30 @@ Each member that is known is a machine in the sidebar, with the transport
 `["tcp", "<address>:9092"]`. An entry in `[[hosts]]` with the same name wins. Its name must be that of
 the member: with another name the machine shows two times.
 
+### Servers without pytty
+
+A machine with only `tyttyy listen` is no member. It goes in the `[[hosts]]` of one member, and the others learn
+it from there:
+
+```toml
+[[hosts]]
+name = "web"
+transport = ["tcp", "web:9092"]
+```
+
+- Members tell each other only the name and the address, and only of entries with `tcp`. An entry with a command
+  (`ssh` too) or a Unix socket stays on its computer: no member can make another one start a program.
+- The member with the entry looks up the address, and shares only an IP of the tailnet. Another member does not
+  use a different one. When the lookup fails, it tries again each minute. The iPhone app uses names too,
+  because its dialer reaches only the tailnet.
+- With the same name, an own `[[hosts]]` entry wins, then a member, then a server that was learnt. When several
+  members have the name, the list that changed last wins.
+- When the entry goes from the config, the server goes from all others too. A tab that is open there stays
+  until it closes. The servers of a member that nobody has seen for 30 days go as well.
+- To know a server gives no right to use it. Each device must be in the [list of devices](#the-list-of-devices)
+  of the server.
+- After a restart of the server its tabs go: it has no pytty that starts their programs again.
+
 pytty asks Tailscale through the socket of `tailscaled`:
 
 | System | How |
@@ -156,13 +180,18 @@ tailnet, and `owner` must be set.
 One TCP connection for each pair, kept open. Each message is a frame: `u32` little-endian length,
 then JSON, at most 16 MiB. Unknown keys and message types are ignored.
 
-- `hello`: `{"t":"hello","proto":1,"id","name","members":[{"id","name","address","seen"}]}`. Both send it
+- `hello`: `{"t":"hello","proto":1,"id","name","members":[{"id","name","address","seen","servers"}]}`. Both send it
   first. `id` is random, made once, in the state directory. `address` is a tailnet name or IP.
 - `state`: `{"t":"state","state":{...}}` the full state, after `hello` and after a reconnect.
 - `change`: `{"t":"change","state":{...}}` only what changed. A member passes on what was new to it.
 - `members`: `{"t":"members","members":[...]}`, entries as in `hello`: a member that became known after the
-  `hello`.
+  `hello`, or that has other servers now.
 - `ping` every 20 s; no message for 60 s ends the connection.
+
+`servers` is `{"at":<ms>,"list":[{"name","address"}]}`: the [servers](#servers-without-pytty) in the config of that
+member, with the port in the address. Only that member changes the list, and the highest `at` wins, apart from
+`seen`: an older version passes members on without the key, and that removes nothing. A member that hears a list
+of its own that is newer than what it has sends the one of now with a later `at`.
 
 `address` of the own member in `hello` is the first IP of the device in Tailscale. When two members connect
 to each other at the same time, both keep the connection that the member with the smaller `id` made. Of

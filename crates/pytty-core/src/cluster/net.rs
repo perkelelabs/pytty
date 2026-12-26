@@ -12,6 +12,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use parking_lot::{Condvar, Mutex, MutexGuard};
 use serde::{Deserialize, Serialize};
 
+use super::servers::{Server, Servers};
 use super::state::{Clock, KEPT, State};
 use super::{ClusterSetup, Gate};
 
@@ -28,6 +29,8 @@ const RETRY_FIRST: Duration = Duration::from_secs(1);
 const RETRY_LAST: Duration = Duration::from_secs(60);
 /// Changes that come together go out together.
 const GATHER: Duration = Duration::from_millis(30);
+/// A server without an address is looked up again after this.
+const LOOK_AGAIN: Duration = Duration::from_secs(60);
 const SAVE_AFTER: Duration = Duration::from_secs(1);
 const MAX_STRANGERS: usize = 16;
 const FILE: &str = "cluster.json";
@@ -42,6 +45,10 @@ pub(crate) struct Member {
     /// When a member talked with it last, in milliseconds since 1970.
     #[serde(default)]
     pub seen: u64,
+    /// The machines with only `tyttyy` in its config. None: a version that does not know them,
+    /// or that passes them on without them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub servers: Option<Servers>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -77,6 +84,9 @@ struct Saved {
     members: Vec<Member>,
     #[serde(default)]
     state: State,
+    /// Those of this member.
+    #[serde(default)]
+    servers: Servers,
 }
 
 /// What the config and the app say.
@@ -88,6 +98,8 @@ pub(crate) struct Settings {
     pub peers: Vec<String>,
     /// The address of this device, when the app knows it.
     pub address: Option<String>,
+    /// The servers of the config, for the others.
+    pub servers: Vec<Server>,
 }
 
 pub(crate) struct Inner {
@@ -101,6 +113,10 @@ pub(crate) struct Inner {
     /// The login that the members must have, when it is known.
     owner: Option<String>,
     own_address: Option<String>,
+    /// The servers of this member, as the others know them.
+    servers: Servers,
+    /// When to look up the addresses of the servers of the config.
+    look_at: Option<Instant>,
     /// Changes of others that the workspace did not see yet.
     news: bool,
     unsaved: Option<Instant>,
@@ -141,6 +157,11 @@ struct Waiting {
 impl Outbox {
     fn put(&self, state: State) {
         self.waiting.lock().state.merge(state);
+        self.changed.notify_all();
+    }
+
+    fn put_member(&self, member: Member) {
+        self.waiting.lock().members.push(member);
         self.changed.notify_all();
     }
 
@@ -212,6 +233,8 @@ impl Node {
                 at: HashMap::new(),
                 owner: None,
                 own_address: None,
+                servers: saved.servers,
+                look_at: Some(Instant::now()),
                 news: true,
                 unsaved: None,
                 problem: None,
@@ -247,6 +270,9 @@ impl Node {
         if inner.settings.name != settings.name {
             // The others learn the name from a new `hello`.
             inner.close_links();
+        }
+        if inner.settings.servers != settings.servers {
+            inner.look_at = Some(Instant::now());
         }
         inner.settings = settings;
         drop(inner);
@@ -285,6 +311,34 @@ impl Node {
             .collect()
     }
 
+    /// The machines with only `tyttyy` that the others told about, one for each name. An address
+    /// that this member would not connect to is not among them.
+    pub fn servers(&self) -> Vec<Server> {
+        let inner = self.shared.inner.lock();
+        let limit = now().saturating_sub(KEPT.as_millis() as u64);
+        let mut lists: Vec<&Member> = (inner.members.values())
+            .filter(|member| member.seen >= limit || inner.links.contains_key(&member.id))
+            .collect();
+        // Of two with the same name, all members take the newer one.
+        let at = |member: &Member| member.servers.as_ref().map_or(0, |servers| servers.at);
+        lists.sort_by(|a, b| at(b).cmp(&at(a)).then_with(|| a.id.cmp(&b.id)));
+        let setup = &self.shared.setup;
+        let mut names = HashSet::new();
+        let servers = lists
+            .into_iter()
+            .filter_map(|member| member.servers.as_ref());
+        servers
+            .flat_map(|servers| &servers.list)
+            .filter(|server| {
+                // Nothing checks where a name leads, but the app does when it connects itself.
+                let ip = ip_of(&server.address);
+                setup.dial.is_some() || ip.is_some_and(|ip| setup.gate.has_servers_at(ip))
+            })
+            .filter(|server| names.insert(server.name.clone()))
+            .cloned()
+            .collect()
+    }
+
     /// Why this member is not connected with others, for people.
     pub fn problem(&self) -> Option<String> {
         self.shared.inner.lock().problem.clone()
@@ -300,6 +354,19 @@ impl Node {
     #[cfg(test)]
     pub fn cut(&self) {
         self.shared.inner.lock().close_links();
+    }
+
+    /// Another member told about this one.
+    #[cfg(test)]
+    pub fn learn_for_test(&self, name: &str, address: &str) {
+        let member = Member {
+            id: name.to_owned(),
+            name: name.to_owned(),
+            address: Some(address.to_owned()),
+            seen: now(),
+            servers: None,
+        };
+        self.shared.inner.lock().learn(vec![member], None);
     }
 
     /// Take a connection that is accepted and checked.
@@ -355,11 +422,17 @@ impl Inner {
     fn learn(&mut self, members: Vec<Member>, from: Option<&str>) {
         let mut learnt = Vec::new();
         let limit = now().saturating_sub(KEPT.as_millis() as u64);
-        for new in members {
-            if new.id == self.clock.member || new.id.is_empty() || new.seen < limit {
+        for mut new in members {
+            let servers = new.servers.take().map(Servers::checked);
+            if new.id == self.clock.member {
+                self.hear_own(servers);
+                continue;
+            }
+            if new.id.is_empty() || new.seen < limit {
                 continue;
             }
             let old = self.members.entry(new.id.clone()).or_default();
+            let mut is_new = false;
             if new.seen > old.seen {
                 // A name can mean something else here: an address that worked is better.
                 let is_worse = |new: &String| {
@@ -367,11 +440,22 @@ impl Inner {
                 };
                 let address = new.address.clone().filter(|new| !is_worse(new));
                 let address = address.or_else(|| old.address.clone());
-                let new = Member { address, ..new };
-                if (&new.id, &new.name, &new.address) != (&old.id, &old.name, &old.address) {
-                    learnt.push(new.clone());
-                }
+                let new = Member {
+                    address,
+                    servers: old.servers.take(),
+                    ..new
+                };
+                is_new = (&new.id, &new.name, &new.address) != (&old.id, &old.name, &old.address);
                 *old = new;
+            }
+            // Apart from the rest: who passes a member on can have an older list, or none.
+            let known = old.servers.as_ref().map_or(0, |servers| servers.at);
+            if let Some(servers) = servers.filter(|servers| servers.at > known) {
+                old.servers = Some(servers);
+                is_new = true;
+            }
+            if is_new {
+                learnt.push(old.clone());
             }
         }
         if learnt.is_empty() {
@@ -387,8 +471,33 @@ impl Inner {
         }
     }
 
-    fn hello(&self) -> Message {
-        let own = Member {
+    /// Another member has a list of this one. A newer one is from before the state here was lost,
+    /// or from a clock that was wrong: the list of now must win.
+    fn hear_own(&mut self, heard: Option<Servers>) {
+        let Some(heard) = heard else {
+            return;
+        };
+        if heard.at > self.servers.at
+            || (heard.at == self.servers.at && heard.list != self.servers.list)
+        {
+            self.servers.at = heard.at;
+            self.tell_servers();
+        }
+    }
+
+    /// The servers of this member changed.
+    fn tell_servers(&mut self) {
+        self.servers.at = self.servers.at.saturating_add(1).max(now());
+        let own = self.own();
+        for link in self.links.values() {
+            link.out.put_member(own.clone());
+        }
+        self.dirty();
+    }
+
+    /// This member, for the others.
+    fn own(&self) -> Member {
+        Member {
             id: self.clock.member.clone(),
             name: self.settings.name.clone(),
             address: self
@@ -397,8 +506,12 @@ impl Inner {
                 .clone()
                 .or_else(|| self.own_address.clone()),
             seen: now(),
-        };
-        let mut members = vec![own];
+            servers: Some(self.servers.clone()),
+        }
+    }
+
+    fn hello(&self) -> Message {
+        let mut members = vec![self.own()];
         members.extend(self.members.values().cloned());
         Message::Hello {
             proto: 1,
@@ -485,6 +598,16 @@ fn keep(shared: &Arc<Shared>) {
                 next = next.min((*at).max(now + Duration::from_millis(100)));
             }
         }
+        if let Some(at) = inner.look_at.filter(|_| inner.active) {
+            if at <= now {
+                inner.look_at = None;
+                let wanted = inner.settings.servers.clone();
+                let shared = shared.clone();
+                spawn("cluster-servers", move || shared.look_up(&wanted));
+            } else {
+                next = next.min(at);
+            }
+        }
         if let Some(since) = inner.unsaved {
             next = next.min(since + SAVE_AFTER);
         }
@@ -561,6 +684,9 @@ impl Shared {
                 (self.wake)();
             }
             inner.learn(saved.members, None);
+            if saved.servers.at > inner.servers.at {
+                inner.servers = saved.servers;
+            }
         }
         inner.own_address = address;
         inner.active = true;
@@ -582,6 +708,7 @@ impl Shared {
             id: inner.clock.member.clone(),
             members: inner.members.values().cloned().collect(),
             state: inner.state.clone(),
+            servers: inner.servers.clone(),
         };
         drop(inner);
         let written = serde_json::to_vec(&saved).map_err(io::Error::other);
@@ -592,6 +719,53 @@ impl Shared {
         if let Err(err) = written {
             log::warn!("cluster: {FILE} is not saved: {err}");
         }
+    }
+
+    /// Find the addresses of the servers of the config, and tell the others: a name can mean
+    /// something else there. It can wait for the resolver.
+    fn look_up(&self, wanted: &[Server]) {
+        let found: Vec<Option<Server>> = wanted
+            .iter()
+            .map(|server| self.address_of(server))
+            .collect();
+        let mut inner = self.inner.lock();
+        if inner.settings.servers != wanted {
+            // `set` asked for another look.
+            return;
+        }
+        if found.contains(&None) {
+            inner.look_at = Some(Instant::now() + LOOK_AGAIN);
+        }
+        // The resolver can be away for a moment: then the address of before stays.
+        let known = |name: &str| {
+            let mut old = inner.servers.list.iter();
+            old.find(|old| old.name == name).cloned()
+        };
+        let list: Vec<Server> = (wanted.iter().zip(found))
+            .filter_map(|(server, found)| found.or_else(|| known(&server.name)))
+            .collect();
+        if list != inner.servers.list {
+            inner.servers.list = list;
+            inner.tell_servers();
+        }
+        drop(inner);
+        self.changed.notify_all();
+    }
+
+    /// `server` with an IP, when that is one of the tailnet.
+    fn address_of(&self, server: &Server) -> Option<Server> {
+        if self.setup.dial.is_some() {
+            // Only the app knows its names.
+            return Some(server.clone());
+        }
+        let found = server.address.to_socket_addrs();
+        let found = found.inspect_err(|err| log::debug!("cluster: {}: {err}", server.name));
+        let mut found = found.ok()?;
+        let address = found.find(|address| self.setup.gate.has_servers_at(address.ip()))?;
+        Some(Server {
+            name: server.name.clone(),
+            address: address.to_string(),
+        })
     }
 
     fn owner(&self) -> io::Result<String> {
@@ -785,6 +959,7 @@ impl Shared {
             return Ok(None);
         }
         let own = members.iter().find(|member| member.id == id);
+        let servers = own.and_then(|member| member.servers.clone());
         let own = own.and_then(|member| member.address.clone());
         let seen = inner.members.get(id).map_or(0, |member| member.seen + 1);
         let member = Member {
@@ -792,6 +967,7 @@ impl Shared {
             name,
             address: own.or(reached).or(Some(address)),
             seen: now().max(seen),
+            servers,
         };
         let twins = inner
             .members
@@ -812,6 +988,10 @@ impl Shared {
             out: out.clone(),
             stream: stream.try_clone()?,
         };
+        // They can have changed since the hello.
+        if inner.servers.at > 0 {
+            out.put_member(inner.own());
+        }
         if let Some(old) = inner.links.insert(id.to_owned(), link) {
             old.close();
         }
@@ -895,7 +1075,7 @@ impl Shared {
 }
 
 /// The host and the port of an address. An IPv6 address without brackets has no port.
-fn split_port(address: &str) -> (&str, Option<u16>) {
+pub(super) fn split_port(address: &str) -> (&str, Option<u16>) {
     let split = address.rsplit_once(':');
     let split = split.filter(|(host, _)| !host.contains(':') || host.ends_with(']'));
     match split.map(|(host, port)| (host, port.parse())) {
@@ -909,10 +1089,14 @@ pub(crate) fn host_of(address: &str) -> &str {
     split_port(address).0
 }
 
+fn ip_of(address: &str) -> Option<IpAddr> {
+    let host = host_of(address).trim_matches(['[', ']']);
+    host.parse().ok()
+}
+
 /// Whether `address` needs no resolver.
 pub(crate) fn is_numeric(address: &str) -> bool {
-    let host = host_of(address).trim_matches(['[', ']']);
-    host.parse::<IpAddr>().is_ok()
+    ip_of(address).is_some()
 }
 
 fn connect(target: &str, gate: &dyn Gate, owner: &str) -> io::Result<TcpStream> {

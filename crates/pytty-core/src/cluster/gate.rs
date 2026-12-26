@@ -27,6 +27,11 @@ pub trait Gate: Send + Sync {
     }
     /// Whether a member of `owner` can be at an address that pytty is about to connect to.
     fn trusts(&self, address: SocketAddr, owner: &str) -> io::Result<()>;
+    /// Whether a server that has only `tyttyy` can be at `address`: one of the config that the
+    /// other members hear about, or one that another member told.
+    fn has_servers_at(&self, address: IpAddr) -> bool {
+        is_tailnet(address)
+    }
     /// The login of the user of this device.
     fn login(&self) -> io::Result<String>;
     /// The address of this device for the others.

@@ -3,8 +3,8 @@
 //! The spaces list shows the spaces of one machine: that of the space on screen. So the
 //! machine on screen is no state of its own, and a jump to a pane also changes the machine.
 //!
-//! The machines are this computer, the `[[hosts]]` of the config in their order, and each
-//! other machine that has a space. Only a frontend that shows them
+//! The machines are this computer, the `[[hosts]]` of the config in their order, those that
+//! the cluster knows, and each other machine that has a space. Only a frontend that shows them
 //! ([`Workspace::set_shows_machines`]) has spaces of another machine.
 
 use super::{AgentPaneState, SpawnOptions, Workspace, WorkspaceEvent};
@@ -95,7 +95,7 @@ impl Workspace {
         let mut known = vec![own.map(|own| own.host.clone())];
         let spaces = self.windows.iter().flat_map(|w| w.layout.spaces());
         let spaces = spaces.map(|space| space.machine().map(str::to_owned));
-        let members = self.member_machines().into_iter().map(Some);
+        let members = self.shared_machines().into_iter().map(Some);
         let hosts = hosts.map(|host| machine_of_host(&host.name));
         for machine in hosts.chain(members).chain(spaces) {
             if !known.contains(&machine) {

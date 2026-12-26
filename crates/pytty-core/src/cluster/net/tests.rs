@@ -18,6 +18,10 @@ impl Gate for Here {
         Ok(())
     }
 
+    fn has_servers_at(&self, address: IpAddr) -> bool {
+        address.is_loopback()
+    }
+
     fn login(&self) -> io::Result<String> {
         Ok("me".to_owned())
     }
@@ -69,6 +73,7 @@ fn node_of(owner: &str, name: &str, port: u16, dir: &Dir, peers: &[u16]) -> Node
             .map(|port| format!("127.0.0.1:{port}"))
             .collect(),
         address: Some(format!("127.0.0.1:{port}")),
+        servers: Vec::new(),
     };
     Node::start(setup, settings, || ())
 }
@@ -173,6 +178,7 @@ fn a_member_is_known_by_the_address_that_answered() {
         owner: "me".to_owned(),
         peers,
         address: None,
+        servers: Vec::new(),
     };
     let start = |port, dir: &Dir, settings| {
         let setup = ClusterSetup {
@@ -307,6 +313,7 @@ fn a_device_that_leaves_the_list_loses_its_connection() {
             owner: "me".to_owned(),
             peers,
             address: None,
+            servers: Vec::new(),
         };
         Node::start(setup, settings, || ())
     };
@@ -374,4 +381,107 @@ fn addresses() {
     assert_eq!(split_port("127.0.0.1:81"), ("127.0.0.1", Some(81)));
     assert_eq!(split_port("fd7a:115c:a1e0::1"), ("fd7a:115c:a1e0::1", None));
     assert_eq!(split_port("[fd7a::1]:81"), ("[fd7a::1]", Some(81)));
+}
+
+fn server(name: &str, address: &str) -> Server {
+    Server {
+        name: name.to_owned(),
+        address: address.to_owned(),
+    }
+}
+
+fn has_servers(node: &Node, servers: &[Server]) {
+    let mut settings = node.shared.inner.lock().settings.clone();
+    settings.servers = servers.to_vec();
+    node.set(settings);
+}
+
+fn knows(what: &str, node: &Node, servers: &[Server]) {
+    wait(what, LONG, || {
+        let mut known = node.servers();
+        known.sort_by(|a, b| a.name.cmp(&b.name));
+        known == servers
+    });
+}
+
+/// The phone has only main in its config. x is never connected with it at the start.
+#[test]
+fn a_server_comes_through_another_member_and_goes() {
+    let ports = [free_port(), free_port(), free_port()];
+    let dirs = [Dir::new(), Dir::new(), Dir::new()];
+    let main = node("main", ports[0], &dirs[0], &[]);
+    let x = node("x", ports[1], &dirs[1], &[ports[0]]);
+    let far = server("far", "8.8.8.8:9092");
+    has_servers(&x, &[server("web", "127.0.0.1:7001"), far]);
+    let web = server("web", "127.0.0.1:7001");
+    knows("main has it", &main, std::slice::from_ref(&web));
+    assert_eq!(x.servers(), [], "its own are in its config");
+    x.cut();
+    drop(x);
+
+    // From the file of main: x is away.
+    drop(main);
+    let main = node("main", ports[0], &dirs[0], &[]);
+    let phone = node("phone", ports[2], &dirs[2], &[ports[0]]);
+    knows("the phone has it", &phone, std::slice::from_ref(&web));
+
+    // x starts again with another address, then without the server.
+    let x = node("x", ports[1], &dirs[1], &[ports[0]]);
+    let moved = server("web", "127.0.0.1:7002");
+    has_servers(&x, std::slice::from_ref(&moved));
+    knows("the new address", &phone, std::slice::from_ref(&moved));
+    has_servers(&x, &[]);
+    knows("gone from the phone", &phone, &[]);
+    knows("gone from main", &main, &[]);
+
+    // What the others have of before does not bring it back.
+    drop(phone);
+    let phone = node("phone", ports[2], &dirs[2], &[ports[0]]);
+    wait("all are connected", LONG, || connected(&phone) == 2);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!((phone.servers(), main.servers()), (vec![], vec![]));
+}
+
+#[test]
+fn a_member_that_lost_its_state_still_removes_its_servers() {
+    let ports = [free_port(), free_port()];
+    let dirs = [Dir::new(), Dir::new()];
+    let main = node("main", ports[0], &dirs[0], &[]);
+    let x = node("x", ports[1], &dirs[1], &[ports[0]]);
+    has_servers(&x, &[server("web", "127.0.0.1:7001")]);
+    wait("main has it", LONG, || main.servers().len() == 1);
+    drop(x);
+    // The file of an older pytty does not have the list.
+    let file = dirs[1].0.join(FILE);
+    let mut saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    saved.as_object_mut().unwrap().remove("servers");
+    std::fs::write(&file, saved.to_string()).unwrap();
+    let _x = node("x", ports[1], &dirs[1], &[ports[0]]);
+    knows("main lost it", &main, &[]);
+}
+
+/// A version before the servers passes members on without them.
+#[test]
+fn an_older_member_in_the_middle_removes_nothing() {
+    let dir = Dir::new();
+    let main = node("main", free_port(), &dir, &[]);
+    let member = |seen: u64, servers: &str| -> Member {
+        let text =
+            format!(r#"{{"id":"a","name":"x","address":"127.0.0.1:1","seen":{seen}{servers}}}"#);
+        serde_json::from_str(&text).unwrap()
+    };
+    let learn = |member| main.shared.inner.lock().learn(vec![member], None);
+    let list = r#","servers":{"at":5,"list":[{"name":"web","address":"127.0.0.1:7001"},{"name":"-oProxyCommand=id","address":"127.0.0.1:7001","transport":["sh"]}]}"#;
+    learn(member(now(), list));
+    let web = [server("web", "127.0.0.1:7001")];
+    assert_eq!(main.servers(), web);
+    learn(member(now() + 10, ""));
+    assert_eq!(main.servers(), web);
+    // Older news in a newer record.
+    learn(member(now() + 20, r#","servers":{"at":4}"#));
+    assert_eq!(main.servers(), web);
+    // Newer news in an older record.
+    learn(member(now() - 1000, r#","servers":{"at":6}"#));
+    assert_eq!(main.servers(), []);
 }

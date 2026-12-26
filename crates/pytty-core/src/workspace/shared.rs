@@ -7,7 +7,7 @@
 //! only when the user closed it here or its program ended. News from another member take a tab
 //! away, but never end a program: that is the work of the member where the user closed it.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::net::TcpStream;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -20,6 +20,7 @@ use pytty_vt::GridSize;
 use super::views::ViewKind;
 use super::{PaneStart, SpawnOptions, Window, Workspace, WorkspaceEvent};
 use crate::cluster::net::{Node, Settings, host_of, is_numeric};
+use crate::cluster::servers::{self, Server};
 use crate::cluster::state::{
     Edit, Fate, SharedNode, SharedSpace, SharedTab, Spaces, State, session_ref, sessions, split_ref,
 };
@@ -66,6 +67,8 @@ pub(super) struct Shared {
     /// Running sessions that may be in no tab, and when they get one.
     waiting: HashMap<String, Instant>,
     failed: HashMap<String, Instant>,
+    /// The machines that the other members told about ([`Workspace::learnt_servers`]).
+    servers: BTreeSet<String>,
     /// Panes that a restore gave a new program, because the session that they had is gone.
     replaced: Vec<(PaneId, String, String)>,
     /// No window was open since the launch, or news closed the last one: the first tab of
@@ -190,6 +193,7 @@ impl Workspace {
                 self.shared.base = None;
                 self.shared.base_titles.clear();
                 self.shared.listed.clear();
+                self.forget_servers();
                 self.spaces_revision += 1;
             }
             return;
@@ -206,6 +210,7 @@ impl Workspace {
             owner: config.owner.trim().to_owned(),
             peers,
             address: found.address.clone(),
+            servers: servers::of_config(&self.config.hosts),
         };
         if self.shared.name != settings.name {
             self.shared.name.clone_from(&settings.name);
@@ -226,6 +231,7 @@ impl Workspace {
         let wake = move || super::space_name::wake(&notifier, &pending);
         self.shared.node = Some(Arc::new(Node::start(setup, settings, wake)));
         self.share_windows();
+        self.forget_servers();
         self.reach_members();
         self.connect_machines();
         self.shared.dirty = true;
@@ -239,6 +245,69 @@ impl Workspace {
         names.sort_unstable();
         names.dedup();
         names
+    }
+
+    /// The machines with only `tyttyy` that other members have in their config. An own entry and
+    /// a member with the same name win.
+    fn learnt_servers(&self) -> Vec<Server> {
+        let Some(node) = &self.shared.node else {
+            return Vec::new();
+        };
+        let members = self.member_machines();
+        let own = self.own_machine.as_ref().map(|own| &own.host);
+        let mut servers = node.servers();
+        servers.retain(|Server { name, .. }| {
+            *name != self.shared.name
+                && Some(name) != own
+                && !members.contains(name)
+                && !self.config.hosts.iter().any(|host| host.name == *name)
+        });
+        servers
+    }
+
+    /// The machines that this pytty knows from the cluster: the members, then their servers.
+    pub(super) fn shared_machines(&self) -> Vec<String> {
+        let mut names = self.member_machines();
+        let mut servers: Vec<_> = self.learnt_servers().into_iter().map(|s| s.name).collect();
+        servers.sort_unstable();
+        names.extend(servers);
+        names
+    }
+
+    /// The connections to the servers that are in the config of no member any more go with their
+    /// last session.
+    fn forget_servers(&mut self) {
+        let now: BTreeSet<String> = self.learnt_servers().into_iter().map(|s| s.name).collect();
+        let before = std::mem::replace(&mut self.shared.servers, now);
+        let members = self.member_machines();
+        for name in before.difference(&self.shared.servers) {
+            let stays =
+                members.contains(name) || self.config.hosts.iter().any(|host| host.name == *name);
+            if !stays && let Some(conn) = self.processes.tyttyy_hosts.remove(name) {
+                conn.keep_for_sessions();
+                self.shared.listed.remove(name);
+            }
+        }
+    }
+
+    /// The transport to a machine that this pytty knows from the cluster. `None`: it is not one.
+    /// An error, when it has no address that is safe to use: the name alone would start `ssh`.
+    pub(super) fn shared_transport(&self, name: &str) -> crate::Result<Option<Vec<String>>> {
+        let transport = self.member_transport(name).or_else(|| {
+            let mut servers = self.learnt_servers().into_iter();
+            let server = servers.find(|server| server.name == name)?;
+            Some(vec!["tcp".to_owned(), server.address])
+        });
+        if transport.is_none() && name.starts_with('-') {
+            // From a tab of another member: `ssh` would take it as an option.
+            let why = format!("{name} is not the name of a machine");
+            return Err(crate::Error::Spawn(std::io::Error::other(why)));
+        }
+        if transport.is_none() && self.member_machines().iter().any(|member| member == name) {
+            let why = format!("{name} has no address in the tailnet yet");
+            return Err(crate::Error::Spawn(std::io::Error::other(why)));
+        }
+        Ok(transport)
     }
 
     /// The transport to the sessions of the member `name`.
@@ -260,7 +329,7 @@ impl Workspace {
         for (name, conn) in &self.processes.tyttyy_hosts {
             if name != "local"
                 && !self.config.hosts.iter().any(|host| host.name == *name)
-                && let Some(transport) = self.member_transport(name)
+                && let Ok(Some(transport)) = self.shared_transport(name)
             {
                 conn.set_transport(transport);
             }
@@ -282,7 +351,7 @@ impl Workspace {
         }
         let known = self.config.hosts.iter().any(|host| host.name == name)
             || self.processes.tyttyy_hosts.contains_key(name)
-            || self.member_machines().iter().any(|member| member == name);
+            || self.shared_machines().iter().any(|machine| machine == name);
         known.then(|| Some(name.to_owned()))
     }
 
@@ -376,6 +445,7 @@ impl Workspace {
         };
         let news = node.take_news();
         if news {
+            self.forget_servers();
             self.reach_members();
             self.connect_machines();
             self.spaces_revision += 1;
