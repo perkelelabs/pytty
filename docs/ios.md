@@ -122,7 +122,7 @@ deletes it in the settings.
 
 The terminal of an agent is hard to read on a phone. A terminal with Claude Code, Codex or Antigravity shows its
 conversation first ([docs/read.md](read.md)), and the button with the speech bubble changes between the two. The choice
-stays for the session (its machine and its id in `tyttyy`).
+is for all agents and stays in the app.
 
 - `ReadView` lies over the `TerminalView`, beside it and not in it, so that the pages, the size of the session and the focus stay the same. In it are
   the page `read.html` of `apps/web/page` and a native composer bar with attach, paste, the message field, send, and a hide-keyboard button while the keyboard is open. Terminal mode keeps its own `KeyBar` with terminal keys only.
