@@ -162,9 +162,12 @@ await after.goto("https://localhost:9443/");
 const before = (await after.evaluate(script)).includes(folder);
 const renewed = await after.waitForFunction((name) => document.querySelector("script[type=module]").src.includes(name)
   && [...document.querySelectorAll("#panes canvas")].some((canvas) => canvas.style.visibility === ""), newer, { timeout: 15000 }).then(() => true, () => false);
+// Another tab can load the last version at that moment.
+const kept = await after.evaluate(async (name) => (await (await caches.open("page")).keys()).some((each) => each.url.includes(name)), folder);
+if (!kept) console.log("FAIL the files of the last version are away at once");
 console.log(before && renewed ? "ok the page renews itself" : `FAIL a new version: ${before} ${renewed}`);
 await context.close();
 const most = [Number(process.env.FIRST ?? 2000), Number(process.env.LATER ?? 700)];
-const ok = before && renewed && first.terminal < most[0] && later.every((times) => times.terminal < most[1]);
+const ok = before && renewed && kept && first.terminal < most[0] && later.every((times) => times.terminal < most[1]);
 console.log(ok ? "fast enough" : `FAIL too slow: at most ${most[0]} ms and later ${most[1]} ms`);
 process.exit(ok ? 0 : 1);

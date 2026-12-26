@@ -437,6 +437,29 @@ await desk.emulateMedia({ colorScheme: "light" });
 await desk.locator("#panes").click();
 await desk.keyboard.type("echo light\n");
 await shot(desk, "desktop-light");
+
+// A network that goes away without an end: nothing comes, and nothing closes.
+const line = { silent: false, opened: 0 };
+await phone.routeWebSocket(/\/ws/, (page) => {
+  line.opened += 1;
+  if (line.silent) return;
+  const server = page.connectToServer();
+  page.onMessage((data) => { if (!line.silent) server.send(data); });
+  server.onMessage((data) => { if (!line.silent) page.send(data); });
+});
+await phone.reload();
+const lost = phone.locator("#lost");
+await check("the page is there again", async () => line.opened === 1 && await lost.isHidden());
+await phone.waitForTimeout(25000);
+await check("a quiet connection stays", async () => line.opened === 1 && await lost.isHidden());
+line.silent = true;
+await phone.evaluate(async () => { (await use("link.js")).send("scroll", { pane: 0, lines: 0 }); });
+await phone.waitForTimeout(4000);
+await check("a silent connection is lost", () => lost.isVisible());
+await shot(phone, "phone-no-network");
+line.silent = false;
+await phone.waitForTimeout(7000);
+await check("and comes back by itself", () => lost.isHidden());
 await browser.close();
 console.log(failed ? `${failed} checks failed` : "all checks passed");
 process.exit(failed ? 1 : 0);

@@ -25,6 +25,7 @@ for file in index.html sw.js manifest.json icon.svg icon-180.png icon-512.png; d
   mv "$out/page/$file" "$out/"
 done
 cp docs/licenses.md "$out/"
+cp apps/web/fonts/AdwaitaMono-First.ttf "$out/fonts/"
 cp crates/pytty-text/fonts/SymbolsNerdFont-Regular.ttf "$out/fonts/"
 "$target/release/pytty-web-bindgen" "$target/$wasm/web/pytty_web_client.wasm" "$out/client"
 fonts=${PYTTY_FONTS:-/usr/share/fonts}

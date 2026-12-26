@@ -19,7 +19,7 @@ use pytty_vt::GridSize;
 
 use super::views::ViewKind;
 use super::{PaneStart, SpawnOptions, Window, Workspace, WorkspaceEvent};
-use crate::cluster::net::{Node, Settings, host_of};
+use crate::cluster::net::{Node, Settings, host_of, is_numeric};
 use crate::cluster::state::{
     Edit, Fate, SharedNode, SharedSpace, SharedTab, Spaces, State, session_ref, sessions, split_ref,
 };
@@ -226,6 +226,7 @@ impl Workspace {
         let wake = move || super::space_name::wake(&notifier, &pending);
         self.shared.node = Some(Arc::new(Node::start(setup, settings, wake)));
         self.share_windows();
+        self.reach_members();
         self.connect_machines();
         self.shared.dirty = true;
     }
@@ -245,8 +246,25 @@ impl Workspace {
         let members = self.shared.node.as_ref()?.members().into_iter();
         let mut members = members.filter(|(member, _)| member.name == name);
         let address = members.find_map(|(member, _)| member.address)?;
+        // Nothing checks where a name leads: a device with a Funnel has a public address too.
+        if self.shared.setup.dial.is_none() && !is_numeric(&address) {
+            return None;
+        }
         let address = format!("{}:{SESSIONS_PORT}", host_of(&address));
         Some(vec!["tcp".to_owned(), address])
+    }
+
+    /// Use the addresses of the members that are known now. The panes of the last run can ask for
+    /// a connection before the cluster starts, and a member can get another address.
+    fn reach_members(&self) {
+        for (name, conn) in &self.processes.tyttyy_hosts {
+            if name != "local"
+                && !self.config.hosts.iter().any(|host| host.name == *name)
+                && let Some(transport) = self.member_transport(name)
+            {
+                conn.set_transport(transport);
+            }
+        }
     }
 
     /// The name that the other members have for `machine`.
@@ -358,6 +376,7 @@ impl Workspace {
         };
         let news = node.take_news();
         if news {
+            self.reach_members();
             self.connect_machines();
             self.spaces_revision += 1;
         }

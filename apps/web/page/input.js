@@ -5,7 +5,7 @@ import { sendFiles, startDrop } from "./files.js";
 import { eventContents } from "./clipboard.js";
 import { send } from "./link.js";
 import * as panes from "./panes.js";
-import { focusedPane, isHand, paneMenu, S } from "./main.js";
+import { focusedPane, isHand, paneMenu, run, S } from "./main.js";
 import { focusReading } from "./reading.js";
 
 const input = $("input");
@@ -59,7 +59,7 @@ function pastes(event) {
 function onKeyDown(event) {
   if (menuKey(event)) { event.preventDefault(); return; }
   if (event.isComposing || ["Dead", "Process", "Compose"].includes(event.key) || pastes(event) || byField(event)) return;
-  if (event.metaKey && event.code === "KeyC") { send("do", { id: "copy", pane: S.focus }); event.preventDefault(); return; }
+  if (event.metaKey && event.code === "KeyC") { run("copy"); event.preventDefault(); return; }
   event.preventDefault();
   send("key", keyMessage(event, event.repeat ? "repeat" : "press"));
 }

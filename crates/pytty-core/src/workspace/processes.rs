@@ -290,12 +290,13 @@ impl Workspace {
         let cfg = self.config.hosts.iter().find(|h| h.name == host);
         let local_bin = self.processes.local_tyttyy_program.clone();
         let local_bin = local_bin.or_else(Self::find_tyttyy);
-        let transport = tyttyy_transport_command(
-            host,
-            cfg,
-            local_bin.as_deref(),
-            pytty_pty::in_flatpak_sandbox(),
-        );
+        let member = match cfg {
+            Some(_) => None,
+            None => self.member_transport(host),
+        };
+        let sandbox = pytty_pty::in_flatpak_sandbox();
+        let transport = member
+            .unwrap_or_else(|| tyttyy_transport_command(host, cfg, local_bin.as_deref(), sandbox));
         let conn = pytty_pty::tyttyy::TyttyyConnection::connect(host, transport)
             .map_err(crate::Error::Spawn)?;
         self.processes
