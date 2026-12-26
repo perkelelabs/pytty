@@ -229,6 +229,12 @@ impl AnyMaster {
         }
     }
 
+    pub(crate) fn clear_tyttyy_size(&self) {
+        if let Self::Tyttyy(m) = self {
+            m.clear_size();
+        }
+    }
+
     pub(crate) fn take_initial_replay(&self) -> Vec<Vec<u8>> {
         match self {
             Self::Tyttyy(m) => m.take_initial_replay(),

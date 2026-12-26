@@ -37,6 +37,11 @@ enum Preferences {
         get { store.bool(forKey: "closesKeyboard") }
         set { store.set(newValue, forKey: "closesKeyboard") }
     }
+    /// Notify when an agent reports completion (OSC 7501 `done`).
+    static var notifyAgentFinished: Bool {
+        get { store.bool(forKey: "notifyAgentFinished") }
+        set { store.set(newValue, forKey: "notifyAgentFinished") }
+    }
 
     #if PYTTY_VM
     /// Half of what iOS lets the app use, in whole GiB, from 1 to 4.

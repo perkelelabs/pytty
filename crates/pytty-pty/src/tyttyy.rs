@@ -601,6 +601,8 @@ struct SessionStreamState {
     foreground_names: Vec<String>,
     cwd: Option<String>,
     size: PtySize,
+    /// Size explicitly set by this client (`TyttyyMaster::resize`); replayed on reconnect.
+    push_size: Option<PtySize>,
     last_proc_refresh: Option<Instant>,
 }
 
@@ -1200,9 +1202,9 @@ impl TyttyyConnection {
                 continue;
             }
             bridge.proc_info_asked.store(false, Ordering::Release);
-            let (from_offset, role, size) = {
+            let (from_offset, role, push_size) = {
                 let st = bridge.state.lock();
-                (st.offset, st.role, st.size)
+                (st.offset, st.role, st.push_size)
             };
             let mut e = Enc::new();
             e.str(&bridge.id);
@@ -1248,14 +1250,18 @@ impl TyttyyConnection {
                     }
                     st.unacked_inputs.retain(|input| input.seq > ack);
                     let replay_inputs = st.unacked_inputs.iter().cloned().collect();
-                    st.size = size;
+                    st.size = push_size.unwrap_or(server_size);
                     bridge.cv.notify_all();
                     replay_inputs
                 };
                 for input in to_replay {
                     let _ = self.send_input(&bridge.id, input.seq, input.source, &input.data);
                 }
-                if eff_role == Role::Writer && size.cols > 0 && size.rows > 0 && server_size != size
+                if eff_role == Role::Writer
+                    && let Some(size) = push_size
+                    && size.cols > 0
+                    && size.rows > 0
+                    && server_size != size
                 {
                     let seq = bridge.next_seq.fetch_add(1, Ordering::Relaxed);
                     let mut r = Enc::new();
@@ -1677,6 +1683,7 @@ impl TyttyyConnection {
                 foreground_names: Vec::new(),
                 cwd: None,
                 size,
+                push_size: None,
                 last_proc_refresh: None,
             }),
             cv: Condvar::new(),
@@ -1752,6 +1759,7 @@ impl TyttyyConnection {
                 foreground_names: Vec::new(),
                 cwd: None,
                 size: PtySize::default(),
+                push_size: None,
                 last_proc_refresh: None,
             }),
             cv: Condvar::new(),
@@ -1891,12 +1899,19 @@ impl TyttyyMaster {
 
     pub(crate) fn resize(&self, size: PtySize) -> io::Result<()> {
         let seq = self.bridge.next_seq.fetch_add(1, Ordering::Relaxed);
-        self.bridge.state.lock().size = size;
+        let mut st = self.bridge.state.lock();
+        st.size = size;
+        st.push_size = Some(size);
+        drop(st);
         let mut e = Enc::new();
         e.str(&self.bridge.id);
         e.u64(seq);
         e.size(size);
         self.bridge.conn.send_raw(7, 0, &e.0)
+    }
+
+    pub(crate) fn clear_size(&self) {
+        self.bridge.state.lock().push_size = None;
     }
 
     pub(crate) fn initial_replay_bytes(&self) -> u64 {

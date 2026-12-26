@@ -119,6 +119,8 @@ pub struct SessionConfig {
     /// Commands (OSC 133) running at least this long post a [`Event::Notification`] when
     /// they finish; `None` never does.
     pub notify_long_commands: Option<Duration>,
+    /// Agents reporting OSC 7501 `done` post a [`Event::Notification`].
+    pub notify_agent_finished: bool,
     /// ... only while the pane does not have keyboard focus.
     pub notify_only_unfocused: bool,
     /// Whether programs may read the clipboard (OSC 52).
@@ -176,6 +178,7 @@ impl Default for SessionConfig {
             grapheme_clustering: true,
             link_rules: Arc::default(),
             notify_long_commands: Some(Duration::from_secs(10)),
+            notify_agent_finished: false,
             notify_only_unfocused: true,
             clipboard_read: Osc52Read::Ask,
             clipboard_write: true,
@@ -568,6 +571,7 @@ struct CommandTracker {
     /// The running command: when it started and its command line.
     running: Option<(Instant, Option<String>)>,
     notify_after: Option<Duration>,
+    notify_agent_finished: bool,
     notify_only_unfocused: bool,
 }
 
@@ -590,6 +594,7 @@ impl Shared {
             commands: Mutex::new(CommandTracker {
                 running: None,
                 notify_after: None,
+                notify_agent_finished: false,
                 notify_only_unfocused: true,
             }),
             status: Mutex::new(StatusTracker::default()),
@@ -723,19 +728,35 @@ impl Shared {
         self.vt_events_inner(events, false);
     }
 
-    fn vt_events_inner(&self, events: Vec<VtEvent>, preserve_reported_title: bool) {
+    fn vt_events_inner(&self, events: Vec<VtEvent>, is_replay: bool) {
         if events.is_empty() {
             return;
         }
         let mut out = Vec::new();
+        let mut done_reports = Vec::new();
         let mut status_changed = false;
         let mut clear_reported_title = false;
         let mut commands = self.commands.lock();
         for event in events {
+            let was_done = match &event {
+                VtEvent::ProgramStatus(report) if report.state == ProgramState::Done => {
+                    self.status.lock().has_done(report.id.as_deref())
+                }
+                _ => false,
+            };
             status_changed |= self.status.lock().apply(&event);
+            if let VtEvent::ProgramStatus(report) = &event
+                && report.state == ProgramState::Done
+                && !is_replay
+                && !was_done
+                && commands.notify_agent_finished
+                && !(commands.notify_only_unfocused && self.focused.load(Ordering::Acquire))
+            {
+                done_reports.push(report.clone());
+            }
             match &event {
                 VtEvent::TitleChanged(_) => {
-                    if preserve_reported_title {
+                    if is_replay {
                         if self.reported_title.lock().is_some() {
                             continue;
                         }
@@ -745,7 +766,7 @@ impl Shared {
                     }
                 }
                 VtEvent::Semantic(SemanticMark::PromptStart { .. }) | VtEvent::FullReset => {
-                    if !preserve_reported_title {
+                    if !is_replay {
                         clear_reported_title = true;
                     }
                 }
@@ -829,6 +850,12 @@ impl Shared {
         if clear_reported_title && self.reported_title.lock().take().is_some() {
             let vt_title = self.vt.lock().title();
             out.push(Event::TitleChanged(vt_title));
+        }
+        if !done_reports.is_empty() {
+            let pane_title = self.title();
+            for report in &done_reports {
+                out.push(agent_finished_notification(report, &pane_title));
+            }
         }
         self.push_events(out);
         if status_changed {
@@ -1527,6 +1554,15 @@ impl Session {
         });
         drop(vt);
         self.shared.mark_dirty();
+    }
+
+    /// Release this client's ownership of the shared PTY size (for example, while showing
+    /// a preview or conversation view, or when the surface is dropped).
+    pub fn release_size(&self) {
+        *self.sent_size.lock() = None;
+        if let Program::Pty { master, .. } = &self.program {
+            master.clear_tyttyy_size();
+        }
     }
 
     /// Another program can show the same tyttyy session, in its own size: the program has the
@@ -2229,7 +2265,9 @@ impl Session {
         self.shared.focused.store(focused, Ordering::Release);
         if focused {
             self.reset_cursor_blink();
-            self.take_size(self.size());
+            if let Some(size) = *self.sent_size.lock() {
+                self.take_size(size);
+            }
         }
         let mut bytes = Vec::new();
         self.shared.vt.lock().encode_focus(focused, &mut bytes);
@@ -2332,12 +2370,14 @@ impl Session {
             Program::Pty { .. } => {
                 let mut vt = self.shared.lock_vt_timed();
                 *self.pane.lock() = size;
-                let (_, resized) = self.fit(&mut vt)?;
+                let (_, grid, resized) = self.fit(&mut vt)?;
                 drop(vt);
-                if resized.is_none() {
-                    return Ok(());
+                if resized.is_some() {
+                    self.resize_pty(resized)?;
+                } else if self.sent_size.lock().replace(grid).is_none() {
+                    // Reclaim the shared PTY size even when the local VT already matches.
+                    self.take_size(grid);
                 }
-                self.resize_pty(resized)?;
             }
             // tmux decides the grid: the view's size is for the tmux client to make room for,
             // the cell metrics apply here.
@@ -2371,17 +2411,18 @@ impl Session {
 
     /// Fits the terminal grid to the pane, less the timestamp column while it shows:
     /// timestamps on, the primary screen, a program of its own (tmux sizes its panes).
-    /// Called with the terminal locked. Returns whether the column shows and, when the grid
-    /// changed, the size for [`Session::resize_pty`] once the terminal is unlocked.
-    fn fit(&self, vt: &mut Vt) -> Result<(bool, Option<GridSize>)> {
+    /// Called with the terminal locked. Returns whether the column shows, the target grid,
+    /// and when the grid changed, the size for [`Session::resize_pty`] once the terminal is
+    /// unlocked.
+    fn fit(&self, vt: &mut Vt) -> Result<(bool, GridSize, Option<GridSize>)> {
         if matches!(self.program, Program::Tmux) {
-            return Ok((false, None));
+            return Ok((false, vt.size(), None));
         }
         let times = self.timestamps() && !vt.alt_screen();
         let (grid, times) = grid_in_pane(*self.pane.lock(), times);
         let old = vt.size();
         if old == grid {
-            return Ok((times, None));
+            return Ok((times, grid, None));
         }
         let pane = self.shared.pane_id();
         let _phase = diagnostics::enter_ui_phase(Op::VtResize, pane);
@@ -2415,7 +2456,7 @@ impl Session {
                 stats.prompt_marks,
             )
         });
-        Ok((times, Some(grid)))
+        Ok((times, grid, Some(grid)))
     }
 
     /// The PTY follows a grid that [`Session::fit`] changed.
@@ -3051,6 +3092,11 @@ impl Session {
         commands.notify_only_unfocused = only_unfocused;
     }
 
+    /// Whether agents reporting OSC 7501 `done` post notifications (config reload).
+    pub fn set_agent_finished_notifications(&self, enabled: bool) {
+        self.shared.commands.lock().notify_agent_finished = enabled;
+    }
+
     /// Answer a [`Event::ClipboardReadRequest`]: `Some(text)` sends the clipboard's text
     /// to the program, `None` refuses (nothing is sent). Returns false when the program had
     /// not asked for that clipboard.
@@ -3549,7 +3595,7 @@ impl Session {
                 return Ok(false);
             }
             // The timestamp column comes and goes with timestamps and the alternate screen.
-            let (shows_times, resized) = self.fit(&mut vt)?;
+            let (shows_times, _, resized) = self.fit(&mut vt)?;
             // Rendering brings the search up to date with new output.
             let pending = vt.begin_render(&mut side.view)?;
             let hover = hover.and_then(|(start, end)| HoverSpan::visible(&vt, start, end));
@@ -3635,6 +3681,30 @@ fn is_local_host(host: &str) -> bool {
                 || host.eq_ignore_ascii_case(name.split('.').next().unwrap_or(name))
                 || (!name.contains('.') && host.eq_ignore_ascii_case(&format!("{name}.local")))
         })
+}
+
+/// The notification for an agent reporting OSC 7501 `done`.
+fn agent_finished_notification(report: &ProgramStatusReport, pane_title: &str) -> Event {
+    fn non_empty(value: Option<&str>) -> Option<&str> {
+        value.map(str::trim).filter(|s| !s.is_empty())
+    }
+    let app = non_empty(report.app.as_deref());
+    let pane_title = non_empty(Some(pane_title));
+    let title = non_empty(report.title.as_deref())
+        .or(pane_title)
+        .or(app)
+        .unwrap_or("Agent");
+    let body = match (non_empty(report.msg.as_deref()), app) {
+        (Some(msg), _) => msg.to_owned(),
+        (None, Some(app)) if !app.eq_ignore_ascii_case(title) => format!("{app} finished"),
+        (None, Some(_)) => "Finished".to_owned(),
+        (None, None) if title == "Agent" => "Finished".to_owned(),
+        (None, None) => "Agent finished".to_owned(),
+    };
+    Event::Notification {
+        title: title.to_owned(),
+        body,
+    }
 }
 
 /// The notification for a long command that finished.
@@ -4212,6 +4282,7 @@ fn configured_shared(vt: Vt, wakeup: Option<Wakeup>, config: &SessionConfig) -> 
     {
         let mut commands = shared.commands.lock();
         commands.notify_after = config.notify_long_commands;
+        commands.notify_agent_finished = config.notify_agent_finished;
         commands.notify_only_unfocused = config.notify_only_unfocused;
     }
     {
@@ -4824,5 +4895,137 @@ mod tests {
             std::mem::take(&mut *shared.events.lock())
                 .contains(&Event::TitleChanged("new live".into()))
         );
+    }
+
+    #[test]
+    fn agent_finished_notifications_respect_setting_focus_replay_and_dedup() {
+        let done = |id: Option<&str>, app: Option<&str>, title: Option<&str>, msg: Option<&str>| {
+            VtEvent::ProgramStatus(ProgramStatusReport {
+                id: id.map(str::to_owned),
+                state: ProgramState::Done,
+                kind: None,
+                progress: None,
+                app: app.map(str::to_owned),
+                title: title.map(str::to_owned),
+                msg: msg.map(str::to_owned),
+            })
+        };
+        let working = |id: Option<&str>| {
+            VtEvent::ProgramStatus(ProgramStatusReport {
+                id: id.map(str::to_owned),
+                state: ProgramState::Working,
+                kind: None,
+                progress: None,
+                app: Some("claude".into()),
+                title: None,
+                msg: None,
+            })
+        };
+        let take_notifs = |shared: &Shared| -> Vec<(String, String)> {
+            std::mem::take(&mut *shared.events.lock())
+                .into_iter()
+                .filter_map(|e| match e {
+                    Event::Notification { title, body } => Some((title, body)),
+                    _ => None,
+                })
+                .collect()
+        };
+
+        let shared = Shared::new(Vt::new(40, 10).unwrap(), None);
+        shared.focused.store(false, Ordering::Release);
+
+        // Disabled by default: no notification emitted.
+        shared.vt_events(vec![done(None, Some("claude"), Some("Task A"), None)]);
+        assert!(take_notifs(&shared).is_empty());
+
+        // Clear and enable.
+        shared.vt_events(vec![working(None)]);
+        let _ = take_notifs(&shared);
+        shared.commands.lock().notify_agent_finished = true;
+
+        // Suppressed during initial replay.
+        shared.vt_events_inner(vec![done(None, Some("claude"), Some("Replay"), None)], true);
+        assert!(take_notifs(&shared).is_empty());
+
+        // Clear after replay so live transition fires.
+        shared.vt_events(vec![working(None)]);
+        let _ = take_notifs(&shared);
+
+        // Live done while unfocused emits notification.
+        shared.vt_events(vec![done(None, Some("claude"), Some("Task B"), None)]);
+        assert_eq!(
+            take_notifs(&shared),
+            vec![("Task B".into(), "claude finished".into())]
+        );
+
+        // Repeated done for the same record id is deduplicated.
+        shared.vt_events(vec![done(None, Some("claude"), Some("Task B"), None)]);
+        assert!(take_notifs(&shared).is_empty());
+
+        // Transition working -> done fires again, and explicit msg overrides body.
+        shared.vt_events(vec![working(None)]);
+        shared.vt_events(vec![done(
+            None,
+            Some("codex"),
+            None,
+            Some("All tests passed"),
+        )]);
+        assert_eq!(
+            take_notifs(&shared),
+            vec![("codex".into(), "All tests passed".into())]
+        );
+
+        // Suppressed while focused when notify_only_unfocused is true.
+        shared.focused.store(true, Ordering::Release);
+        shared.vt_events(vec![working(Some("job1"))]);
+        shared.vt_events(vec![done(
+            Some("job1"),
+            Some("claude"),
+            Some("Job 1"),
+            None,
+        )]);
+        assert!(take_notifs(&shared).is_empty());
+
+        // Emitted while focused when notify_only_unfocused is false.
+        shared.commands.lock().notify_only_unfocused = false;
+        shared.vt_events(vec![working(Some("job2"))]);
+        shared.vt_events(vec![done(
+            Some("job2"),
+            Some("claude"),
+            Some("Job 2"),
+            None,
+        )]);
+        assert_eq!(
+            take_notifs(&shared),
+            vec![("Job 2".into(), "claude finished".into())]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn release_size_clears_sent_size_and_resize_reclaims_it() {
+        let config = SessionConfig {
+            command: vec!["/bin/cat".into()],
+            cwd: Some(std::path::PathBuf::from("/")),
+            size: GridSize::new(80, 24),
+            ..SessionConfig::default()
+        };
+        let session = Session::spawn(config, Arc::new(|| {})).unwrap();
+        let grid = session.size();
+
+        // First resize sets sent_size even when vt.size() already matches.
+        assert_eq!(*session.sent_size.lock(), None);
+        session.resize(grid).unwrap();
+        assert_eq!(*session.sent_size.lock(), Some(grid));
+
+        // release_size clears sent_size so focus(true) / user_input() do not push a size.
+        session.release_size();
+        assert_eq!(*session.sent_size.lock(), None);
+        session.focus(true);
+        assert_eq!(*session.sent_size.lock(), None);
+
+        // Subsequent resize with the same grid re-records sent_size.
+        session.resize(grid).unwrap();
+        assert_eq!(*session.sent_size.lock(), Some(grid));
     }
 }

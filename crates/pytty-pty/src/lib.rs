@@ -766,6 +766,11 @@ impl PtyMaster {
         self.0.tyttyy_size()
     }
 
+    /// Forget any size this client last sent to `tyttyy` so reconnect will not push it.
+    pub fn clear_tyttyy_size(&self) {
+        self.0.clear_tyttyy_size();
+    }
+
     /// Drain any initial attach snapshot/replay chunks so the caller can parse them before
     /// starting background reading (for example after sizing the terminal grid to match).
     pub fn take_initial_replay(&self) -> Vec<Vec<u8>> {

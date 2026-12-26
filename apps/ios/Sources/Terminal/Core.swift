@@ -83,6 +83,7 @@ final class Core {
         Self.shared = self
         pytty_app_set_shows_spaces(handle, true)
         setName(Preferences.deviceName)
+        setNotifyAgentFinished(Preferences.notifyAgentFinished)
         pytty_app_set_shows_machines(handle, true)
     }
 
@@ -96,6 +97,11 @@ final class Core {
 
     /// The name of the phone in the lists.
     func setName(_ name: String) { pytty_app_set_own_machine(handle, Self.machine, name) }
+
+    /// Whether agents reporting OSC 7501 `done` post notifications.
+    func setNotifyAgentFinished(_ enabled: Bool) {
+        _ = pytty_app_set_config(handle, "notifications.agent_finished", enabled ? "true" : "false", nil)
+    }
 
     /// Who this device and the others of the user are in the tailnet.
     func setNetwork(_ status: Tailnet.Status) {

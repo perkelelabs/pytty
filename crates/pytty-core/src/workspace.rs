@@ -5025,6 +5025,9 @@ impl Workspace {
                     state
                         .session
                         .set_command_notifications(long_command, only_unfocused);
+                    state
+                        .session
+                        .set_agent_finished_notifications(self.config.notifications.agent_finished);
                 }
                 let new_size = self.config.font.size;
                 if new_size != old_size {

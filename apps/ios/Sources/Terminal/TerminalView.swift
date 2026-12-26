@@ -26,14 +26,10 @@ final class TerminalView: UIView, UIGestureRecognizerDelegate, UIEditMenuInterac
     private var glideSpeed = 0.0
     private var autoscroll: Timer?
     private var pinchStep = 1.0
+    private var sentPreview: Bool?
     /// Shows the terminal and changes nothing for the program: it is next to the page of the user.
     var isPreview = false {
-        didSet {
-            readingShows()
-            guard isPreview != oldValue, let surface else { return }
-            pytty_surface_set_preview(surface, isPreview)
-            renderer.wake()
-        }
+        didSet { readingShows() }
     }
 
     override class var layerClass: AnyClass { CAMetalLayer.self }
@@ -91,6 +87,7 @@ final class TerminalView: UIView, UIGestureRecognizerDelegate, UIEditMenuInterac
         isClosed = true
         renderer.detach(freeing: surface, layer: layer)
         surface = nil
+        sentPreview = nil
         blinkTimer?.invalidate()
         autoscroll?.invalidate()
         scrollGlide?.invalidate()
@@ -155,6 +152,16 @@ final class TerminalView: UIView, UIGestureRecognizerDelegate, UIEditMenuInterac
         reading?.accessibilityElementsHidden = isPreview
         isAccessibilityElement = !isPreview && !isReading
         accessibilityElementsHidden = !isAccessibilityElement
+        syncPreview()
+    }
+
+    /// Conversation mode covers the terminal, so keep the remote PTY at the desktop size.
+    private func syncPreview() {
+        let preview = isPreview || isReading
+        guard let surface, sentPreview != preview else { return }
+        sentPreview = preview
+        pytty_surface_set_preview(surface, preview)
+        renderer.wake()
     }
 
     // MARK: Surface
@@ -181,7 +188,8 @@ final class TerminalView: UIView, UIGestureRecognizerDelegate, UIEditMenuInterac
         } else {
             surface = pytty_surface_new(core.handle, pane, Unmanaged.passUnretained(metalLayer).toOpaque(),
                                         width, height, Float(scale))
-            if let surface { pytty_surface_set_preview(surface, isPreview) }
+            sentPreview = nil
+            syncPreview()
             if UIApplication.shared.applicationState != .background { renderer.setSurface(surface) }
         }
         renderer.wake()

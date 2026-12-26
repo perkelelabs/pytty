@@ -48,6 +48,7 @@ final class AppModel {
     @ObservationIgnored private var window: UInt64 = 0
     @ObservationIgnored private var views: [UInt64: TerminalView] = [:]
     @ObservationIgnored private var opening: Task<Void, Never>?
+    @ObservationIgnored private let notificationDelegate = NotificationDelegate()
     /// The spaces and the agents of the core as `refresh` saw them last.
     @ObservationIgnored private var revision: (UInt64, UInt64) = (0, 0)
 
@@ -68,6 +69,7 @@ final class AppModel {
     /// Shows the machines. The Linux in the app starts with its first terminal.
     func start() {
         guard core == nil else { return }
+        UNUserNotificationCenter.current().delegate = notificationDelegate
         let core = Core()
         self.core = core
         core.onEvent = { [weak self] in self?.handle($0) }
@@ -77,6 +79,7 @@ final class AppModel {
         core.onPolled = { [weak self] in self?.refreshIfChanged() }
         appearanceChanged(dark: UITraitCollection.current.userInterfaceStyle == .dark)
         core.setNetwork(Tailnet.shared.status)
+        if Preferences.notifyAgentFinished { requestNotifications() }
         pytty_app_restore_on_launch(core.handle)
         core.poll()
         refresh()
@@ -232,6 +235,17 @@ final class AppModel {
         core?.setName(Preferences.deviceName)
         core?.setNetwork(Tailnet.shared.status)
         refresh()
+    }
+
+    func setNotifyAgentFinished(_ enabled: Bool) {
+        core?.setNotifyAgentFinished(enabled)
+        if enabled { requestNotifications() }
+    }
+
+    func open(pane: UInt64) {
+        guard let space = spaces.first(where: { $0.tabs.contains { $0.panes.contains(pane) } }),
+              let tab = space.tabs.first(where: { $0.panes.contains(pane) }) else { return }
+        select(tab, in: space)
     }
 
     private func setKeyboard(_ shows: Bool) {
@@ -440,7 +454,7 @@ final class AppModel {
         case PY_TTY_EVENT_KIND_BELL:
             UINotificationFeedbackGenerator().notificationOccurred(.warning)
         case PY_TTY_EVENT_KIND_NOTIFICATION, PY_TTY_EVENT_KIND_APP_NOTIFICATION:
-            notify(title: event.title, body: event.text)
+            notify(pane: event.pane, title: event.title, body: event.text)
         case PY_TTY_EVENT_KIND_CLIPBOARD_READ:
             if let core { pytty_app_answer_clipboard_read(core.handle, event.pane, false, nil, 0) }
         case PY_TTY_EVENT_KIND_CONFIG_WARNING, PY_TTY_EVENT_KIND_CONFIG_FAILED:
@@ -508,11 +522,30 @@ final class AppModel {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { @Sendable _, _ in }
     }
 
-    private func notify(title: String, body: String) {
+    private func notify(pane: UInt64, title: String, body: String) {
         let content = UNMutableNotificationContent()
         content.title = title.isEmpty ? "PyTTY" : title
         content.body = body
         content.sound = .default
+        if pane != 0 { content.userInfo["pane"] = pane }
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+    }
+}
+
+private final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification
+    ) async -> UNNotificationPresentationOptions {
+        [.banner, .sound]
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse
+    ) async {
+        let pane = (response.notification.request.content.userInfo["pane"] as? NSNumber)?.uint64Value ?? 0
+        guard pane != 0 else { return }
+        await MainActor.run { AppModel.shared.open(pane: pane) }
     }
 }
