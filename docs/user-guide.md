@@ -1404,7 +1404,7 @@ it on disk is your choice. Restored state lives in a directory only your user ca
 On macOS and Linux the programs in your panes also keep running when you quit pytty, when
 it crashes and when you update it (`restore.processes`, on by default): the next launch
 shows the same shells and programs where they were, with their screens. A small helper
-(`pytty-ptyd`) holds them meanwhile; it keeps each screen and the end of what the programs
+(`tyttyy`, or `pytty-ptyd` where there is none) holds them meanwhile; it keeps each screen and the end of what the programs
 print in memory, never on disk, and exits when the last program has ended. Closing a
 pane, tab or window ends its programs as always; on Linux, where pytty ends with its last
 window, the close button of that window is a quit and keeps them (Close Window, its

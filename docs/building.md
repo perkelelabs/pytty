@@ -412,6 +412,14 @@ argument it makes the `.rpm` and the `.deb`:
 | `deb` | `pytty-linux-deb:dev` (`docker/linux-deb.Dockerfile`, Ubuntu 26.04, own target volume) | `cargo-deb` 3.8; depends from `dpkg-shlibdeps` | clean `ubuntu:26.04`: `apt install`, `build/linux/package-deb.png` |
 | `flatpak` | `pytty-linux:dev`, privileged (bubblewrap); runtimes and build state in volumes `pytty-flatpak-system`, `pytty-flatpak` | `flatpak-builder` (GNOME 51 runtime, Flathub `rust-stable`, offline sources refreshed first), `flatpak-builder-lint` (it shows only new findings, see [Before publishing](linux.md#before-publishing)) | install the bundle, run it headless: the shell must run on the host (`package-flatpak-host-shell.png`) and quitting must name the host's `sleep` (`package-flatpak.png`); the app's output goes to `package-flatpak.log`, and the build shows its end only if the test fails |
 
+The rpm and the deb also install `/usr/libexec/tyttyy`, which keeps the programs of the panes
+([architecture](architecture.md#the-pty-daemon)). `scripts/tyttyy.sh` builds it at one pinned commit
+of https://github.com/perkelelabs/tyttyy with the `Cargo.lock` of that commit. To take a newer one,
+change `commit` there, and build the packages: the install tests run with it. `scripts/linux.sh headless`
+puts it in `libexec/`. The install test also checks that a program outlives a quit in this `tyttyy`, and that
+one that an older pytty started in `pytty-ptyd` moves to `tyttyy`. The Flatpak and the macOS app do
+not have it yet ([linux.md](linux.md#tyttyy-in-the-packages)).
+
 Every package installs `/usr/bin/pytty`, `com.perkelelabs.PyTTY.desktop` (D-Bus activatable, with
 New Window and Toggle Quick Terminal actions), the D-Bus service
 `com.perkelelabs.PyTTY.service`, the AppStream metainfo, hicolor icons (PNGs rendered from the

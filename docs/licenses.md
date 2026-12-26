@@ -45,6 +45,12 @@ unmodified from Microsoft's `Microsoft.Windows.Console.ConPTY` NuGet package (bu
 https://github.com/microsoft/terminal; version pinned in `apps/windows/scripts/fetch-conpty.sh`).
 MIT License, Copyright (c) Microsoft Corporation.
 
+## tyttyy (rpm, deb and pytty-headless)
+
+`tyttyy` in `/usr/libexec` (`libexec/` of `pytty-headless`) is a separate program of Perkele Labs, under
+the GNU General Public License, version 2 or later, as PyTTY. Source:
+https://github.com/perkelelabs/tyttyy, at the commit in `scripts/tyttyy.sh` of the PyTTY sources.
+
 ## Fonts and icons of the web page
 
 The web page ([web.md](web.md)) has these files, unmodified but for `AdwaitaMono-First.ttf`, which
