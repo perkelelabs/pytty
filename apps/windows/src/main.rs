@@ -19,6 +19,7 @@ mod launch;
 mod pane_bar;
 mod profile_menu;
 mod settings_model;
+mod sidebar;
 mod tab_model;
 #[cfg(windows)]
 mod win;

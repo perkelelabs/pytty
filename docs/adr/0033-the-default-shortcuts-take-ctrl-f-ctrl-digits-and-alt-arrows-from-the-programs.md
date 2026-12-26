@@ -4,7 +4,8 @@ Status: accepted. ADR 0036 adds primary-screen `ctrl+left` and `ctrl+right` word
 step for a second frontend that shows spaces (issue #51): they moved from `LINUX_DEFAULTS`
 to `SPACE_DEFAULTS` (Linux and macOS). The owner also gave macOS the agent chords:
 `MAC_DEFAULTS` got `alt+shift+up` and `alt+shift+down`, which programs on macOS no longer
-get.
+get. When Windows got the sidebar with the spaces, it got the direct space chords too: `SPACE_DEFAULTS`
+is now the same on each platform.
 
 Before this decision, the default shortcuts of Windows and Linux used Ctrl+Shift, Alt with a
 digit and function keys, so that all plain Ctrl keys went to the shell. To make spaces,

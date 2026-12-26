@@ -12,6 +12,9 @@
 //! | `resize <w> <h>` | Resize the window's client area (DIPs) |
 //! | `bar pin` | Click the pin button on the focused pane's title bar |
 //! | `bar move <left/right/up/down>` | Drag the focused pane by its title bar onto that side of the first other pane on screen (not the pinned one); the drop is logged (`pane drop moved: pane N <side> of pane M`, or `refused`) |
+//! | `sidebar space <n>` / `sidebar machine <n>` / `sidebar new` | Click row `n` (from 1) of the spaces or the machines, or the New Space button |
+//! | `sidebar move <n> <m>` / `sidebar width <dip>` | Drag space `n` onto row `m`, or the edge of the sidebar |
+//! | `sidebar tab <n>` | Move the active tab to space `n`, as a drop on its row does |
 //! | `find <text>` / `findnext` / `findprev` / `findclose` | Drive the find bar |
 //! | `settings` / `shotsettings <png>` | Open the Settings window / capture it |
 //! | `settle` | Wait until no visible pane has anything left to draw |
@@ -197,6 +200,12 @@ impl Window {
             "bar" => {
                 if let Err(why) = self.script_bar(arg) {
                     log!("debug script: bar {arg}: {why}");
+                    script.failed = true;
+                }
+            }
+            "sidebar" => {
+                if let Err(why) = self.script_sidebar(arg) {
+                    log!("debug script: sidebar {arg}: {why}");
                     script.failed = true;
                 }
             }

@@ -128,17 +128,17 @@ on macOS, Windows and Linux. Tiers drive milestone order (see [roadmap.md](roadm
   no terminal, reports the state with `pytty report`.
 - Spaces: a level of groups of tabs in a window, for example one space for each project
   (ADR 0030). A space has a name that the user gives, or the name of its git repository or
-  directory. On Linux and macOS a sidebar at the left edge of the window shows the spaces, with the
+  directory. A sidebar at the left edge of the window shows the spaces, with the
   status of each space, when the window has two or more spaces (or always with
   `[sidebar] show = "always"`, or after Show Sidebar).
   A drag of its edge changes its width (140 to 960 px; default from `[sidebar] width`,
   200 px); each window keeps its width after a restart.
   A drag of a row or Move Up and Move Down change the order of the spaces. A tab moves to
-  another space with Move Tab to Space, by dragging a tab onto a space row (Linux and macOS),
+  another space with Move Tab to Space, by dragging a tab onto a space row,
   with "Move to Space" in the context menu of a tab (Linux) or of an agent row (Linux and macOS), by dragging an agent row
   onto a space row (Linux and macOS), or with "Move Tab Here" in a space
-  row's context menu (macOS).
-  On Linux and macOS, a machines list above the spaces shows this computer and the other machines of
+  row's context menu (macOS and Windows).
+  A machines list above the spaces shows this computer and the other machines of
   `[[hosts]]` that run `tyttyy`. Each machine has its own spaces, and new tabs start on the
   machine on screen (ADR 0037). On Linux, a tab dropped on a machine, or sent with "Move to Machine"
   in the context menu of an agent row, moves there, and its agents
@@ -151,7 +151,7 @@ on macOS, Windows and Linux. Tiers drive milestone order (see [roadmap.md](roadm
   of the terminal, compact rows, a state symbol in the colour of the state and a bold row
   for an agent that needs you, as the sidebar of herdr. Navigation
   mode (`navigate_sidebar`) selects a space or an agent pane of the sidebar with the
-  keyboard (ADR 0032). Windows does not show spaces and the agents list yet.
+  keyboard (ADR 0032). Windows does not have the agents list and navigation mode yet.
 - Scripting via a small CLI + local IPC (no Python runtime download)
 
 ## P2: nice to have
