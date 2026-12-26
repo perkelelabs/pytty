@@ -12,10 +12,18 @@ final class ReadView: UIView, WKNavigationDelegate, WKScriptMessageHandler, UITe
     private let web: WKWebView
     let field = MessageField()
     private let bar = UIView()
+    private let attach = UIButton(configuration: .gray())
+    private let paste: UIPasteControl = {
+        let look = UIPasteControl.Configuration()
+        look.displayMode = .iconOnly
+        look.cornerStyle = .capsule
+        look.baseForegroundColor = .label
+        look.baseBackgroundColor = .secondarySystemFill
+        return UIPasteControl(configuration: look)
+    }()
+    private let hideKeyboard = UIButton(configuration: .gray())
     private let send = UIButton(configuration: .filled())
-    let keys = KeyBar(isAbove: false)
     private var fieldHeight: NSLayoutConstraint!
-    private var keysHeight: NSLayoutConstraint!
     /// The page can take messages. Those before that wait.
     private var isReady = false
     private var waiting: [String] = []
@@ -98,6 +106,33 @@ final class ReadView: UIView, WKNavigationDelegate, WKScriptMessageHandler, UITe
         field.delegate = self
         field.accessibilityLabel = "Message to \(name)"
         field.placeholder.text = "Message to \(name)"
+        var attachLook = UIButton.Configuration.gray()
+        attachLook.image = UIImage(systemName: "plus")
+        attachLook.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 15, weight: .medium)
+        attachLook.cornerStyle = .capsule
+        attachLook.contentInsets = .zero
+        attach.configuration = attachLook
+        attach.accessibilityLabel = "Attach"
+        attach.menu = UIMenu(children: [
+            UIAction(title: "Photos", image: UIImage(systemName: "photo")) { _ in AppModel.shared.picksPhotos = true },
+            UIAction(title: "Files", image: UIImage(systemName: "folder")) { _ in AppModel.shared.picksFiles = true },
+        ])
+        attach.showsMenuAsPrimaryAction = true
+
+        // The symbol of the paste key disappears when it has no room.
+        paste.maximumContentSizeCategory = .large
+        paste.target = terminal
+
+        var hideLook = UIButton.Configuration.gray()
+        hideLook.image = UIImage(systemName: "keyboard.chevron.compact.down")
+        hideLook.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 14, weight: .medium)
+        hideLook.cornerStyle = .capsule
+        hideLook.contentInsets = .zero
+        hideKeyboard.configuration = hideLook
+        hideKeyboard.accessibilityLabel = "Hide Keyboard"
+        hideKeyboard.addAction(UIAction { [weak self] _ in self?.terminal.hideKeyboard(byUser: true) }, for: .primaryActionTriggered)
+        hideKeyboard.isHidden = true
+
         var look = UIButton.Configuration.filled()
         look.image = UIImage(systemName: "arrow.up")
         look.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 15, weight: .bold)
@@ -106,20 +141,22 @@ final class ReadView: UIView, WKNavigationDelegate, WKScriptMessageHandler, UITe
         send.configuration = look
         send.accessibilityLabel = "Send"
         send.addAction(UIAction { [weak self] _ in self?.submit() }, for: .primaryActionTriggered)
-        keys.terminal = terminal
-        keys.isForReading = true
+
+        let leadingStack = UIStackView(arrangedSubviews: [attach, paste])
+        leadingStack.spacing = 6
+        let trailingStack = UIStackView(arrangedSubviews: [hideKeyboard, send])
+        trailingStack.spacing = 6
+
         let line = UIView()
         line.backgroundColor = .separator
-        for view in [web, bar, line, field, send, keys] { view.translatesAutoresizingMaskIntoConstraints = false }
+        for view in [web, bar, line, leadingStack, field, trailingStack] { view.translatesAutoresizingMaskIntoConstraints = false }
         addSubview(web)
         addSubview(bar)
-        addSubview(keys)
-        for view in [line, field, send] { bar.addSubview(view) }
+        for view in [line, leadingStack, field, trailingStack] { bar.addSubview(view) }
         // In a sheet of its own iOS gives the view no size for a moment.
-        let bottom = keys.bottomAnchor.constraint(equalTo: bottomAnchor)
+        let bottom = bar.bottomAnchor.constraint(equalTo: safeAreaLayoutGuide.bottomAnchor)
         bottom.priority = .defaultHigh
         fieldHeight = field.heightAnchor.constraint(equalToConstant: 38)
-        keysHeight = keys.heightAnchor.constraint(equalToConstant: 46)
         NSLayoutConstraint.activate([
             web.topAnchor.constraint(equalTo: topAnchor),
             web.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -127,31 +164,34 @@ final class ReadView: UIView, WKNavigationDelegate, WKScriptMessageHandler, UITe
             web.bottomAnchor.constraint(equalTo: bar.topAnchor),
             bar.leadingAnchor.constraint(equalTo: leadingAnchor),
             bar.trailingAnchor.constraint(equalTo: trailingAnchor),
-            bar.bottomAnchor.constraint(equalTo: keys.topAnchor),
+            bottom,
             line.topAnchor.constraint(equalTo: bar.topAnchor),
             line.leadingAnchor.constraint(equalTo: bar.leadingAnchor),
             line.trailingAnchor.constraint(equalTo: bar.trailingAnchor),
             line.heightAnchor.constraint(equalToConstant: 0.5),
+            leadingStack.leadingAnchor.constraint(equalTo: bar.leadingAnchor, constant: 10),
+            leadingStack.bottomAnchor.constraint(equalTo: field.bottomAnchor, constant: -1),
+            attach.widthAnchor.constraint(equalToConstant: 36),
+            attach.heightAnchor.constraint(equalToConstant: 36),
+            paste.widthAnchor.constraint(equalToConstant: 36),
+            paste.heightAnchor.constraint(equalToConstant: 36),
             field.topAnchor.constraint(equalTo: bar.topAnchor, constant: 7),
-            field.bottomAnchor.constraint(equalTo: bar.bottomAnchor, constant: -5),
-            field.leadingAnchor.constraint(equalTo: bar.leadingAnchor, constant: 10),
-            field.trailingAnchor.constraint(equalTo: send.leadingAnchor, constant: -8),
+            field.bottomAnchor.constraint(equalTo: bar.bottomAnchor, constant: -7),
+            field.leadingAnchor.constraint(equalTo: leadingStack.trailingAnchor, constant: 8),
+            field.trailingAnchor.constraint(equalTo: trailingStack.leadingAnchor, constant: -8),
             fieldHeight,
-            send.trailingAnchor.constraint(equalTo: bar.trailingAnchor, constant: -10),
-            send.bottomAnchor.constraint(equalTo: field.bottomAnchor, constant: -1),
+            trailingStack.trailingAnchor.constraint(equalTo: bar.trailingAnchor, constant: -10),
+            trailingStack.bottomAnchor.constraint(equalTo: field.bottomAnchor, constant: -1),
+            hideKeyboard.widthAnchor.constraint(equalToConstant: 36),
+            hideKeyboard.heightAnchor.constraint(equalToConstant: 36),
             send.widthAnchor.constraint(equalToConstant: 36),
             send.heightAnchor.constraint(equalToConstant: 36),
-            keys.leadingAnchor.constraint(equalTo: leadingAnchor),
-            keys.trailingAnchor.constraint(equalTo: trailingAnchor),
-            keysHeight, bottom,
         ])
     }
 
-    /// The row of keys is above the keyboard while that is open, else below the field.
+    /// Shows the dismiss button while the keyboard is open.
     fileprivate func keyboardChanged() {
-        let isOpen = field.isFirstResponder
-        keys.isHidden = isOpen
-        keysHeight.constant = isOpen ? 0 : 46
+        hideKeyboard.isHidden = !field.isFirstResponder
     }
 
     private func sizeText() {
@@ -240,8 +280,6 @@ final class ReadView: UIView, WKNavigationDelegate, WKScriptMessageHandler, UITe
         web.callAsyncJavaScript("pyttyRead.\(code)", arguments: ["text": text], in: nil, in: .page)
     }
 
-    func jump(_ way: Int) { call("jump(\(way))") }
-
     fileprivate func received(_ body: Any) {
         guard let text = body as? String, let message = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] else { return }
         switch message["t"] as? String {
@@ -256,6 +294,7 @@ final class ReadView: UIView, WKNavigationDelegate, WKScriptMessageHandler, UITe
         case "copy": (message["text"] as? String).map { UIPasteboard.general.string = $0 }
         case "terminal": AppModel.shared.read(false, pane: pane)
         case "write": _ = field.becomeFirstResponder()
+        case "stop": terminal.press(Key.escape)
         default:
             pytty_app_read_message(core.handle, pane, text)
             core.poll()
@@ -326,13 +365,6 @@ final class ReadView: UIView, WKNavigationDelegate, WKScriptMessageHandler, UITe
 
     func textViewDidChange(_ textView: UITextView) { fieldChanged() }
 
-    func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
-        // A letter after Control or Option of the row is a key for the program.
-        guard terminal.isLatched, text.count == 1 else { return true }
-        terminal.typeKey(text)
-        return false
-    }
-
     private func fieldChanged() {
         guard fieldHeight != nil else { return }
         let text = field.text ?? ""
@@ -377,7 +409,7 @@ final class MessageField: UITextView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("not supported") }
 
-    override var inputAccessoryView: UIView? { get { KeyBar.shared } set {} }
+    override var inputAccessoryView: UIView? { nil }
 
     override func layoutSubviews() {
         super.layoutSubviews()

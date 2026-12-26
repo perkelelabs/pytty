@@ -155,7 +155,6 @@ final class TerminalView: UIView, UIGestureRecognizerDelegate, UIEditMenuInterac
         reading?.accessibilityElementsHidden = isPreview
         isAccessibilityElement = !isPreview && !isReading
         accessibilityElementsHidden = !isAccessibilityElement
-        if KeyBar.shared.terminal === self { KeyBar.shared.isForReading = isReading }
     }
 
     // MARK: Surface
@@ -265,7 +264,6 @@ final class TerminalView: UIView, UIGestureRecognizerDelegate, UIEditMenuInterac
     func tookKeyboard() {
         Self.isKeyboardClosed = false
         KeyBar.shared.terminal = self
-        KeyBar.shared.isForReading = isReading
         KeyBar.shared.show(mods: latched)
         focus()
     }
@@ -320,7 +318,6 @@ final class TerminalView: UIView, UIGestureRecognizerDelegate, UIEditMenuInterac
 
     private func showMods() {
         KeyBar.shared.show(mods: latched)
-        reading?.keys.show(mods: latched)
     }
 
     func toggle(_ modifier: Int32) {
@@ -329,7 +326,7 @@ final class TerminalView: UIView, UIGestureRecognizerDelegate, UIEditMenuInterac
     }
 
     /// Text of the row.
-    func insert(_ text: String) { isReading && !isLatched ? reading?.insert(text) : insertText(text) }
+    func insert(_ text: String) { isReading ? reading?.insert(text) : insertText(text) }
 
     /// A key of the row.
     func press(_ code: UInt16, mods: UInt16 = 0) {

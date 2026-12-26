@@ -7,27 +7,10 @@ import * as panes from "./panes.js";
 import { closeDrawer, focusedPane, isHand, placeText, run, S } from "./main.js";
 import { eventContents, paste } from "./clipboard.js";
 import { erase, press, typed } from "./input.js";
-import { readJump, readSent } from "./reading.js";
+import { agentOf, readsNow, readSent } from "./reading.js";
 
 // [text, name, what it does]
-const AGENT_KEYS = [
-  ["▲ me", "Previous message of mine", () => readJump(-1) || run("scroll_to_prompt:-1"), "message"],
-  ["▼", "Next message of mine, or the end", () => readJump(1) || run("scroll_to_prompt:1"), "message"],
-  ["Esc", "Escape", () => press("Escape")],
-  ["↑", "Up", () => press("ArrowUp")],
-  ["↓", "Down", () => press("ArrowDown")],
-  ["↵", "Enter", () => press("Enter")],
-  ["Paste", "Paste", () => paste()],
-  ["⌫", "Backspace", () => press("Backspace")],
-  ["⌃↵", "Control Enter", () => press("Enter", 2)],
-  ["⇧Tab", "Shift Tab", () => press("Tab", 1)],
-  ["Tab", "Tab", () => press("Tab")],
-  ["←", "Left", () => press("ArrowLeft")],
-  ["→", "Right", () => press("ArrowRight")],
-  ["⌃C", "Control C", () => press("KeyC", 2, "c")],
-  ["⌃O", "Control O", () => press("KeyO", 2, "o")],
-];
-const SHELL_KEYS = [
+const KEYS = [
   ["Esc", "Escape", () => press("Escape")],
   ["Tab", "Tab", () => press("Tab")],
   ["Paste", "Paste", () => paste()],
@@ -43,7 +26,7 @@ const SHELL_KEYS = [
   ["⌃Z", "Control Z", () => press("KeyZ", 2, "z")],
 ];
 
-let shown = null;
+let shown = false;
 const drafts = new Map();
 let draftOf = null;
 
@@ -67,12 +50,12 @@ function key([text, name, act, extra]) {
 
 export function showHand() {
   if (!isHand()) return;
-  const agent = !!focusedPane()?.agent;
-  if (shown !== agent) {
-    shown = agent;
-    $("keys").replaceChildren(...(agent ? AGENT_KEYS : SHELL_KEYS).map(key));
-    $("keys").scrollLeft = 0;
+  const reading = readsNow();
+  if (!shown) {
+    shown = true;
+    $("keys").replaceChildren(...KEYS.map(key));
   }
+  $("keys").hidden = reading;
   if (draftOf !== S.focus) {
     // Each pane has its own text that is not sent yet.
     if (draftOf !== null) drafts.set(draftOf, draft());
@@ -81,10 +64,10 @@ export function showHand() {
   }
   const field = $("text");
   // A command is no sentence.
-  field.setAttribute("autocapitalize", agent ? "sentences" : "none");
-  field.setAttribute("autocorrect", agent ? "on" : "off");
-  field.spellcheck = agent;
-  $("hint").textContent = agent ? `Message to ${focusedPane().agent}` : direct() ? "Keys for the program" : "Command";
+  field.setAttribute("autocapitalize", reading ? "sentences" : "none");
+  field.setAttribute("autocorrect", reading ? "on" : "off");
+  field.spellcheck = reading;
+  $("hint").textContent = reading ? `Message to ${agentOf(focusedPane())}` : direct() ? "Keys for the program" : "Command";
   bubble();
   settle();
 }
@@ -133,8 +116,7 @@ function changed(event) {
 /** A program with the whole screen, as vim or less, gets each character at once and as a key: a line
  * that is sent as a whole comes as a paste, which vim writes into the text. */
 function direct() {
-  const pane = focusedPane();
-  return !!pane?.full && !pane.agent;
+  return !readsNow() && !!focusedPane()?.full;
 }
 
 function typesAtOnce(event) {
@@ -175,7 +157,7 @@ function submit() {
   const text = draft();
   if (text) {
     send("compose", { pane: S.focus, text, submit: true });
-    readSent(S.focus, text);
+    if (readsNow()) readSent(S.focus, text);
   } else press("Enter");
   setDraft("");
 }

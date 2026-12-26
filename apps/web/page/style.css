@@ -229,7 +229,7 @@ dialog.wide[open] { display: flex; flex-direction: column; }
 #keys button { flex: 1 0 auto; min-width: 42px; height: 40px; padding: 0 9px; border-radius: 9px; font-size: 15px; font-weight: 500;
   background: color-mix(in srgb, currentColor 10%, transparent); touch-action: manipulation; }
 #keys button:active, #keys button.on { background: color-mix(in srgb, currentColor 28%, transparent); }
-#keys button.message { background: color-mix(in srgb, var(--accent) 35%, transparent); }
+.reading #hand { border-top: 1px solid var(--line); }
 #write { display: flex; gap: 8px; align-items: flex-end; padding: 0 8px; }
 #write .field { flex: 1; min-width: 0; position: relative; display: flex; }
 #hint { position: absolute; left: 13px; right: 12px; top: 10px; line-height: 22px; font-size: 16px; opacity: .5; pointer-events: none;

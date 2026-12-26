@@ -125,8 +125,7 @@ conversation first ([docs/read.md](read.md)), and the button with the speech bub
 stays for the session (its machine and its id in `tyttyy`).
 
 - `ReadView` lies over the `TerminalView`, beside it and not in it, so that the pages, the size of the session and the focus stay the same. In it are
-  the page `read.html` of `apps/web/page`, a native field for the message, and the row of keys while the
-  keyboard is closed.
+  the page `read.html` of `apps/web/page` and a native composer bar with attach, paste, the message field, send, and a hide-keyboard button while the keyboard is open. Terminal mode keeps its own `KeyBar` with terminal keys only.
 - `PageFiles` gives the page only the files of the app (`pytty-page:`). The page has no network and no navigation: its links
   and paths go to the app as messages. A link then opens as one of the terminal does.
 - Only the terminal of the user has a live reader (`pytty_app_read_open`). The pages next to it keep what they showed.

@@ -121,7 +121,7 @@ extension UseTests {
         driver.drag(terminal, from: right, to: left, speed: .fast)
         driver.wait(1.5)
 
-        app.buttons["Previous Message of Mine"].firstMatch.tap()
+        web.buttons["Previous Message of Mine"].firstMatch.tap()
         driver.wait(1)
         driver.shot("reading-jump")
 

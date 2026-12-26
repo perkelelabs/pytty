@@ -334,26 +334,27 @@ await phone.evaluate(async () => { (await use("main.js")).closeDrawer(); });
 // An agent.
 await phone.getByRole("button", { name: "New Agent" }).tap();
 await check("the agent runs", async () => await state(phone, "S.layout.panes.find((p) => p.id === S.focus)?.agent") === "claude");
-await phone.getByRole("button", { name: "Show the Terminal" }).tap();
+await check("conversation mode hides the terminal key row", async () => await phone.locator("#keys").isHidden());
+await check("conversation mode prompts for a message", async () => (await phone.locator("#hint").textContent()) === "Message to Claude");
+await phone.locator("#top").getByRole("button", { name: "Show the Terminal" }).tap();
+await check("terminal mode shows the terminal key row", async () => await phone.locator("#keys").isVisible());
+await check("terminal mode has terminal keys only", async () =>
+  await phone.locator("#keys").getByRole("button", { name: "Control C" }).isVisible()
+  && await phone.locator("#keys").getByRole("button", { name: "Tab" }).isVisible()
+  && await phone.getByRole("button", { name: /Previous [Mm]essage/ }).count() === 0);
+await check("terminal mode uses the command hint", async () => (await phone.locator("#hint").textContent()) === "Command");
 await shot(phone, "phone-agent");
 await type(phone, "Thank you, and the beans?");
 await check("the agent answers", async () => (await text(phone)).includes("60. Water"));
 await type(phone, "And the peas?");
 await phone.waitForTimeout(800);
 await check("it answers again", async () => (await text(phone)).includes("60. Water"));
-await phone.getByRole("button", { name: "Previous message of mine" }).tap();
-await check("a jump goes to my last message", async () => (await text(phone)).startsWith("❯ And the peas?"));
 await shot(phone, "phone-agent-answer");
-await phone.getByRole("button", { name: "Previous message of mine" }).tap();
-await check("and to the one before", async () => (await text(phone)).startsWith("❯ Thank you, and the beans?"));
-await phone.getByRole("button", { name: "Next message of mine" }).tap();
-await check("and back", async () => (await text(phone)).startsWith("❯ And the peas?"));
-await phone.getByRole("button", { name: "Next message of mine" }).tap();
-await check("and to the end", async () => await state(phone, "S.scroll") === null);
 // Without tyttyy there is no log of the agent: its text shows then.
 await phone.getByRole("button", { name: "Show the Conversation" }).tap();
 await check("the text of a terminal without a log", async () => (await phone.locator(".read .screen").textContent()).includes("60. Water"));
-await phone.getByRole("button", { name: "Show the Terminal" }).tap();
+await check("the fallback banner offers Show the Terminal", async () => await phone.locator(".read .note-action").isVisible());
+await phone.locator(".read .note-action").tap();
 await phone.emulateMedia({ colorScheme: "light" });
 await type(phone, "In light colours?");
 await shot(phone, "phone-agent-light");

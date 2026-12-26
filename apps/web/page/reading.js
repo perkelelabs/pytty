@@ -1,7 +1,8 @@
 // Which panes show the conversation of their agent (read.js) and which their terminal.
 
-import { $, el, menu, toast } from "./dom.js";
-import { copy } from "./clipboard.js";
+import { $, el, icon, menu, toast } from "./dom.js";
+import { copy, eventContents } from "./clipboard.js";
+import { chooseFiles, sendFiles } from "./files.js";
 import { press } from "./input.js";
 import { connected, send } from "./link.js";
 import * as panes from "./panes.js";
@@ -15,6 +16,9 @@ const KEPT = 6;
 /** The code of the view, which only a page with an agent loads. */
 let code = null;
 let loading = null;
+let onToggle = null;
+
+export const setOnReadingToggle = (fn) => { onToggle = fn; };
 
 export const agentOf = (pane) => AGENTS[pane?.agent];
 
@@ -37,6 +41,7 @@ export function toggleReading() {
     localStorage.setItem(keyOf(pane), reads(pane) ? "0" : "1");
   } catch { /* No room or not allowed: the choice does not stay. */ }
   showReading();
+  onToggle?.();
 }
 
 function load() {
@@ -111,13 +116,6 @@ export function readNews(message) {
 /** The user sent `text` to `pane`. */
 export function readSent(pane, text) { open.get(pane)?.view.sent(text); }
 
-/** Jumps between the messages of the user. `false`: the terminal shows. */
-export function readJump(way) {
-  const view = readsNow() ? open.get(S.focus)?.view : null;
-  view?.jump(way);
-  return !!view;
-}
-
 /** Gives the field of a computer the focus. `false`: the terminal shows. */
 export function focusReading() {
   if (isHand() || !readsNow()) return false;
@@ -135,6 +133,7 @@ function host(pane, name) {
     copy,
     terminal: toggleReading,
     write,
+    stop: () => press("Escape", 0, null, pane),
   };
 }
 
@@ -152,19 +151,31 @@ function insert(text) {
 /** The field for a message on a computer; a phone has its own below the panes. */
 function field(pane, { view, agent }) {
   const area = el("textarea", { rows: 1, placeholder: `Message to ${AGENTS[agent]}`, ariaLabel: `Message to ${AGENTS[agent]}` });
-  area.oninput = () => { area.style.height = "auto"; area.style.height = `${Math.min(200, area.scrollHeight + 2)}px`; };
-  area.onfocus = () => { if (S.focus !== pane) go(pane); };
-  area.onkeydown = (event) => {
-    if (event.isComposing) return;
-    if (event.key === "Escape") { event.preventDefault(); press("Escape"); return; }
-    if (event.key !== "Enter" || event.shiftKey) return;
-    event.preventDefault();
+  const resize = () => { area.style.height = "auto"; area.style.height = `${Math.min(200, area.scrollHeight + 2)}px`; };
+  const submit = () => {
     if (!area.value) return;
     if (!connected()) { toast("No connection: send the message again"); return; }
     send("compose", { pane, text: area.value, submit: true });
     view.sent(area.value);
     area.value = "";
-    area.oninput();
+    resize();
   };
-  return el("div.write", {}, area);
+  area.oninput = resize;
+  area.onfocus = () => { if (S.focus !== pane) go(pane); };
+  area.onkeydown = (event) => {
+    if (event.isComposing) return;
+    if (event.key === "Escape") { event.preventDefault(); press("Escape", 0, null, pane); return; }
+    if (event.key !== "Enter" || event.shiftKey) return;
+    event.preventDefault();
+    submit();
+  };
+  area.addEventListener("paste", (event) => {
+    const { text, files } = eventContents(event.clipboardData);
+    if (text || !files.length) return;
+    event.preventDefault();
+    sendFiles(files, pane);
+  });
+  const attach = el("button.attach", { ariaLabel: "Send Files", title: "Send Files", onclick: () => chooseFiles((files) => sendFiles(files, pane)) }, icon("list-add"));
+  const sendBtn = el("button.send", { ariaLabel: "Send", title: "Send", onclick: submit }, icon("go-up"));
+  return el("div.write", {}, el("div.write-box", {}, attach, area, sendBtn));
 }

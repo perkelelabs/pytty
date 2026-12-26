@@ -96,8 +96,8 @@ final class PageTests: Driver {
         app.keyboards.buttons["Return"].firstMatch.tap(); sleep(1); shot("agent-return")
         button("Send").tap(); sleep(2); shot("agent-answer")
         submit("and again"); sleep(1)
-        button("Previous message of mine").tap(); sleep(1); shot("agent-previous")
-        button("Next message of mine, or the end").tap(); sleep(1); shot("agent-next")
+        button("Previous Message of Mine").tap(); sleep(1); shot("agent-previous")
+        button("Next Message of Mine").tap(); sleep(1); shot("agent-next")
         up(3); shot("agent-scrolled-back")
         button("To the Newest").tap(); sleep(1); shot("agent-end")
     }

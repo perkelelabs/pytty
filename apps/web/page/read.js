@@ -27,7 +27,7 @@ const day = (date) => date.toLocaleDateString(locale, { weekday: "long", day: "n
 /**
  * `host` has: `send(type, message)`, `link(url)` (the address that opens it, or null),
  * `path(path, event)`, `copy(text)`, `terminal()`, `write()` (gives the field for a message the
- * focus), and `name`, the name of the agent.
+ * focus), `stop()` (interrupts the running agent), and `name`, the name of the agent.
  */
 export class View {
   constructor(host) {
@@ -39,12 +39,18 @@ export class View {
     this.older = el("div.older", { hidden: true }, "Loading older messages…");
     this.content = el("div.content", {}, this.older, this.note, this.list, this.waiting, this.live);
     this.scroller = el("div.scroller", { tabIndex: -1 }, this.content);
+    this.prevBtn = el("button.jump", { ariaLabel: "Previous Message of Mine", title: "Previous Message of Mine", onclick: () => this.jump(-1) }, icon("go-up"));
+    this.nextBtn = el("button.jump", { hidden: true, ariaLabel: "Next Message of Mine", title: "Next Message of Mine", onclick: () => this.jump(1) }, icon("go-down"));
+    this.jumps = el("div.jumps", { hidden: true }, this.prevBtn, this.nextBtn);
     this.end = el("button.newest", { hidden: true, ariaLabel: "To the Newest", title: "To the Newest", onclick: () => this.toEnd(true) },
       icon("go-bottom"), el("span"));
+    this.nav = el("div.nav", {}, this.jumps, this.end);
+    this.stage = el("div.stage", {}, this.scroller, this.nav);
     this.status = el("div.status", { hidden: true });
-    this.element = el("section.read", { ariaLabel: "Conversation" }, this.scroller, this.end, this.status);
+    this.element = el("section.read", { ariaLabel: "Conversation" }, this.stage, this.status);
     // At the newest: what is new keeps the view there.
     this.sticks = true;
+    this.lastScrollTop = 0;
     this.state = null;
     this.work = null;
     this.limits = [];
@@ -66,7 +72,9 @@ export class View {
     this.more = false;
     this.asks = false;
     this.unseen = 0;
+    this.lastScrollTop = 0;
     this.drawWaiting();
+    this.updateNav();
   }
 
   close() { this.sizes.disconnect(); this.element.remove(); clearTimeout(this.timer); }
@@ -87,8 +95,15 @@ export class View {
     }
     this.state = state;
     this.note.hidden = !NOTES[state];
-    this.note.textContent = NOTES[state] ?? "";
-    if (NOTES[state]) this.host.send("read_screen");
+    if (NOTES[state]) {
+      this.note.replaceChildren(
+        el("span", {}, NOTES[state]),
+        el("button.note-action", { onclick: () => this.host.terminal() }, "Show the Terminal"),
+      );
+      this.host.send("read_screen");
+    } else {
+      this.note.replaceChildren();
+    }
     const part = document.createDocumentFragment();
     const own = this.draw(items, part, this.last);
     // The steps of an answer go on in the group that is there.
@@ -110,6 +125,7 @@ export class View {
       this.showEnd();
     }
     this.settle();
+    this.updateNav();
     this.wantOlder();
   }
 
@@ -130,14 +146,17 @@ export class View {
     this.list.prepend(part);
     // Safari does not keep the place by itself; the others would do it twice.
     scroller.scrollTop = scroller.scrollHeight - before;
+    this.lastScrollTop = scroller.scrollTop;
     this.drawEmpty();
-    if (this.jumps) { this.jumps = false; this.jump(-1); }
+    this.updateNav();
+    if (this.jumpsPending) { this.jumpsPending = false; this.jump(-1); }
     this.wantOlder();
   }
 
   textNews({ text }) {
     const box = el("div.screen", {}, text);
     this.list.replaceChildren(box);
+    this.updateNav();
     this.settle();
   }
 
@@ -168,7 +187,7 @@ export class View {
         case "agent": {
           const shows = known && (!last.time || date - last.time > PAUSE);
           if (known) last.time = date;
-          add(el("div.agent", {}, shows ? el("time", {}, time(date)) : null, markdown(item.text, this.host)));
+          add(this.agentMessage(item.text, shows ? time(date) : ""));
           break;
         }
         case "thought":
@@ -184,6 +203,15 @@ export class View {
     }
     box.querySelectorAll(".steps").forEach(count);
     return own;
+  }
+
+  agentMessage(text, when) {
+    const button = el("button.copy-msg", { ariaLabel: "Copy Message", title: "Copy Message", onclick: () => {
+      this.host.copy(text);
+      button.textContent = "Copied";
+      setTimeout(() => { button.textContent = "Copy"; }, 1500);
+    } }, "Copy");
+    return el("div.agent", {}, when ? el("time", {}, when) : null, markdown(text, this.host), el("div.agent-actions", {}, button));
   }
 
   mine(text, when, pictures) {
@@ -305,11 +333,21 @@ export class View {
     if (key === this.statusKey) return;
     this.statusKey = key;
     const full = limits.filter((limit) => limit.used >= 70);
+    const stop = work && this.host.stop ? el("button.stop", {
+      ariaLabel: "Stop", title: "Stop", onclick: (event) => {
+        const button = event.currentTarget;
+        button.disabled = true;
+        button.textContent = "Stopping…";
+        setTimeout(() => { button.disabled = false; button.textContent = "Stop"; }, 1500);
+        this.host.stop();
+      },
+    }, "Stop") : null;
     this.status.replaceChildren(...[
       work ? el("span.dot") : null,
       work ? el("b", {}, work.text) : null,
       work?.about ? el("span.about", {}, work.about) : null,
       full.length ? el("span.limits", {}, full.map((limit) => `${limit.name} ${Math.round(limit.used)}%`).join(" · ")) : null,
+      stop,
     ].filter(Boolean));
     this.status.hidden = !work && !full.length;
   }
@@ -318,11 +356,22 @@ export class View {
 
   scrolled() {
     const { scrollTop, scrollHeight, clientHeight } = this.scroller;
-    // Safari goes past the end and comes back.
-    this.sticks = scrollHeight - scrollTop - clientHeight < 40;
+    const gap = scrollHeight - scrollTop - clientHeight;
+    // Keep auto-scroll stuck through layout changes (new items or the status bar appearing);
+    // only unstick when the user actually scrolls upward past the bottom threshold.
+    if (gap < 40) this.sticks = true;
+    else if (scrollTop < this.lastScrollTop) this.sticks = false;
+    this.lastScrollTop = scrollTop;
     if (this.sticks) this.unseen = 0;
-    this.showEnd();
+    this.updateNav();
     this.wantOlder();
+  }
+
+  updateNav() {
+    const hasPrompts = this.showsLog() && (this.list.querySelector(":scope > .me") !== null || this.more);
+    this.jumps.hidden = !hasPrompts;
+    this.nextBtn.hidden = this.sticks;
+    this.showEnd();
   }
 
   showEnd() {
@@ -332,7 +381,10 @@ export class View {
 
   /** After a change of a size: the newest stays in view. */
   settle() {
-    if (this.sticks) this.scroller.scrollTop = this.scroller.scrollHeight;
+    if (this.sticks) {
+      this.scroller.scrollTop = this.scroller.scrollHeight;
+      this.lastScrollTop = this.scroller.scrollTop;
+    }
   }
 
   toEnd(smooth) {
@@ -348,7 +400,7 @@ export class View {
   wantOlder() {
     const { scroller } = this;
     if (!this.more || this.asks || !scroller.clientHeight || Date.now() < (this.retry ?? 0)) return;
-    if (!this.jumps && scroller.scrollTop > scroller.clientHeight * 2) return;
+    if (!this.jumpsPending && scroller.scrollTop > scroller.clientHeight * 2) return;
     this.asks = true;
     this.older.hidden = false;
     this.host.send("read_older");
@@ -362,9 +414,15 @@ export class View {
     if (found) {
       this.sticks = false;
       this.scroller.scrollTop += found[1];
+      this.lastScrollTop = this.scroller.scrollTop;
       this.scrolled();
+      const [target] = found;
+      target.classList.remove("flash");
+      void target.offsetWidth;
+      target.classList.add("flash");
+      setTimeout(() => target.classList.remove("flash"), 700);
     } else if (way > 0) this.toEnd(false);
-    else if (this.more) { this.jumps = true; this.wantOlder(); } else this.scroller.scrollTop = 0;
+    else if (this.more) { this.jumpsPending = true; this.wantOlder(); } else this.scroller.scrollTop = 0;
   }
 }
 

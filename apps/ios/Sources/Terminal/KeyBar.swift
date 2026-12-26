@@ -19,16 +19,10 @@ final class KeyBar: UIInputView {
         look.baseBackgroundColor = .secondarySystemBackground
         return UIPasteControl(configuration: look)
     }()
-    /// Above the keyboard, or below the field of a conversation while there is no keyboard.
-    private let isAbove: Bool
-    /// The keys that go through the messages of the user in a conversation.
-    var isForReading = false { didSet { jumps.forEach { $0.isHidden = !isForReading } } }
-    private var jumps: [UIButton] = []
     private var control: UIButton!
     private var option: UIButton!
 
-    init(isAbove: Bool = true) {
-        self.isAbove = isAbove
+    init() {
         super.init(frame: CGRect(x: 0, y: 0, width: 400, height: 46), inputViewStyle: .keyboard)
         allowsSelfSizing = false
         // The symbol of the paste key disappears when it has no room.
@@ -42,14 +36,8 @@ final class KeyBar: UIInputView {
             UIAction(title: "Files", image: UIImage(systemName: "folder")) { _ in AppModel.shared.picksFiles = true },
         ])
         attach.showsMenuAsPrimaryAction = true
-        jumps = [(-1, "Previous Message of Mine", "▲ me"), (1, "Next Message of Mine", "▼")].map { way, name, title in
-            key(title, name: name) { [weak self] in self?.terminal?.reading?.jump(way) }
-        }
-        jumps.forEach { $0.isHidden = true }
-        let keys = jumps + [
+        let keys = [
             press("esc", "Escape", Key.escape), press("tab", "Tab", Key.tab),
-            // Claude Code changes its mode with it.
-            press("⇧tab", "Shift Tab", Key.tab, mods: PYTTY_MODS_SHIFT),
             control!, option!,
             press(image: "arrow.left", "Left", Key.left, repeats: true), press(image: "arrow.down", "Down", Key.down, repeats: true),
             press(image: "arrow.up", "Up", Key.up, repeats: true), press(image: "arrow.right", "Right", Key.right, repeats: true),
@@ -61,9 +49,8 @@ final class KeyBar: UIInputView {
         let scroll = UIScrollView()
         scroll.showsHorizontalScrollIndicator = false
         scroll.contentInset = UIEdgeInsets(top: 0, left: 8, bottom: 0, right: 8)
-        let hide = key(image: isAbove ? "keyboard.chevron.compact.down" : "keyboard", name: isAbove ? "Hide Keyboard" : "Show Keyboard") { [weak self] in
-            guard let self else { return }
-            if isAbove { terminal?.hideKeyboard(byUser: true) } else { _ = terminal?.becomeFirstResponder() }
+        let hide = key(image: "keyboard.chevron.compact.down", name: "Hide Keyboard") { [weak self] in
+            self?.terminal?.hideKeyboard(byUser: true)
         }
         for view in [row, scroll, paste, hide] { view.translatesAutoresizingMaskIntoConstraints = false }
         scroll.addSubview(row)

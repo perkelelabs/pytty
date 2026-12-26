@@ -5,7 +5,7 @@ import { sendFiles, startDrop } from "./files.js";
 import { eventContents } from "./clipboard.js";
 import { send } from "./link.js";
 import * as panes from "./panes.js";
-import { focusedPane, isHand, paneMenu, run, S } from "./main.js";
+import { isHand, paneMenu, run, S } from "./main.js";
 import { focusReading } from "./reading.js";
 
 const input = $("input");
@@ -52,8 +52,7 @@ function pastes(event) {
   if (event.altKey) return false;
   if (event.code === "Insert") return event.shiftKey && !event.ctrlKey;
   if (event.code !== "KeyV") return false;
-  // An agent has no use for a plain Ctrl+V: the images of its clipboard are on this computer.
-  return event.metaKey || (event.ctrlKey && (event.shiftKey || !!focusedPane()?.agent));
+  return event.metaKey || (event.ctrlKey && event.shiftKey);
 }
 
 function onKeyDown(event) {
@@ -70,8 +69,8 @@ export function typed(text) {
   else send("key", { pane: S.focus, action: "press", code: "Unidentified", mods: 0, consumed: 0, text, plain: "" });
 }
 
-export const press = (code, mods = 0, text = null) => {
-  for (const action of ["press", "release"]) send("key", { pane: S.focus, action, code, mods, consumed: 0, text, plain: text ?? "" });
+export const press = (code, mods = 0, text = null, pane = S.focus) => {
+  for (const action of ["press", "release"]) send("key", { pane, action, code, mods, consumed: 0, text, plain: text ?? "" });
 };
 
 /** What a deletion of the keyboard of a phone is in a terminal: held, it goes over to words. */

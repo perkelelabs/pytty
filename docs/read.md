@@ -46,8 +46,8 @@ From the page: `read` (`open`), `read_screen`, `read_older`, `read_answer` (`cho
 ## In an app
 
 `read.html` calls the handler `read` of the web view (`webkit.messageHandlers.read`) with JSON text: `ready`,
-`read_screen`, `read_older`, `read_answer`, `open_link`, `open_path`, `copy`, `terminal` (show the terminal) and
-`write` (give the field for a message the focus). The app calls `pyttyRead.open(name, locale)` and `pyttyRead.textSize(percent)`, then
+`read_screen`, `read_older`, `read_answer`, `open_link`, `open_path`, `copy`, `terminal` (show the terminal),
+`write` (give the field for a message the focus) and `stop` (interrupt the running agent). The app calls `pyttyRead.open(name, locale)` and `pyttyRead.textSize(percent)`, then
 `pyttyRead.message(message)`, `pyttyRead.sent(text)` for a message of its own field, and `pyttyRead.jump(-1)` or
 `(1)`.
 

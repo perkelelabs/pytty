@@ -100,9 +100,8 @@ Add the page to the home screen: it then opens without the bars of the browser.
   waits for you.
 - `+`: a new agent (`agent` of `[web]`) on the machine that shows; the box with a plus: a new terminal.
 - The field at the bottom sends its text and Enter. Each pane keeps its own text that is not sent.
-- With an agent, the keys are: the previous and the next message of yours, Esc, arrows, Enter,
-  paste, Backspace, Ctrl+Enter, Shift+Tab, Tab, Ctrl+C and Ctrl+O. With a shell, those of a shell.
-  The arrows and Backspace repeat while you hold them.
+- In terminal mode, the keys are the terminal keys: Esc, Tab, Paste, Backspace, arrows, Enter,
+  Ctrl+C, Ctrl+D, Ctrl+R and Ctrl+Z. The arrows and Backspace repeat while you hold them.
 - In a program with the whole screen, as vim or less, each character goes to the program at once.
 - Backspace of the keyboard of the phone deletes in the terminal when the field is empty, also held.
 - A tap opens a link. A long press selects a word, and then a drag selects more; Copy, Paste and
@@ -116,15 +115,19 @@ In a terminal with Claude Code, Codex or Antigravity the page can show the conve
 the place of the terminal. The agent runs on as before; the speech bubble at the top changes between the two.
 A phone shows the conversation first, a computer the terminal, and the choice stays for each terminal.
 
-- It opens at the newest message, follows what is new, and stays where you are when you scroll up. The
-  round button goes to the newest, the blue keys to your messages. Older messages load when you scroll up.
+- The conversation view has no terminal key row. It opens at the newest message, follows what is new,
+  and stays where you are when you scroll up.
+- Floating buttons inside the conversation jump to your previous or next message and back to the newest.
+  Older messages load when you scroll up.
+- Each agent response has a Copy button. When the agent is working, the status bar shows a Stop button.
 - What the agent does is one line for each step: tap it for the command and its result.
 - When the agent asks something, its answers are buttons. A screen that the page does not know shows below
   the text as it is, so that you see what you answer.
 - A tap on a path offers to copy it or to add it to your message.
+- On a computer, the composer at the bottom has an attach button and supports pasting images and files.
 - The machine of the terminal needs `tyttyy` 1.5. Without it, or when it is not certain which conversation
-  the terminal has, the page says so and shows the text of the terminal, with its broken lines joined. For
-  Codex, `thread-id` in its status line (`/statusline`) makes it certain.
+  the terminal has, the page says so with a button to show the terminal and shows the text of the terminal,
+  with its broken lines joined. For Codex, `thread-id` in its status line (`/statusline`) makes it certain.
 
 How it works is in [read.md](read.md).
 
@@ -155,8 +158,7 @@ time; a new one takes the port that was not used for the longest time.
 ## Keys that a browser keeps
 
 A browser does not give a page Ctrl+T, Ctrl+N and Ctrl+W. In a window of its own (install the page as
-an app) or in full screen in Chrome it gives them. Ctrl+Shift+V, Shift+Insert and Super+V paste, and
-in an agent also Ctrl+V.
+an app) or in full screen in Chrome it gives them. Ctrl+Shift+V, Shift+Insert and Super+V paste.
 
 ## How the page loads
 

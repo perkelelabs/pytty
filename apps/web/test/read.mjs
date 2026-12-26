@@ -76,6 +76,8 @@ for (const agent of ["claude", "agy", "codex"]) {
   await phone.waitForTimeout(1200);
   await type(phone, agent);
   await check(`${agent}: the conversation shows first`, async () => (await items(phone)).includes("tomatoes need two litres"), 15000);
+  await check(`${agent}: terminal key row is hidden`, async () => await phone.locator("#keys").isHidden());
+  await check(`${agent}: agent messages have a Copy button`, async () => await (await view(phone)).locator(".agent").first().getByRole("button", { name: "Copy Message" }).isVisible());
   await check(`${agent}: it opens at the newest`, async () => (await place(phone)).end < 3);
   await shot(phone, `${agent}-dark`);
   await check(`${agent}: Markdown`, async () => (await view(phone)).evaluate((v) => !!v.querySelector("table td") && !!v.querySelector("pre code") && !!v.querySelector("ol ul") && !!v.querySelector("h3")));
@@ -86,6 +88,7 @@ for (const agent of ["claude", "agy", "codex"]) {
   await check(`${agent}: my message is there once`, async () => await (await view(phone)).locator(".me", { hasText: "for the beans" }).count() === 1);
   await type(phone, "work");
   await check(`${agent}: what it does now`, async () => (await view(phone)).locator(".status b").isVisible());
+  await check(`${agent}: Stop button shows while working`, async () => await (await view(phone)).locator(".status").getByRole("button", { name: "Stop" }).isVisible());
   await phone.waitForTimeout(1500);
   await shot(phone, `${agent}-work`);
   await check(`${agent}: it follows`, async () => (await items(phone)).includes("You said: work") && (await place(phone)).end < 3, 20000);
@@ -105,17 +108,20 @@ for (const agent of ["claude", "agy", "codex"]) {
 
   // Up, and back.
   const before = await (await view(phone)).locator(".me").count();
-  await phone.locator("#keys").getByRole("button", { name: "Previous message of mine" }).tap();
+  await (await view(phone)).getByRole("button", { name: "Previous Message of Mine" }).tap();
   await check(`${agent}: a jump to my message`, async () => {
     const box = await (await view(phone)).locator(".me").evaluateAll((all) => all.map((me) => Math.round(me.getBoundingClientRect().top - me.closest(".scroller").getBoundingClientRect().top)));
     return box.some((top) => Math.abs(top - 8) <= 1);
   });
+  await check(`${agent}: Next Message button shows when scrolled up`, async () => await (await view(phone)).getByRole("button", { name: "Next Message of Mine" }).isVisible());
   const at = await place(phone);
   await phone.evaluate(async () => (await use("./link.js")).send("compose", { pane: (await use("./main.js")).S.focus, text: "from elsewhere", submit: true }));
   await check(`${agent}: a message from elsewhere arrives`, async () => (await items(phone)).includes("You said: from elsewhere"));
   await check(`${agent}: the place stays`, async () => Math.abs((await place(phone)).top - at.top) < 2);
   await shot(phone, `${agent}-up`);
-  await phone.getByRole("button", { name: "To the Newest" }).last().tap();
+  await (await view(phone)).getByRole("button", { name: "Next Message of Mine" }).tap();
+  await check(`${agent}: Next Message goes back down`, async () => (await place(phone)).top >= at.top);
+  await (await view(phone)).getByRole("button", { name: "To the Newest" }).tap();
   await check(`${agent}: a button to the newest`, async () => (await place(phone)).end < 3);
   console.log(`     ${agent}: ${before} messages of mine`);
   await phone.emulateMedia({ colorScheme: "light" });
@@ -130,6 +136,11 @@ for (const agent of ["claude", "agy", "codex"]) {
 // The terminal and back, remembered for this pane.
 await phone.getByRole("button", { name: "Show the Terminal" }).tap();
 await check("one tap shows the terminal", async () => await (await view(phone)).count() === 0);
+await check("terminal mode shows terminal keys without agent jumps", async () =>
+  await phone.locator("#keys").isVisible()
+  && await phone.locator("#keys").getByRole("button", { name: "Tab" }).isVisible()
+  && await phone.locator("#keys").getByRole("button", { name: "Control C" }).isVisible()
+  && await phone.locator("#keys").getByRole("button", { name: /Previous [Mm]essage/ }).count() === 0);
 await shot(phone, "terminal");
 await phone.reload();
 await phone.waitForTimeout(2500);

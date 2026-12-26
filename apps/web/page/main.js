@@ -8,7 +8,7 @@ import { keepDraft, paintTitle, showHand, startHand } from "./hand.js";
 import { showScroll } from "./scroll.js";
 import { update } from "./keep.js";
 import { copy, copyNext, paste, readClipboard } from "./clipboard.js";
-import { agentOf, readAgain, readNews, reads, showReading, toggleReading } from "./reading.js";
+import { agentOf, readAgain, readNews, reads, setOnReadingToggle, showReading, toggleReading } from "./reading.js";
 
 /** The state of the server's window. */
 export const S = {};
@@ -78,7 +78,7 @@ function readButton() {
   const pane = focusedPane();
   if (!agentOf(pane)) return [];
   const now = reads(pane);
-  return [iconButton("chat", now ? "Show the Terminal" : "Show the Conversation", () => { toggleReading(); drawTop(); focusInput(); }, now ? ".on" : "")];
+  return [iconButton("chat", now ? "Show the Terminal" : "Show the Conversation", () => toggleReading(), now ? ".on" : "")];
 }
 
 const newAgent = () => { send("new_agent", { pane: S.focus }); closeDrawer(); focusInput(); };
@@ -613,6 +613,7 @@ async function renew() {
 
 async function start() {
   onDialogClosed(focusInput);
+  setOnReadingToggle(() => { drawTop(); showHand(); focusInput(); });
   panes.onMeasured(sendView);
   startInput();
   startHand();

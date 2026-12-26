@@ -35,6 +35,7 @@ window.pyttyRead = {
       copy: (text) => send("copy", { text }),
       terminal: () => send("terminal"),
       write: () => send("write"),
+      stop: () => send("stop"),
     });
     document.body.append(view.element);
   },
