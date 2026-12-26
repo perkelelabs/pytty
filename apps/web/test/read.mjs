@@ -233,6 +233,13 @@ await check("clicking attachment thumbnail opens one picture dialog", async () =
 await desk.locator("dialog.picture[open]").click();
 await check("clicking picture dialog closes it", async () => await desk.locator("dialog.picture[open]").count() === 0);
 await desk.locator(".read .write textarea").focus();
+await desk.keyboard.type("half a message");
+await desk.getByRole("button", { name: "Show the Terminal" }).first().click();
+await check("the terminal shows in between", async () => await desk.locator(".read .write").count() === 0);
+await desk.getByRole("button", { name: "Show the Conversation" }).click();
+await check("the text that is not sent stays", async () => (await desk.locator(".read .write textarea").inputValue()) === "half a message");
+await check("and the picture with it", async () => await desk.locator(".read .attachments .attachment").count() === 1);
+await desk.locator(".read .write textarea").fill("");
 await desk.keyboard.type("check this screenshot\n");
 await check("sending clears attachment chips and includes the path", async () =>
   await desk.locator(".read .attachments .attachment").count() === 0
