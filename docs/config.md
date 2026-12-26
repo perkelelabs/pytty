@@ -539,7 +539,7 @@ the sidebar:
 ```toml
 [[hosts]]
 name = "main"
-transport = ["peti", "connect", "main"]
+transport = ["koppi", "connect", "main"]
 move_command = ["peti-sync", "move"]
 ```
 
