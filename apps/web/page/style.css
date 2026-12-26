@@ -127,6 +127,7 @@ button { border: 0; background: none; padding: 0; }
 #lost { position: fixed; left: 50%; top: 45%; transform: translate(-50%, -50%); z-index: 50; }
 #toasts { position: absolute; left: 0; right: 0; bottom: 24px; display: flex; flex-direction: column; align-items: center; gap: 8px;
   pointer-events: none; z-index: 20; }
+body.reading:not(.hand) #toasts { bottom: 76px; }
 .toast { background: light-dark(#444, #4a4a4e); color: #fff; border-radius: 150px; padding: 9px 18px; pointer-events: auto; display: flex; gap: 12px;
   box-shadow: 0 2px 8px rgb(0 0 0 / .4); max-width: calc(100vw - 32px); }
 .toast button { font-weight: 700; }
@@ -136,6 +137,18 @@ button { border: 0; background: none; padding: 0; }
 dialog.picture { padding: 12px; cursor: zoom-out; }
 dialog.picture img { display: block; max-width: calc(100vw - 48px); max-height: calc(100dvh - 96px); border-radius: 8px; margin: 0 auto; }
 dialog.picture p { margin: 8px 0 0; text-align: center; overflow-wrap: anywhere; opacity: .7; }
+.attachments { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 0 8px; max-width: 780px; margin: 0 auto; width: 100%; }
+.attachments:empty { display: none; }
+#hand .attachments { padding: 0 8px 6px; max-width: none; }
+.attachment { display: inline-flex; align-items: center; gap: 6px; max-width: 240px; padding: 3px 4px 3px 8px; border-radius: 10px;
+  background: var(--read-box, color-mix(in srgb, currentColor 10%, transparent)); border: 1px solid var(--read-line, var(--line)); font-size: 13px; }
+.attachment.has-pic { padding-left: 3px; }
+.attachment .look { flex: none; padding: 0; border-radius: 7px; overflow: hidden; cursor: zoom-in; display: block; }
+.attachment .look:empty { display: none; }
+.attachment .preview { height: 36px; width: 36px; min-width: 36px; max-width: 64px; object-fit: cover; border-radius: 7px;
+  background: color-mix(in srgb, currentColor 8%, transparent); }
+.attachment .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.attachment .flat { width: 24px; height: 24px; min-width: 24px; }
 .menu { position: fixed; z-index: 40; min-width: 210px; max-height: calc(100dvh - 16px); overflow-y: auto; padding: 6px; border-radius: 15px;
   background: var(--popup); box-shadow: 0 1px 5px 1px rgb(0 0 0 / .2), 0 2px 14px 3px rgb(0 0 0 / .2), 0 0 0 1px rgb(0 0 0 / .15); }
 .menu button { display: flex; width: 100%; min-height: 32px; align-items: center; gap: 8px; padding: 0 12px; border-radius: 6px; text-align: left; }

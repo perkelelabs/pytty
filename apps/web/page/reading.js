@@ -1,8 +1,8 @@
 // Which panes show the conversation of their agent (read.js) and which their terminal.
 
-import { $, el, icon, menu, toast } from "./dom.js";
+import { $, el, icon, iconButton, menu, toast } from "./dom.js";
 import { copy, eventContents } from "./clipboard.js";
-import { chooseFiles, sendFiles } from "./files.js";
+import { chooseFiles, preview, setOnDropReading, showPicture, uploadFiles } from "./files.js";
 import { press } from "./input.js";
 import { connected, send } from "./link.js";
 import * as panes from "./panes.js";
@@ -17,8 +17,90 @@ const KEPT = 6;
 let code = null;
 let loading = null;
 let onToggle = null;
+/** Staged attachments per pane for conversation mode: `{ name, path, file, pic }[]`. */
+const staged = new Map();
+const uploading = new Map();
 
 export const setOnReadingToggle = (fn) => { onToggle = fn; };
+
+const quoted = (path) => (/[^\w./:@+-]/.test(path) ? `'${path.replaceAll("'", "'\\''")}'` : path);
+
+function drawAttachmentsFor(pane) {
+  if (isHand()) {
+    if (pane === S.focus) {
+      const hand = $("hand-files");
+      if (hand) renderAttachments(hand, pane);
+    }
+  } else {
+    const desk = open.get(pane)?.view.element.querySelector(".write .attachments");
+    if (desk) renderAttachments(desk, pane);
+  }
+}
+
+function clearAttachments(pane) {
+  const list = staged.get(pane);
+  if (!list) return;
+  for (const item of list) item.pic?.revoke();
+  staged.delete(pane);
+}
+
+/** Uploads files and stages them as removable chips above the conversation composer. */
+export async function attachReading(files, pane = S.focus) {
+  // Capture previews synchronously before awaiting uploadFiles() so WebKit keeps the blob data.
+  const previews = new Map(files.map((file) => [file, preview(file)]));
+  uploading.set(pane, (uploading.get(pane) ?? 0) + 1);
+  try {
+    const sent = await uploadFiles(files, pane);
+    const kept = new Set(sent.map((each) => each.file));
+    for (const [file, pic] of previews) { if (!kept.has(file)) pic?.revoke(); }
+    if (!sent.length) return;
+    const list = staged.get(pane) ?? [];
+    for (const { name, path, file } of sent) list.push({ name, path, file, pic: previews.get(file) ?? null });
+    staged.set(pane, list);
+    drawAttachmentsFor(pane);
+  } finally {
+    const left = (uploading.get(pane) ?? 1) - 1;
+    if (left > 0) uploading.set(pane, left); else uploading.delete(pane);
+  }
+}
+
+/** Returns staged attachment paths for `pane` and clears them; `{ busy: true }` while uploading. */
+export function takeAttachments(pane) {
+  if (uploading.get(pane)) {
+    toast("The files are not there yet");
+    return { busy: true, paths: "" };
+  }
+  const list = staged.get(pane);
+  if (!list?.length) return { busy: false, paths: "" };
+  const paths = list.map((item) => quoted(item.path)).join(" ");
+  clearAttachments(pane);
+  drawAttachmentsFor(pane);
+  return { busy: false, paths };
+}
+
+/** Renders the staged attachment chips of `pane` into `container`. */
+export function renderAttachments(container, pane) {
+  const list = staged.get(pane) ?? [];
+  container.replaceChildren(...list.map((item) => {
+    const thumb = item.pic ? el("button.look", {
+      title: "Show the Picture", ariaLabel: `Show ${item.name}`,
+      onclick: () => showPicture(item.name, item.pic.url),
+    }, item.pic.img()) : null;
+    const remove = iconButton("window-close", `Remove ${item.name}`, () => {
+      const current = staged.get(pane);
+      const at = current?.indexOf(item) ?? -1;
+      if (at >= 0) {
+        item.pic?.revoke();
+        current.splice(at, 1);
+        if (!current.length) staged.delete(pane);
+        drawAttachmentsFor(pane);
+      }
+    });
+    return el(`span.attachment${thumb ? ".has-pic" : ""}`, { title: item.path }, thumb, el("span.name", {}, item.name), remove);
+  }));
+}
+
+setOnDropReading(attachReading);
 
 export const agentOf = (pane) => AGENTS[pane?.agent];
 
@@ -66,7 +148,7 @@ export function showReading() {
     each.view.element.remove();
     stop(id, each);
     const pane = S.layout.panes.find((one) => one.id === id);
-    if (pane || !S.row.some((place) => place.pane === id)) { each.view.close(); open.delete(id); }
+    if (pane || !S.row.some((place) => place.pane === id)) { clearAttachments(id); each.view.close(); open.delete(id); }
   }
   for (const pane of wanted) {
     const box = $("panes").querySelector(`.pane[data-pane="${pane.id}"]`);
@@ -150,16 +232,21 @@ function insert(text) {
 
 /** The field for a message on a computer; a phone has its own below the panes. */
 function field(pane, { view, agent }) {
+  const attachments = el("div.attachments");
   const area = el("textarea", { rows: 1, placeholder: `Message to ${AGENTS[agent]}`, ariaLabel: `Message to ${AGENTS[agent]}` });
   const resize = () => { area.style.height = "auto"; area.style.height = `${Math.min(200, area.scrollHeight + 2)}px`; };
   const submit = (now = false) => {
-    if (!area.value) {
-      if (now) send("read_send_now", { pane });
+    if (!uploading.get(pane) && !staged.get(pane)?.length && !area.value.trim()) {
+      if (now && connected()) send("read_send_now", { pane });
       return;
     }
     if (!connected()) { toast("No connection: send the message again"); return; }
-    send("compose", { pane, text: area.value, submit: true, now });
-    view.sent(area.value);
+    const { busy, paths } = takeAttachments(pane);
+    if (busy) return;
+    const whole = [paths, area.value].filter((part) => part.trim()).join("\n");
+    if (!whole) return;
+    send("compose", { pane, text: whole, submit: true, now });
+    view.sent(whole);
     area.value = "";
     resize();
   };
@@ -176,9 +263,10 @@ function field(pane, { view, agent }) {
     const { text, files } = eventContents(event.clipboardData);
     if (text || !files.length) return;
     event.preventDefault();
-    sendFiles(files, pane);
+    attachReading(files, pane);
   });
-  const attach = el("button.attach", { ariaLabel: "Send Files", title: "Send Files", onclick: () => chooseFiles((files) => sendFiles(files, pane)) }, icon("list-add"));
+  renderAttachments(attachments, pane);
+  const attach = el("button.attach", { ariaLabel: "Send Files", title: "Send Files", onclick: () => chooseFiles((files) => attachReading(files, pane)) }, icon("list-add"));
   const sendBtn = el("button.send", { ariaLabel: "Send", title: "Send", onclick: () => submit(false) }, icon("go-up"));
-  return el("div.write", {}, el("div.write-box", {}, attach, area, sendBtn));
+  return el("div.write", {}, attachments, el("div.write-box", {}, attach, area, sendBtn));
 }

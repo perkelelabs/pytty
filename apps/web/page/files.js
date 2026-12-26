@@ -14,21 +14,35 @@ async function upload(file, machine) {
   return answer.text();
 }
 
+/** Opens a full-size preview dialog for `src` (a blob URL kept alive by the caller). */
+export function showPicture(name, src) {
+  const shown = dialog("picture", el("img", { alt: name, src }), el("p", {}, name));
+  shown.addEventListener("click", () => shown.close());
+}
+
+const IMAGE_NAME = /\.(png|jpe?g|gif|webp|avif|heic|heif|bmp|svg)$/i;
+const isImage = (file) => file.type?.startsWith("image/") || (!file.type && IMAGE_NAME.test(file.name));
+
 /** A small picture of an image file, so the user sees that it is the right one. `null` for others. */
-export function preview(file) {
-  if (!file.type.startsWith("image/")) return null;
+export function preview(file, { autoRevoke = false } = {}) {
+  if (!isImage(file)) return null;
   const url = URL.createObjectURL(file);
-  const picture = el("img.preview", { alt: "", src: url });
-  // Not every browser can show each format of a phone. The name is there without it.
-  picture.onerror = () => { URL.revokeObjectURL(url); picture.remove(); };
-  picture.onclick = () => {
-    const full = URL.createObjectURL(file);
-    const shown = dialog("picture", el("img", { alt: file.name, src: full }), el("p", {}, file.name));
-    shown.addEventListener("close", () => URL.revokeObjectURL(full));
-    shown.addEventListener("click", () => shown.close());
+  let revoked = false;
+  const revoke = () => {
+    if (!revoked) {
+      revoked = true;
+      URL.revokeObjectURL(url);
+    }
   };
-  setTimeout(() => URL.revokeObjectURL(url), 6000);
-  return picture;
+  const img = () => {
+    const picture = el("img.preview", { alt: "", src: url });
+    // Not every browser can show each format of a phone. The name is there without it.
+    picture.onerror = () => { revoke(); picture.remove(); };
+    if (autoRevoke) picture.onclick = () => showPicture(file.name, url);
+    return picture;
+  };
+  if (autoRevoke) setTimeout(revoke, 6000);
+  return { element: img(), img, url, revoke };
 }
 
 /** Sends the files to the machine of `pane`. The answer has those that arrived: `{ name, path, file }`. */
@@ -49,19 +63,33 @@ export async function uploadFiles(files, pane = S.focus) {
 
 /** Sends the files and types their paths in the pane that has the focus now. */
 export async function sendFiles(files, pane = S.focus) {
+  // Capture blob URLs synchronously before awaiting fetch(), because WebKit can detach
+  // a pasted File from its ClipboardEvent backing store across async boundaries.
+  const previews = new Map(files.map((file) => [file, preview(file, { autoRevoke: true })]));
   const sent = await uploadFiles(files, pane);
+  const kept = new Set(sent.map((each) => each.file));
+  for (const [file, pic] of previews) { if (!kept.has(file)) pic?.revoke(); }
   const paths = sent.map((file) => file.path);
   if (!paths.length) return;
-  if (!await sendLater("files", { pane, paths })) { toast("No connection: send the files again"); return; }
-  const pictures = sent.map((each) => preview(each.file)).filter(Boolean);
+  if (!await sendLater("files", { pane, paths })) {
+    for (const pic of previews.values()) pic?.revoke();
+    toast("No connection: send the files again");
+    return;
+  }
+  const pictures = sent.map((each) => previews.get(each.file)?.element).filter(Boolean);
   if (pictures.length) {
-    const label = pictures.length === 1 ? sent.find((each) => each.file.type.startsWith("image/")).name : `${pictures.length} pictures`;
+    const first = sent.find((each) => isImage(each.file));
+    const label = pictures.length === 1 ? `${first.name} in prompt` : `${pictures.length} pictures in prompt`;
     const box = toast(label);
     box.classList.add("pictures");
     box.prepend(...pictures);
+  } else {
+    toast(paths.length === 1 ? "The file is in the prompt" : `${paths.length} files are in the prompt`);
   }
-  toast(paths.length === 1 ? "The file is in the prompt" : `${paths.length} files are in the prompt`);
 }
+
+let onDropReading = null;
+export const setOnDropReading = (fn) => { onDropReading = fn; };
 
 /** `take` gets the files that the user picks. */
 export function chooseFiles(take = sendFiles) {
@@ -86,6 +114,8 @@ export function startDrop() {
     event.preventDefault();
     const files = [...event.dataTransfer.files];
     const at = event.target.closest?.("#panes") ? panes.at(event) : null;
-    if (files.length && at) sendFiles(files, at.pane);
+    if (!files.length || !at) return;
+    if (event.target.closest?.(".read") && onDropReading) onDropReading(files, at.pane);
+    else sendFiles(files, at.pane);
   });
 }

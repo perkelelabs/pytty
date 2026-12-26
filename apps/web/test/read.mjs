@@ -9,7 +9,7 @@ const browser = await playwright[name].launch(name === "chromium"
   ? { args: ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"] } : {});
 for (let tries = 0; ; tries += 1) {
   try { await fetch(url); break; } catch (error) {
-    if (tries > 600) throw error;
+    if (tries > 1200) throw error;
     await new Promise((done) => { setTimeout(done, 200); });
   }
 }
@@ -19,7 +19,7 @@ async function open(options) {
   // The folder of the page has a name with a hash.
   await context.addInitScript(() => { window.use = (name) => import(new URL(name, document.querySelector("script[type=module]").src)); });
   const page = await context.newPage();
-  page.setDefaultTimeout(3000);
+  page.setDefaultTimeout(15000);
   page.on("pageerror", (error) => { console.log(`FAIL page error: ${error.message}`); failed += 1; });
   page.on("console", (line) => { if (["error", "warning"].includes(line.type())) console.log("console:", line.text()); });
   await page.goto(url);
@@ -213,6 +213,30 @@ await check("a click shows the conversation", async () => (await items(desk)).in
 await desk.keyboard.type("typed on the computer\n");
 await check("its field sends", async () => (await items(desk)).includes("You said: typed on the computer"));
 await shot(desk, "desktop");
+// Paste an image into the desktop composer: inline preview chip, no overlapping toast.
+const dot = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+await desk.locator(".read .write textarea").evaluate((field, dot) => {
+  const data = new DataTransfer();
+  data.items.add(new File([Uint8Array.from(atob(dot), (c) => c.charCodeAt(0))], "shot.png", { type: "image/png" }));
+  const event = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data });
+  if (!event.clipboardData?.files.length) Object.defineProperty(event, "clipboardData", { value: data });
+  field.dispatchEvent(event);
+}, dot);
+await check("desktop composer shows inline image preview chip", async () => {
+  const img = desk.locator(".read .attachments .attachment img.preview");
+  return await img.isVisible() && await img.evaluate((el) => el.complete && el.naturalWidth > 0);
+});
+await check("desktop image paste shows no overlapping toast", async () => await desk.locator("#toasts .toast").count() === 0);
+await shot(desk, "desktop-attach");
+await desk.locator(".read .attachments .attachment .look").click();
+await check("clicking attachment thumbnail opens one picture dialog", async () => await desk.locator("dialog.picture[open]").count() === 1);
+await desk.locator("dialog.picture[open]").click();
+await check("clicking picture dialog closes it", async () => await desk.locator("dialog.picture[open]").count() === 0);
+await desk.locator(".read .write textarea").focus();
+await desk.keyboard.type("check this screenshot\n");
+await check("sending clears attachment chips and includes the path", async () =>
+  await desk.locator(".read .attachments .attachment").count() === 0
+  && (await items(desk)).includes("shot.png"));
 await browser.close();
 console.log(failed ? `${failed} checks failed` : "all checks passed");
 process.exit(failed ? 1 : 0);

@@ -7,7 +7,7 @@ import * as panes from "./panes.js";
 import { closeDrawer, focusedPane, isHand, placeText, run, S } from "./main.js";
 import { eventContents, paste } from "./clipboard.js";
 import { erase, press, typed } from "./input.js";
-import { agentOf, readsNow, readSent } from "./reading.js";
+import { agentOf, attachReading, readsNow, readSent, renderAttachments, takeAttachments } from "./reading.js";
 
 // [text, name, what it does]
 const KEYS = [
@@ -56,6 +56,11 @@ export function showHand() {
     $("keys").replaceChildren(...KEYS.map(key));
   }
   $("keys").hidden = reading;
+  const handFiles = $("hand-files");
+  if (handFiles) {
+    handFiles.hidden = !reading;
+    if (reading) renderAttachments(handFiles, S.focus);
+  }
   if (draftOf !== S.focus) {
     // Each pane has its own text that is not sent yet.
     if (draftOf !== null) drafts.set(draftOf, draft());
@@ -154,11 +159,15 @@ function grow() {
 }
 
 function submit(now = false) {
+  const reading = readsNow();
+  const { busy, paths } = reading ? takeAttachments(S.focus) : { busy: false, paths: "" };
+  if (busy) return;
   const text = draft();
-  if (text) {
-    send("compose", { pane: S.focus, text, submit: true, now });
-    if (readsNow()) readSent(S.focus, text);
-  } else if (now && readsNow()) {
+  const whole = [paths, text].filter((part) => part.trim()).join("\n");
+  if (whole) {
+    send("compose", { pane: S.focus, text: whole, submit: true, now });
+    if (reading) readSent(S.focus, whole);
+  } else if (now && reading) {
     send("read_send_now", { pane: S.focus });
   } else press("Enter");
   setDraft("");
@@ -410,11 +419,11 @@ export function startHand() {
     const { text, files } = eventContents(event.clipboardData);
     if (text || !files.length) return;
     event.preventDefault();
-    sendFiles(files);
+    if (readsNow()) attachReading(files, S.focus); else sendFiles(files, S.focus);
   });
   const button = el("button.send", { ariaLabel: "Send", onclick: () => submit(false) }, icon("go-up"));
   button.addEventListener("mousedown", (event) => event.preventDefault());
-  const attach = el("button.attach", { ariaLabel: "Send Files", onclick: () => chooseFiles() }, icon("list-add"));
-  $("hand").append(el("div", { id: "keys" }), el("div", { id: "write" }, attach, el("div.field", {}, field, el("span", { id: "hint" })), button));
+  const attach = el("button.attach", { ariaLabel: "Send Files", onclick: () => chooseFiles((files) => (readsNow() ? attachReading(files, S.focus) : sendFiles(files, S.focus))) }, icon("list-add"));
+  $("hand").append(el("div", { id: "keys" }), el("div.attachments", { id: "hand-files", hidden: true }), el("div", { id: "write" }, attach, el("div.field", {}, field, el("span", { id: "hint" })), button));
   startTouch();
 }
