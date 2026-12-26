@@ -908,9 +908,10 @@ ws.agent_panes_revision() -> u64   // changes when the list can change
   `"all"`. With the order `spaces` (default) it is
   window by window, the spaces of a window in their order, the tabs of a space in the
   order of the tab bar, the panes of a tab in layout order, and the pinned panes of a
-  window after its tabs. `priority` orders by state first. In `Blocked`, `Error` and
-  `Done` the pane that came to the state last is first; the other states keep the order
-  of `spaces`. The ages are not saved: after a restart the panes start in tab order. The
+  window after its tabs. `priority` orders by state first, and in each state the pane
+  whose work began or ended last is first. A result that the user saw keeps the time of its
+  end. `session.toml` keeps the times (`agent_since`, with `agent_state`), so the order is the
+  same after a restart; panes with no known time come last, in the order of `spaces`. The
   pane where `first_agent` went, or whose program finished while the pane had the focus, is
   the first row, whatever its state, until its program
   works again, another pane or window gets the focus, or it closes. `first_agent` itself
