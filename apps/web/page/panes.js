@@ -22,7 +22,7 @@ let blinkTimer = 0;
 export let layout = { panes: [], dividers: [] };
 
 /** The sidebar and the title bars use the font of the terminal too. */
-const FACES = { "AdwaitaMono-Regular": "400", "AdwaitaMono-Bold": "700" };
+const FACES = { "AdwaitaMono-First": "400", "AdwaitaMono-Regular": "400", "AdwaitaMono-Bold": "700" };
 
 function add(name, data) {
   add_font(name, new Uint8Array(data));
@@ -39,30 +39,33 @@ async function load(name, request) {
 /** A font file of the page. */
 const own = (name) => fetch(new URL(`../fonts/${name}.ttf`, import.meta.url));
 
-/** The renderer and the regular font are there. */
+/** The renderer and the most used characters of the regular font are there. */
 export let ready = false;
 /** What came from the server before that. */
 let waiting = [];
 
 export async function start() {
   // index.html asked for them first, before this script was there.
-  const [wasm, regular] = globalThis.early;
+  const [wasm, first] = globalThis.early;
   await init({ module_or_path: wasm });
-  add("AdwaitaMono-Regular", await (await regular).arrayBuffer());
+  add("AdwaitaMono-First", await (await first).arrayBuffer());
   ready = true;
   waiting.splice(0).forEach(frame);
 }
 
-let allStyles;
-/** All styles of the font are there, or it takes long. */
-export const styled = new Promise((resolve) => { allStyles = resolve; setTimeout(resolve, 10000); });
-/** The other styles come after the first picture, which has them made from the regular one. */
-let styles = async () => {
-  styles = null;
-  const found = await Promise.all(["Bold", "Italic", "BoldItalic"].map((style) => load(`AdwaitaMono-${style}`, own(`AdwaitaMono-${style}`))));
-  allStyles();
-  if (found.some(Boolean)) refont();
-};
+let rest = "away";
+let restCame;
+/** The whole font is there, or it takes long. */
+export const styled = new Promise((resolve) => { restCame = resolve; setTimeout(resolve, 10000); });
+/** After the first picture, which has the other styles made from the regular one. */
+async function loadRest() {
+  rest = "comes";
+  await Promise.all(["Regular", "Bold", "Italic", "BoldItalic"].map((style) =>
+    load(`AdwaitaMono-${style}`, own(`AdwaitaMono-${style}`)).catch(() => false)));
+  rest = "there";
+  restCame();
+  refont();
+}
 
 function refont() {
   for (const slot of [...slots.values(), ...spare]) slot.screen?.set_font(font);
@@ -116,6 +119,8 @@ const ICONS = /[\ue000-\uf8ff\u{f0000}-\u{10ffff}]/u;
 
 /** Text that no font of the page has: the server finds a font on its computer. */
 async function loadMissing() {
+  // The rest of the font can have it.
+  if (rest !== "there") return;
   const texts = take_missing_text().filter((text) => !asked.has(text));
   if (!texts.length) return;
   texts.forEach((text) => asked.add(text));
@@ -184,7 +189,7 @@ function draw() {
   // The server sends no more frames than the browser draws.
   for (; owed > 0; owed -= 1) send("ack");
   loadMissing();
-  if (slots.size) styles?.();
+  if (slots.size && rest === "away") loadRest();
 }
 
 function blink() {

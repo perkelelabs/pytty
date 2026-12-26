@@ -163,6 +163,43 @@ fn a_third_member_is_learnt_through_the_second() {
 }
 
 /// Both know each other and dial at the same time: one connection stays, and it stays.
+/// A device with a Funnel has a public address under the same name.
+#[test]
+fn a_member_is_known_by_the_address_that_answered() {
+    let dirs = [Dir::new(), Dir::new()];
+    let port = free_port();
+    let settings = |name: &str, peers| Settings {
+        name: name.to_owned(),
+        owner: "me".to_owned(),
+        peers,
+        address: None,
+    };
+    let start = |port, dir: &Dir, settings| {
+        let setup = ClusterSetup {
+            listen: Some(([127, 0, 0, 1], port).into()),
+            gate: Arc::new(Here),
+            dial: None,
+            dir: Some(dir.0.clone()),
+        };
+        Node::start(setup, settings, || ())
+    };
+    let _x = start(port, &dirs[0], settings("x", Vec::new()));
+    let peers = vec![format!("localhost:{port}")];
+    let main = start(free_port(), &dirs[1], settings("main", peers));
+    wait("connection", Duration::from_secs(20), || {
+        connected(&main) == 1
+    });
+    let address = || main.members()[0].0.address.clone();
+    assert_eq!(address(), Some(format!("127.0.0.1:{port}")));
+
+    // Another member can know only the name.
+    let mut other = main.members()[0].0.clone();
+    other.address = Some("x".to_owned());
+    other.seen += 1000;
+    main.shared.inner.lock().learn(vec![other], None);
+    assert_eq!(address(), Some(format!("127.0.0.1:{port}")));
+}
+
 #[test]
 fn a_pair_has_one_connection() {
     for _ in 0..5 {

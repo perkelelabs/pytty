@@ -169,14 +169,17 @@ and a later one after about 0.6 s. What keeps it that way:
   a hash of their contents in their name, and a browser keeps their files forever. A file of `page` names
   the others relative to itself (`../fonts/`, `import.meta.url`), and a module can `import()` another one
   later. Each file has a Brotli copy and, for a browser without HTTPS, a gzip copy.
-- `index.html` asks for the renderer and the regular font before any module runs, and names all modules
-  that `main.js` imports. Add a new one there.
-- The connection starts at the same time, so the tabs show before the renderer is there. The other
-  styles of the font come after the first picture, and Symbols Nerd Font when a text needs it.
+- `index.html` asks for the renderer and `AdwaitaMono-First.ttf` (the most used characters) before any
+  module runs, and names all modules that `main.js` imports. Add a new one there.
+- The connection starts at the same time, so the tabs show before the renderer is there. The whole
+  font comes after the first picture, and Symbols Nerd Font when a text needs it.
 - `keep.js` keeps the files of the page in the browser, and `sw.js` shows them. A later visit starts
   from there, with the look and the size of the last one, and only then connects. After the first
   picture the page asks for `files.json`, the list of the files. When the server has another version,
   the page gets its files and loads itself again.
+- A phone that changes its network gets no end of its connection. After 10 s of silence, or 1 s after
+  something that the user did and nothing answered, `link.js` sends `ping`. Without any message in 8 s
+  it shows "Connecting…" and connects again.
 
 ## Tests
 

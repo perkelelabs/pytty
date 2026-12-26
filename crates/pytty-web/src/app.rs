@@ -27,7 +27,8 @@ pub type ClientId = u64;
 pub type Place = (String, u64);
 
 pub enum Input {
-    Open(ClientId, Sender<Output>, Option<Place>),
+    /// The last one: the browser has a dark appearance.
+    Open(ClientId, Sender<Output>, Option<Place>, bool),
     Message(ClientId, Value),
     Closed(ClientId),
 }
@@ -272,7 +273,7 @@ impl App {
 
     fn input(&mut self, ws: &mut Workspace, input: Input) {
         match input {
-            Input::Open(id, outputs, place) => match ws.open_view() {
+            Input::Open(id, outputs, place, dark) => match ws.open_view() {
                 Ok(view) => {
                     if let Some((_, pane)) = place.filter(|(server, _)| *server == self.server) {
                         let pane = PaneId::from_raw(pane);
@@ -285,7 +286,7 @@ impl App {
                         outputs,
                         view,
                         room: None,
-                        dark: true,
+                        dark,
                         focused: false,
                         layout: LayoutRects::default(),
                         title_bars: false,
@@ -297,6 +298,7 @@ impl App {
                         readers: HashMap::new(),
                     };
                     self.clients.insert(id, client);
+                    self.active.get_or_insert(id);
                 }
                 Err(err) => {
                     log::warn!("web page: no terminal: {err}");

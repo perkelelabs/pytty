@@ -716,7 +716,7 @@ const RECEIVER: &str = "pytty-receive";
 /// Shared connection to one `tyttyy serve` instance (local or remote).
 pub struct TyttyyConnection {
     host: String,
-    transport: Vec<String>,
+    transport: Mutex<Vec<String>>,
     client_key: String,
     next_req: AtomicU64,
     link: AtomicU8,
@@ -810,7 +810,7 @@ impl TyttyyConnection {
         let client_key = make_client_key(&host);
         Ok(Arc::new(Self {
             host,
-            transport,
+            transport: Mutex::new(transport),
             client_key,
             next_req: AtomicU64::new(1),
             link: AtomicU8::new(DOWN),
@@ -898,6 +898,29 @@ impl TyttyyConnection {
                 thread.unpark();
             }
         }
+    }
+
+    /// How this connection reaches its host.
+    pub fn transport(&self) -> Vec<String> {
+        self.transport.lock().clone()
+    }
+
+    /// Reach the host with `transport` from now on: at once when it does not answer, else after
+    /// the connection that works now.
+    pub fn set_transport(self: &Arc<Self>, transport: Vec<String>) {
+        if transport.is_empty() {
+            return;
+        }
+        let old = std::mem::replace(&mut *self.transport.lock(), transport.clone());
+        if old == transport || self.is_connected() {
+            return;
+        }
+        // An attempt with the old one can wait for long, such as `ssh` that asks something.
+        let attempt = self.proc.lock().take();
+        // Its handshake ends now, also when something keeps its output open.
+        self.pending.lock().clear();
+        drop(attempt);
+        self.reconnect_soon();
     }
 
     /// From now on, try to reach the host also when no session needs it.
@@ -1063,8 +1086,9 @@ impl TyttyyConnection {
         self.link.store(DOWN, Ordering::Release);
         self.pending.lock().clear();
         self.end_streams();
-        transport::end_old(&self.transport, || self.proc.lock().take().is_some());
-        let (process, input, output) = transport::spawn(&self.transport)?;
+        let command = self.transport();
+        transport::end_old(&command, || self.proc.lock().take().is_some());
+        let (process, input, output) = transport::spawn(&command)?;
         let proc = Arc::new(TransportProc {
             process: Mutex::new(process),
             writer: Mutex::new(Some(BufWriter::new(input))),
@@ -1072,6 +1096,12 @@ impl TyttyyConnection {
         let old = self.proc.lock().replace(proc);
         drop(old);
         self.link.store(HANDSHAKE, Ordering::Release);
+        // Set while the old one started: `set_transport` did not see this attempt.
+        if self.transport() != command {
+            self.link.store(DOWN, Ordering::Release);
+            self.proc.lock().take();
+            return Err(io::Error::other("another transport"));
+        }
 
         let shared = self.clone();
         thread::spawn(move || {
@@ -1112,7 +1142,7 @@ impl TyttyyConnection {
             // Ends the command too: the reader thread would keep it and this connection.
             let failed = self.proc.lock().take();
             let said = failed.and_then(|proc| proc.process.lock().error_output());
-            if err.kind() == io::ErrorKind::BrokenPipe && self.transport[0] == "tcp" {
+            if err.kind() == io::ErrorKind::BrokenPipe && command[0] == "tcp" {
                 let why = "the host closed the connection at once";
                 return Err(io::Error::new(io::ErrorKind::ConnectionRefused, why));
             }

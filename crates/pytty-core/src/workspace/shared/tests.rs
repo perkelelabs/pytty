@@ -588,6 +588,25 @@ fn a_third_member_comes_through_the_second() {
     settle(&mut [&mut x, &mut main, &mut third], "four tabs", 4);
 }
 
+/// The panes of the last run ask for a machine before the cluster knows its address.
+#[test]
+fn an_early_connection_gets_the_address_of_the_member() {
+    let Some(world) = World::new(&["x", "main"]) else {
+        return;
+    };
+    let mut config = world.config("x", &["main"]);
+    config.hosts.clear();
+    let mut x = world.start_with("x", config);
+    let stuck = ["/bin/sh", "-c", "exec sleep 1000"].map(str::to_owned);
+    let conn = TyttyyConnection::connect_later("main", stuck.into()).unwrap();
+    let hosts = &mut x.ws.processes.tyttyy_hosts;
+    hosts.insert("main".to_owned(), conn.clone());
+    let mut main = world.start("main", &[]);
+    wait(&mut [&mut x, &mut main], "address of main", LONG, |_| {
+        conn.transport() == ["tcp", "127.0.0.1:9092"]
+    });
+}
+
 /// x starts again: its programs are gone. Its tabs come back with new ones, at the same places,
 /// and not those that main closed.
 #[test]
@@ -795,18 +814,10 @@ fn reported_pane_titles_sync_between_members() {
         |apps| {
             let sess = apps[1].ws.session(main_pane);
             let reported = sess.and_then(|s| s.reported_title());
-            let tab_title = apps[1]
-                .ws
-                .snapshot(apps[1].window())
-                .and_then(|w| {
-                    w.tabs
-                        .into_iter()
-                        .find(|t| t.focused == main_pane)
-                        .map(|t| t.title)
-                })
-                .unwrap_or_default();
+            // The tab is in a space of the other machine, and so not in the snapshot of the window.
+            let title = sess.map(|s| s.title()).unwrap_or_default();
             reported.as_deref() == Some("Traficom-kokeilulupahakemus")
-                && tab_title.contains("Traficom-kokeilulupahakemus")
+                && title.contains("Traficom-kokeilulupahakemus")
         },
     );
 
