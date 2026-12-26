@@ -2265,7 +2265,8 @@ impl Session {
         self.shared.focused.store(focused, Ordering::Release);
         if focused {
             self.reset_cursor_blink();
-            if let Some(size) = *self.sent_size.lock() {
+            let size = *self.sent_size.lock();
+            if let Some(size) = size {
                 self.take_size(size);
             }
         }
@@ -2374,9 +2375,12 @@ impl Session {
                 drop(vt);
                 if resized.is_some() {
                     self.resize_pty(resized)?;
-                } else if self.sent_size.lock().replace(grid).is_none() {
-                    // Reclaim the shared PTY size even when the local VT already matches.
-                    self.take_size(grid);
+                } else {
+                    let had_size = self.sent_size.lock().replace(grid).is_some();
+                    if !had_size {
+                        // Reclaim the shared PTY size even when the local VT already matches.
+                        self.take_size(grid);
+                    }
                 }
             }
             // tmux decides the grid: the view's size is for the tmux client to make room for,
