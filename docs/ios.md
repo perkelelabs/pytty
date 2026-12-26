@@ -34,7 +34,9 @@ A second serial port (`ports.sock`) carries the list of the ports that the Linux
 ## Machines, spaces and tabs
 
 The core has the machines, the spaces and the tabs, as in the desktop apps. The button at the left of the
-tabs shows all of them, and the terminals are pages that follow the finger. Only the page where it
+tabs shows all of them. Above them is a list of the agents of all machines, in the order of the core: those
+that need the user first (`agents_scope = "all"` and `agents_sort = "priority"` in the `config.toml` that the app
+writes; a file with its own `[sidebar]` stays as it is). The terminals are pages that follow the finger, and the terminals are pages that follow the finger. Only the page where it
 stops takes the keyboard and gives its size to the program. *New Agent* runs the
 command from the settings in a new tab.
 

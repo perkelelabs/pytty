@@ -17,6 +17,9 @@ struct MachinesView: View {
         NavigationStack {
             ScrollViewReader { reader in
                 List {
+                    if !model.agents.isEmpty {
+                        Section("Agents") { ForEach(model.agents) { row($0) } }
+                    }
                     ForEach(model.machines) { machine in
                         Section {
                             let spaces = model.spaces.filter { $0.machine == machine.id }
@@ -49,7 +52,8 @@ struct MachinesView: View {
                     #endif
                 }
                 .listSectionSpacing(.compact)
-                .onAppear { reader.scrollTo(model.activeTab?.id, anchor: .center) }
+                // The agents are at the top.
+                .onAppear { if model.agents.isEmpty { reader.scrollTo(model.activeTab?.id, anchor: .center) } }
             }
             .navigationTitle("Machines")
             .navigationBarTitleDisplayMode(isSheet ? .inline : .large)
@@ -82,6 +86,34 @@ struct MachinesView: View {
     private func go(_ action: () -> Void) {
         action()
         if isSheet { dismiss() }
+    }
+
+    private func row(_ agent: Core.Agent) -> some View {
+        let space = model.spaces.first { $0.id == agent.space }
+        let machine = model.machines.first { $0.id == space?.machine }
+        let isActive = agent.pane == model.activeTab?.pane
+        let place = [machine?.name, space?.name, agent.name].compactMap(\.self).joined(separator: " · ")
+        return Button { go { model.select(agent) } } label: {
+            HStack(spacing: 12) {
+                ZStack {
+                    if agent.state == .idle || agent.state == .none {
+                        Image(systemName: "circle").font(.footnote).foregroundStyle(.tertiary).accessibilityLabel("Idle")
+                    } else {
+                        StateIcon(state: agent.state)
+                    }
+                }
+                .frame(width: 22)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(agent.title).lineLimit(1).fontWeight(agent.state.needsUser ? .semibold : .regular)
+                    Text(place).font(.footnote).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                }
+                Spacer(minLength: 0)
+                if isActive { Image(systemName: "checkmark").foregroundStyle(.tint).fontWeight(.semibold) }
+            }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isActive ? .isSelected : [])
     }
 
     private func row(_ space: Core.Space) -> some View {
