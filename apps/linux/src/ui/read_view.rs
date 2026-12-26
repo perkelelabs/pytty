@@ -8,7 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
@@ -22,8 +22,8 @@ use super::keys;
 
 const SCHEME: &str = "pytty-page";
 const START_URL: &str = "pytty-page://app/read.html";
-const MIN_INPUT_HEIGHT: i32 = 34;
-const MAX_INPUT_HEIGHT: i32 = 156;
+const MAX_INPUT_HEIGHT: i32 = 190; // 8 lines
+const STOP_GUARD: Duration = Duration::from_millis(600);
 const SCREEN_COALESCE: Duration = Duration::from_millis(80);
 const SCREEN_SETTLE: Duration = Duration::from_millis(500);
 
@@ -272,16 +272,18 @@ pub struct ReadView {
     ucm: webkit6::UserContentManager,
     input: gtk::TextView,
     buffer: gtk::TextBuffer,
-    scroll: gtk::ScrolledWindow,
     placeholder: gtk::Label,
-    send_button: gtk::Button,
+    action: gtk::Button,
     reader: RefCell<Option<Reader>>,
     ready: Cell<bool>,
     closed: Cell<bool>,
     syncing: Cell<bool>,
+    working: Cell<bool>,
+    last_submit: Cell<Option<Instant>>,
     waiting: RefCell<Vec<String>>,
     coalesce_timer: RefCell<Option<glib::SourceId>>,
     settle_timer: RefCell<Option<glib::SourceId>>,
+    style_handlers: RefCell<Vec<glib::SignalHandlerId>>,
     on_terminal: RefCell<Option<Box<dyn Fn()>>>,
 }
 
@@ -309,7 +311,7 @@ impl ReadView {
             .tooltip_text("Attach Files")
             .focus_on_click(false)
             .valign(gtk::Align::End)
-            .css_classes(["flat", "circular", "pytty-read-attach"])
+            .css_classes(["flat", "pytty-read-attach"])
             .build();
         attach_button.update_property(&[gtk::accessible::Property::Label("Attach Files")]);
 
@@ -318,60 +320,75 @@ impl ReadView {
             .buffer(&buffer)
             .wrap_mode(gtk::WrapMode::WordChar)
             .accepts_tab(false)
-            .left_margin(8)
-            .right_margin(8)
-            .top_margin(6)
-            .bottom_margin(6)
+            .left_margin(6)
+            .right_margin(6)
+            .top_margin(7)
+            .bottom_margin(7)
+            .pixels_above_lines(2)
+            .pixels_below_lines(2)
+            .pixels_inside_wrap(4)
             .hexpand(true)
-            .vexpand(true)
             .css_classes(["pytty-read-input"])
             .build();
         input.update_property(&[gtk::accessible::Property::Label(&format!(
             "Message to {name}"
         ))]);
 
+        // External, not Automatic: a hidden overlay scrollbar still forces a 58 px min height.
         let scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
-            .vscrollbar_policy(gtk::PolicyType::Automatic)
-            .min_content_height(MIN_INPUT_HEIGHT)
-            .height_request(MIN_INPUT_HEIGHT)
+            .vscrollbar_policy(gtk::PolicyType::External)
+            .propagate_natural_height(true)
+            .max_content_height(MAX_INPUT_HEIGHT)
+            .min_content_height(36)
+            .valign(gtk::Align::Center)
             .hexpand(true)
-            .vexpand(false)
             .child(&input)
-            .css_classes(["pytty-read-scroll"])
+            .css_classes(["pytty-read-scroll", "undershoot-top", "undershoot-bottom"])
             .build();
 
         let placeholder = gtk::Label::builder()
             .label(format!("Message to {name}"))
-            .halign(gtk::Align::Start)
+            .xalign(0.0)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .margin_start(6)
+            .margin_end(6)
             .valign(gtk::Align::Center)
             .can_target(false)
-            .css_classes(["pytty-read-placeholder", "dim-label"])
+            .css_classes(["pytty-read-placeholder"])
             .build();
 
         let input_overlay = gtk::Overlay::builder().hexpand(true).child(&scroll).build();
         input_overlay.add_overlay(&placeholder);
 
-        let send_button = gtk::Button::builder()
-            .icon_name("go-up-symbolic")
+        let action = gtk::Button::builder()
+            .icon_name("pytty-send-symbolic")
             .tooltip_text("Send (Enter; Shift+Enter for newline; Ctrl+Enter sends now)")
             .focus_on_click(false)
             .valign(gtk::Align::End)
             .sensitive(false)
-            .css_classes(["suggested-action", "circular", "pytty-read-send"])
+            .css_classes(["suggested-action", "pytty-read-action"])
             .build();
-        send_button.update_property(&[gtk::accessible::Property::Label("Send")]);
+        action.update_property(&[gtk::accessible::Property::Label("Send")]);
 
-        let bar = gtk::Box::builder()
+        let card = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
-            .spacing(6)
+            .spacing(4)
             .hexpand(true)
             .vexpand(false)
-            .css_classes(["pytty-read-bar"])
+            .css_classes(["pytty-read-card"])
             .build();
-        bar.append(&attach_button);
-        bar.append(&input_overlay);
-        bar.append(&send_button);
+        card.append(&attach_button);
+        card.append(&input_overlay);
+        card.append(&action);
+
+        // Matching tightening threshold turns off AdwClamp easing so it mirrors CSS max-width.
+        let dock = adw::Clamp::builder()
+            .maximum_size(780)
+            .tightening_threshold(780)
+            .unit(adw::LengthUnit::Sp)
+            .child(&card)
+            .build();
 
         let root = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -381,7 +398,7 @@ impl ReadView {
             .css_classes(["pytty-read-root"])
             .build();
         root.append(&web);
-        root.append(&bar);
+        root.append(&dock);
 
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         let view = Rc::new(Self {
@@ -393,23 +410,25 @@ impl ReadView {
             ucm,
             input,
             buffer,
-            scroll,
             placeholder,
-            send_button,
+            action,
             reader: RefCell::new(None),
             ready: Cell::new(false),
             closed: Cell::new(false),
             syncing: Cell::new(false),
+            working: Cell::new(false),
+            last_submit: Cell::new(None),
             waiting: RefCell::new(Vec::new()),
             coalesce_timer: RefCell::new(None),
             settle_timer: RefCell::new(None),
+            style_handlers: RefCell::new(Vec::new()),
             on_terminal: RefCell::new(Some(Box::new(on_terminal))),
         });
 
         READ_VIEWS.with(|map| {
             map.borrow_mut().insert(id, Rc::downgrade(&view));
         });
-        view.connect_signals(&attach_button);
+        view.connect_signals(&attach_button, &card);
         view.sync_draft();
         view.start_reader();
         view.web.load_uri(START_URL);
@@ -449,6 +468,10 @@ impl ReadView {
         READ_VIEWS.with(|map| {
             map.borrow_mut().remove(&self.id);
         });
+        let style = adw::StyleManager::default();
+        for handler in self.style_handlers.borrow_mut().drain(..) {
+            style.disconnect(handler);
+        }
         self.cancel_timers();
         self.reader.borrow_mut().take();
         self.waiting.borrow_mut().clear();
@@ -498,6 +521,8 @@ impl ReadView {
         if self.closed.get() {
             return;
         }
+        self.working.set(false);
+        self.sync_action();
         let pane = self.pane;
         let agent = self.agent.get();
         let source = with_ws(|ws| {
@@ -507,11 +532,13 @@ impl ReadView {
         });
         let id = self.id;
         let reader = Reader::open(pane.get(), agent, source, move |msg| {
+            let working_update =
+                (msg["t"].as_str() == Some("read_status")).then(|| !msg["work"].is_null());
             let text = msg.to_string();
             glib::MainContext::default().invoke(move || {
                 let view = READ_VIEWS.with(|map| map.borrow().get(&id).and_then(Weak::upgrade));
                 if let Some(view) = view {
-                    view.deliver_message(text);
+                    view.deliver_message(text, working_update);
                 }
             });
         });
@@ -548,15 +575,34 @@ impl ReadView {
         }
     }
 
-    fn deliver_message(&self, json_text: String) {
+    fn deliver_message(&self, json_text: String, working_update: Option<bool>) {
         if self.closed.get() {
             return;
+        }
+        if let Some(working) = working_update
+            && self.working.replace(working) != working
+        {
+            self.sync_action();
         }
         if !self.ready.get() {
             self.waiting.borrow_mut().push(json_text);
             return;
         }
         self.eval_message(&json_text);
+    }
+
+    fn send_look(&self) {
+        let style = adw::StyleManager::default();
+        let dark = style.is_dark();
+        let look = serde_json::json!({
+            "dark": dark,
+            "accent": style.accent_color_rgba().to_str().as_str(),
+            "link": style.accent_color().to_standalone_rgba(dark).to_str().as_str(),
+            "contrast": style.is_high_contrast(),
+        });
+        let js = format!("window.pyttyRead && window.pyttyRead.look({look});");
+        self.web
+            .evaluate_javascript(&js, None, None, gio::Cancellable::NONE, |_| {});
     }
 
     fn open_page(&self) {
@@ -585,7 +631,45 @@ impl ReadView {
         }
     }
 
-    fn connect_signals(self: &Rc<Self>, attach_button: &gtk::Button) {
+    fn connect_signals(self: &Rc<Self>, attach_button: &gtk::Button, card: &gtk::Box) {
+        // Keep the web page synchronized with Adwaita dark/light, accent, and contrast settings.
+        let style = adw::StyleManager::default();
+        let mut handlers = self.style_handlers.borrow_mut();
+        let weak = Rc::downgrade(self);
+        handlers.push(style.connect_dark_notify(move |_| {
+            if let Some(view) = weak.upgrade()
+                && view.ready.get()
+            {
+                view.send_look();
+            }
+        }));
+        let weak = Rc::downgrade(self);
+        handlers.push(style.connect_accent_color_notify(move |_| {
+            if let Some(view) = weak.upgrade()
+                && view.ready.get()
+            {
+                view.send_look();
+            }
+        }));
+        let weak = Rc::downgrade(self);
+        handlers.push(style.connect_high_contrast_notify(move |_| {
+            if let Some(view) = weak.upgrade()
+                && view.ready.get()
+            {
+                view.send_look();
+            }
+        }));
+        drop(handlers);
+
+        // Clicking card padding focuses the text field so there are no dead zones.
+        let card_click = gtk::GestureClick::new();
+        let weak = Rc::downgrade(self);
+        card_click.connect_released(move |_, _, _, _| {
+            if let Some(view) = weak.upgrade() {
+                view.input.grab_focus();
+            }
+        });
+        card.add_controller(card_click);
         // Restrict navigation strictly to our bundled page URL.
         self.web.connect_decide_policy(|_, decision, kind| {
             if kind == webkit6::PolicyDecisionType::NavigationAction
@@ -629,9 +713,8 @@ impl ReadView {
         self.buffer.connect_changed(move |_| {
             if let Some(view) = weak.upgrade() {
                 let text = view.text();
-                view.sync_input_height();
                 view.placeholder.set_visible(text.is_empty());
-                view.send_button.set_sensitive(!text.is_empty());
+                view.sync_action();
                 if !view.syncing.get() {
                     let pane = view.pane;
                     with_ws(|ws| ws.set_composer_draft(pane, text));
@@ -640,9 +723,19 @@ impl ReadView {
         });
 
         let weak = Rc::downgrade(self);
-        self.send_button.connect_clicked(move |_| {
+        self.action.connect_clicked(move |_| {
             if let Some(view) = weak.upgrade() {
-                view.submit(false);
+                if view.working.get() && view.text().trim().is_empty() {
+                    let guarded = view
+                        .last_submit
+                        .get()
+                        .is_some_and(|at| at.elapsed() < STOP_GUARD);
+                    if !guarded {
+                        press_escape(view.pane);
+                    }
+                } else {
+                    view.submit(false);
+                }
             }
         });
 
@@ -755,6 +848,7 @@ impl ReadView {
         match msg["t"].as_str() {
             Some("ready") => {
                 self.ready.set(true);
+                self.send_look();
                 self.open_page();
                 let waiting: Vec<String> = self.waiting.borrow_mut().drain(..).collect();
                 for each in waiting {
@@ -930,9 +1024,32 @@ impl ReadView {
         let end = self.buffer.end_iter();
         self.buffer.place_cursor(&end);
         self.placeholder.set_visible(draft.is_empty());
-        self.send_button.set_sensitive(!draft.is_empty());
-        self.sync_input_height();
+        self.sync_action();
         self.syncing.set(false);
+    }
+
+    fn sync_action(&self) {
+        let has_text = !self.text().trim().is_empty();
+        let stops = self.working.get() && !has_text;
+        let (icon, label, tip) = if stops {
+            ("media-playback-stop-symbolic", "Stop", "Stop (Esc)")
+        } else {
+            (
+                "pytty-send-symbolic",
+                "Send",
+                "Send (Enter; Shift+Enter for newline; Ctrl+Enter sends now)",
+            )
+        };
+        self.action.set_icon_name(icon);
+        self.action.set_tooltip_text(Some(tip));
+        self.action
+            .update_property(&[gtk::accessible::Property::Label(label)]);
+        if stops {
+            self.action.remove_css_class("suggested-action");
+        } else {
+            self.action.add_css_class("suggested-action");
+        }
+        self.action.set_sensitive(stops || has_text);
     }
 
     fn insert_text(&self, text: &str) {
@@ -940,18 +1057,9 @@ impl ReadView {
         self.buffer.insert_at_cursor(text);
     }
 
-    fn sync_input_height(&self) {
-        let width = self.scroll.width().max(160);
-        let (_, nat, ..) = self.input.measure(gtk::Orientation::Vertical, width);
-        let target = nat.clamp(MIN_INPUT_HEIGHT, MAX_INPUT_HEIGHT);
-        if self.scroll.height_request() != target {
-            self.scroll.set_height_request(target);
-        }
-    }
-
     fn submit(&self, send_now: bool) {
         let text = self.text();
-        if text.is_empty() {
+        if text.trim().is_empty() {
             if send_now {
                 let keys = self.reader.borrow().as_ref().and_then(Reader::send_now);
                 if let Some(keys) = keys {
@@ -966,12 +1074,12 @@ impl ReadView {
             log::warn!("read send: {err}");
             return;
         }
+        self.last_submit.set(Some(Instant::now()));
         self.eval_sent(&text);
         self.syncing.set(true);
         self.buffer.set_text("");
         self.placeholder.set_visible(true);
-        self.send_button.set_sensitive(false);
-        self.sync_input_height();
+        self.sync_action();
         self.syncing.set(false);
         with_ws(|ws| ws.set_composer_draft(pane, String::new()));
     }

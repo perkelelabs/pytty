@@ -25,6 +25,15 @@ import { setLocale, View } from "./read.js";
 const send = (t, message = {}) => window.webkit?.messageHandlers?.read?.postMessage(JSON.stringify({ t, ...message }));
 let view = null;
 window.pyttyRead = {
+  /** The look of a GTK app: its canvas shows through the page. Call it before `open`. */
+  look({ dark, accent, link, contrast }) {
+    const root = document.documentElement;
+    root.dataset.host = "gtk";
+    root.toggleAttribute("data-contrast", contrast);
+    root.style.colorScheme = dark ? "dark" : "light";
+    root.style.setProperty("--accent", accent);
+    root.style.setProperty("--host-link", link);
+  },
   /** Begins the conversation of an agent with this name. */
   open(name, locale) {
     view?.close();
@@ -35,7 +44,8 @@ window.pyttyRead = {
       copy: (text) => send("copy", { text }),
       terminal: () => send("terminal"),
       write: () => send("write"),
-      stop: () => send("stop"),
+      // The GTK app has Stop in its own composer.
+      stop: document.documentElement.dataset.host === "gtk" ? null : () => send("stop"),
     });
     document.body.append(view.element);
   },

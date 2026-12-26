@@ -147,3 +147,41 @@
 .read .wrong { margin: 0; }
 .read .doors .wrong { margin-top: 12px; }
 .read .doors .what { font-weight: 650; }
+
+/* In the GTK app (pyttyRead.look): GTK draws the canvas and the composer. */
+:root[data-host="gtk"] .read {
+  --read-bg: transparent;
+  --read-text: light-dark(rgb(0 0 6 / .8), rgb(255 255 255 / .9));
+  --read-soft: light-dark(rgb(0 0 6 / .62), rgb(255 255 255 / .62));
+  --read-line: light-dark(rgb(0 0 6 / .1), rgb(255 255 255 / .1));
+  --read-box: light-dark(rgb(0 0 6 / .04), rgb(255 255 255 / .06));
+  --read-me: light-dark(color-mix(in srgb, var(--accent) 13%, transparent), color-mix(in srgb, var(--accent) 24%, transparent));
+  --read-link: var(--host-link);
+  --gtk-gutter: max(16px, calc(50% - 374px));
+  font-size: 15px; line-height: 1.55;
+}
+:root[data-host="gtk"][data-contrast] .read {
+  --read-soft: var(--read-text);
+  --read-line: light-dark(rgb(0 0 6 / .5), rgb(255 255 255 / .5));
+}
+:root[data-host="gtk"] .read .scroller {
+  scrollbar-gutter: stable both-edges;
+  mask-image: linear-gradient(#000 calc(100% - 20px), transparent);
+}
+:root[data-host="gtk"] .read .content { padding: 20px 16px 56px; }
+:root[data-host="gtk"] .read .me { border-radius: 15px 15px 5px 15px; padding: 8px 13px; }
+:root[data-host="gtk"] .read .steps { font-size: 13.5px; }
+:root[data-host="gtk"] .read .copy-msg { min-height: 24px; opacity: 0; transition: opacity .12s; }
+:root[data-host="gtk"] .read :is(.agent:hover .copy-msg, .copy-msg:focus-visible) { opacity: 1; }
+:root[data-host="gtk"] .read .box > summary { padding-inline: var(--gtk-gutter); }
+:root[data-host="gtk"] .read .status {
+  min-height: 32px; padding: 4px var(--gtk-gutter); border-top: 0; background: none; font-size: 13px;
+}
+:root[data-host="gtk"] .read .dot { width: 7px; height: 7px; animation-name: read-breathe; }
+@keyframes read-breathe { 50% { opacity: .5; } }
+:root[data-host="gtk"] .read .jumps { background: light-dark(#fff, #36363a); backdrop-filter: none; -webkit-backdrop-filter: none; border-radius: 9px; }
+:root[data-host="gtk"] .read .jumps .jump { min-width: 34px; height: 34px; }
+:root[data-host="gtk"] .read .newest { background: light-dark(#fff, #36363a); min-width: 34px; height: 34px; border-radius: 9px; font-size: 13px; }
+@media (prefers-reduced-motion: reduce) {
+  :root[data-host="gtk"] .read :is(.dot, .step.runs > summary::before) { animation: none; }
+}
