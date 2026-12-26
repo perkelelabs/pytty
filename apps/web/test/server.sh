@@ -36,6 +36,8 @@ cat > ~/bin/claude <<'AGENT'
 #!/bin/bash
 printf '\e]0;Tomatoes\a'
 while IFS= read -r -p "❯ " line; do
+  # Claude Code can use the whole screen too.
+  [[ $line != "whole screen" ]] || printf '\e[?1049h'
   printf '\n● You said: %s\n\n' "$line"
   for i in $(seq 1 60); do echo "  $i. Water the roots of each plant in the morning, not its leaves."; done
   echo
