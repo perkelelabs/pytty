@@ -88,6 +88,84 @@ fn without_hint(about: &str) -> String {
     kept.join(" · ")
 }
 
+/// The keys that make the agent read the messages that wait at once, as its screen names them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SendKeyCode {
+    Enter,
+    Escape,
+    Tab,
+    Letter(char),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SendKey {
+    pub code: SendKeyCode,
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+}
+
+/// The keys that make the agent read the messages that wait at once, as its screen names them:
+/// they can be other ones in the settings of the agent, and Claude Code has others for a terminal
+/// that cannot report Ctrl+Enter. `None` when no message waits.
+pub fn send_now(agent: Agent, screen: &str) -> Option<Vec<SendKey>> {
+    let rows = screen.trim_end().lines().rev().take(WORK_ROWS);
+    let keys = rows.map(str::trim).find_map(|row| match agent {
+        // `⎿  Queued · ctrl+enter to send now`
+        Agent::Claude => {
+            let hint = row.strip_prefix('⎿')?.trim().strip_prefix("Queued · ")?;
+            hint.strip_suffix(" to send now")
+        }
+        // `Messages to be submitted after next tool call (press esc to interrupt and send
+        // immediately)`
+        Agent::Codex => {
+            let (before, _) = row.split_once(" to interrupt and send immediately")?;
+            Some(before.rsplit_once("press ")?.1)
+        }
+        // `▸ the message (alt+m to send immediately)`
+        Agent::Antigravity => {
+            let hint = row.strip_suffix(" to send immediately)")?;
+            Some(hint.rsplit_once('(')?.1)
+        }
+    })?;
+    keys.split_whitespace().map(chord).collect()
+}
+
+/// `ctrl+enter`, `alt+m`
+fn chord(name: &str) -> Option<SendKey> {
+    let name = name.to_lowercase();
+    let mut parts: Vec<&str> = name.split('+').collect();
+    let key = parts.pop()?;
+    let (mut ctrl, mut alt, mut shift) = (false, false, false);
+    for part in parts {
+        match part {
+            "ctrl" | "control" => ctrl = true,
+            "alt" | "option" | "opt" | "meta" => alt = true,
+            "shift" => shift = true,
+            _ => return None,
+        }
+    }
+    let code = match key {
+        "enter" | "return" => SendKeyCode::Enter,
+        "esc" | "escape" => SendKeyCode::Escape,
+        "tab" => SendKeyCode::Tab,
+        letter if letter.len() == 1 => {
+            let ch = letter.chars().next()?;
+            if !ch.is_ascii_lowercase() {
+                return None;
+            }
+            SendKeyCode::Letter(ch)
+        }
+        _ => return None,
+    };
+    Some(SendKey {
+        code,
+        ctrl,
+        alt,
+        shift,
+    })
+}
+
 /// The limits in a status line that shows them as `5h ▉░░░ 12% ↻3h31m` or `5h 12% resets in
 /// 3h31m`, with the name of a group of models before the window for some agents: `gemini:7d`.
 pub fn limits(screen: &str) -> Vec<Value> {
@@ -414,6 +492,49 @@ mod tests {
             pair("Generating…", "")
         );
         assert_eq!(work(Agent::Antigravity, "Wait... what is this"), None);
+    }
+
+    #[test]
+    fn the_keys_that_send_now() {
+        let key = |code, ctrl, alt, shift| SendKey {
+            code,
+            ctrl,
+            alt,
+            shift,
+        };
+        let claude = "❯ next\n  ⎿  Queued · ctrl+enter to send now\n────\n❯ \n";
+        assert_eq!(
+            send_now(Agent::Claude, claude),
+            Some(vec![key(SendKeyCode::Enter, true, false, false)])
+        );
+        let two = "❯ next\n  ⎿  Queued · ctrl+x ctrl+s to send now\n";
+        assert_eq!(
+            send_now(Agent::Claude, two),
+            Some(vec![
+                key(SendKeyCode::Letter('x'), true, false, false),
+                key(SendKeyCode::Letter('s'), true, false, false),
+            ])
+        );
+        let agy = "▸ Say (it) now. (alt+m to send immediately)\n────\n>";
+        assert_eq!(
+            send_now(Agent::Antigravity, agy),
+            Some(vec![key(SendKeyCode::Letter('m'), false, true, false)])
+        );
+        let codex = "• Messages to be submitted after next tool call (press esc to interrupt and \
+            send immediately)\n  ↳ next";
+        assert_eq!(
+            send_now(Agent::Codex, codex),
+            Some(vec![key(SendKeyCode::Escape, false, false, false)])
+        );
+        // A text about it is not a message that waits.
+        assert_eq!(
+            send_now(Agent::Claude, "press ctrl+enter to send now"),
+            None
+        );
+        assert_eq!(
+            send_now(Agent::Codex, "• Working (5s • esc to interrupt)"),
+            None
+        );
     }
 
     #[test]

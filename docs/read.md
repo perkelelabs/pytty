@@ -41,15 +41,14 @@ Messages to the page, each with `pane`:
 | `read_status` | `work`, `limits`, `question`, `tail` (the last rows, when nothing else explains the screen), `waits` |
 | `read_text` | The text of the terminal, for the states without a log |
 
-From the page: `read` (`open`), `read_screen`, `read_older`, `read_answer` (`choices`, `to`).
+From the page: `read` (`open`), `read_screen`, `read_older`, `read_answer` (`choices`, `to`), `read_send_now`.
 
 ## In an app
 
 `read.html` calls the handler `read` of the web view (`webkit.messageHandlers.read`) with JSON text: `ready`,
-`read_screen`, `read_older`, `read_answer`, `open_link`, `open_path`, `copy`, `terminal` (show the terminal),
+`read_screen`, `read_older`, `read_answer`, `read_send_now`, `open_link`, `open_path`, `copy`, `terminal` (show the terminal),
 `write` (give the field for a message the focus) and `stop` (interrupt the running agent). The app calls `pyttyRead.open(name, locale)` and `pyttyRead.textSize(percent)`, then
-`pyttyRead.message(message)`, `pyttyRead.sent(text)` for a message of its own field, and `pyttyRead.jump(-1)` or
-`(1)`.
+`pyttyRead.message(message)` and `pyttyRead.sent(text)` for a message of its own field.
 
 What an agent writes becomes text nodes and elements that `markdown.js` makes, never HTML, and only `http` and
 `https` addresses become links.

@@ -24,7 +24,10 @@
 .read .me .long { max-height: 14.5em; overflow: hidden; mask: linear-gradient(#000 80%, transparent); -webkit-mask: linear-gradient(#000 80%, transparent); }
 .read .me time { display: block; text-align: right; font-size: 12px; line-height: 1.3; opacity: .65; margin-top: 2px; }
 .read .me .all { font-weight: 600; font-size: 14px; min-height: 32px; color: var(--read-link); }
+.read .waiting { display: flex; flex-direction: column; align-items: flex-end; }
 .read .waiting .me { opacity: .65; }
+.read .waiting .send-now { min-height: 32px; padding: 0 14px; border-radius: 16px; font-size: 13.5px; font-weight: 600;
+  background: color-mix(in srgb, var(--accent, #3584e4) 20%, transparent); color: var(--read-link); margin: -6px 0 8px; }
 
 .read .agent { margin: 12px 0; }
 .read .agent > time { float: right; font-size: 12px; color: var(--read-soft); margin: 3px 0 0 10px; }
@@ -99,7 +102,9 @@
   background: var(--read-box); color: var(--read-soft); white-space: nowrap; overflow: hidden; font-variant-numeric: tabular-nums; }
 .read .status b { font-weight: 600; color: var(--read-text); overflow: hidden; text-overflow: ellipsis; }
 .read .status .about { flex: 1; overflow: hidden; text-overflow: ellipsis; }
-.read .status .limits { margin-left: auto; }
+.read .status .limits { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+.read .status .limit { display: inline-flex; align-items: baseline; gap: 4px; }
+.read .status .limit small { opacity: .8; font-size: 12px; }
 .read .status .stop { flex: none; min-height: 28px; padding: 0 11px; border-radius: 14px; font-size: 13px; font-weight: 600;
   color: light-dark(#c30000, #ff938c); background: light-dark(rgb(195 0 0 / .11), rgb(255 147 140 / .18)); }
 .read .status .stop:disabled { opacity: .55; }

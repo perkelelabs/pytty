@@ -112,6 +112,7 @@ final class ReadView: UIView, WKNavigationDelegate, WKScriptMessageHandler, UITe
         attachLook.cornerStyle = .capsule
         attachLook.contentInsets = .zero
         attach.configuration = attachLook
+        attach.maximumContentSizeCategory = .large
         attach.accessibilityLabel = "Attach"
         attach.menu = UIMenu(children: [
             UIAction(title: "Photos", image: UIImage(systemName: "photo")) { _ in AppModel.shared.picksPhotos = true },
@@ -129,6 +130,7 @@ final class ReadView: UIView, WKNavigationDelegate, WKScriptMessageHandler, UITe
         hideLook.cornerStyle = .capsule
         hideLook.contentInsets = .zero
         hideKeyboard.configuration = hideLook
+        hideKeyboard.maximumContentSizeCategory = .large
         hideKeyboard.accessibilityLabel = "Hide Keyboard"
         hideKeyboard.addAction(UIAction { [weak self] _ in self?.terminal.hideKeyboard(byUser: true) }, for: .primaryActionTriggered)
         hideKeyboard.isHidden = true
@@ -139,6 +141,7 @@ final class ReadView: UIView, WKNavigationDelegate, WKScriptMessageHandler, UITe
         look.cornerStyle = .capsule
         look.contentInsets = .zero
         send.configuration = look
+        send.maximumContentSizeCategory = .large
         send.accessibilityLabel = "Send"
         send.addAction(UIAction { [weak self] _ in self?.submit() }, for: .primaryActionTriggered)
 
@@ -345,12 +348,16 @@ final class ReadView: UIView, WKNavigationDelegate, WKScriptMessageHandler, UITe
         fieldChanged()
     }
 
-    fileprivate func submit() {
+    fileprivate func submit(now: Bool = false) {
         // What the keyboard still has under its line belongs to the message.
         field.unmarkText()
         let text = field.text ?? ""
         if text.isEmpty {
-            terminal.press(Key.enter)
+            if now {
+                pytty_app_read_message(core.handle, pane, "{\"t\":\"read_send_now\"}")
+            } else {
+                terminal.press(Key.enter)
+            }
         } else {
             guard pytty_app_send_composer(core.handle, pane, text, text.utf8.count, true) else {
                 AppModel.shared.problem = "The message was not sent."
@@ -444,7 +451,7 @@ final class MessageField: UITextView {
         // Escape of a computer keyboard is for the agent, and Command Return sends.
         if presses.contains(where: { $0.key?.keyCode == .keyboardEscape }) { view?.escape(); return }
         if presses.contains(where: { $0.key?.keyCode == .keyboardReturnOrEnter && $0.key?.modifierFlags.isDisjoint(with: [.command, .control]) == false }) {
-            view?.submit()
+            view?.submit(now: true)
             return
         }
         super.pressesBegan(presses, with: event)

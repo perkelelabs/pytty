@@ -1,6 +1,6 @@
 // Files from the browser to the computer: from the phone, dropped on a pane, or pasted.
 
-import { el, toast } from "./dom.js";
+import { dialog, el, toast } from "./dom.js";
 import { sendLater } from "./link.js";
 import * as panes from "./panes.js";
 import { S } from "./main.js";
@@ -14,14 +14,31 @@ async function upload(file, machine) {
   return answer.text();
 }
 
-/** Sends the files to the machine of `pane`. The answer has those that arrived: `{ name, path }`. */
+/** A small picture of an image file, so the user sees that it is the right one. `null` for others. */
+export function preview(file) {
+  if (!file.type.startsWith("image/")) return null;
+  const url = URL.createObjectURL(file);
+  const picture = el("img.preview", { alt: "", src: url });
+  // Not every browser can show each format of a phone. The name is there without it.
+  picture.onerror = () => { URL.revokeObjectURL(url); picture.remove(); };
+  picture.onclick = () => {
+    const full = URL.createObjectURL(file);
+    const shown = dialog("picture", el("img", { alt: file.name, src: full }), el("p", {}, file.name));
+    shown.addEventListener("close", () => URL.revokeObjectURL(full));
+    shown.addEventListener("click", () => shown.close());
+  };
+  setTimeout(() => URL.revokeObjectURL(url), 6000);
+  return picture;
+}
+
+/** Sends the files to the machine of `pane`. The answer has those that arrived: `{ name, path, file }`. */
 export async function uploadFiles(files, pane = S.focus) {
   const machine = panes.machine(pane);
   const busy = toast(files.length === 1 ? `Sending ${files[0].name}…` : `Sending ${files.length} files…`);
   const sent = [];
   for (const file of files) {
     try {
-      sent.push({ name: file.name, path: await upload(file, machine) });
+      sent.push({ name: file.name, path: await upload(file, machine), file });
     } catch (error) {
       toast(`${file.name} was not sent: ${error.message}`);
     }
@@ -32,9 +49,17 @@ export async function uploadFiles(files, pane = S.focus) {
 
 /** Sends the files and types their paths in the pane that has the focus now. */
 export async function sendFiles(files, pane = S.focus) {
-  const paths = (await uploadFiles(files, pane)).map((file) => file.path);
+  const sent = await uploadFiles(files, pane);
+  const paths = sent.map((file) => file.path);
   if (!paths.length) return;
   if (!await sendLater("files", { pane, paths })) { toast("No connection: send the files again"); return; }
+  const pictures = sent.map((each) => preview(each.file)).filter(Boolean);
+  if (pictures.length) {
+    const label = pictures.length === 1 ? sent.find((each) => each.file.type.startsWith("image/")).name : `${pictures.length} pictures`;
+    const box = toast(label);
+    box.classList.add("pictures");
+    box.prepend(...pictures);
+  }
   toast(paths.length === 1 ? "The file is in the prompt" : `${paths.length} files are in the prompt`);
 }
 

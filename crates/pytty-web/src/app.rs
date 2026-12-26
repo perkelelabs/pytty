@@ -14,7 +14,7 @@ use pytty_core::{
     SELECTION_AUTOSCROLL_INTERVAL, Scroll, SearchCase, SearchQuery, SearchStatus, SpaceId,
     SpawnOptions, SplitId, TabId, TabMoveState, WindowId, Workspace, WorkspaceEvent,
 };
-use pytty_read::{Agent, Key, Reader, Session, Source};
+use pytty_read::{Agent, Key, Reader, SendKey, SendKeyCode, Session, Source};
 use serde_json::{Map, Value, json};
 
 use crate::access::Machines;
@@ -49,6 +49,20 @@ const STATE_INTERVAL: Duration = Duration::from_millis(60);
 /// The least time between two pictures of the panes. The first one after a pause comes at once.
 const FRAME_INTERVAL: Duration = Duration::from_millis(8);
 const GLIDE: Duration = Duration::from_millis(16);
+/// How long the screen of an agent has to show that a message waits, after the user sent it.
+const URGE: Duration = Duration::from_secs(4);
+/// An agent takes a pasted text and the Enter after it one after the other.
+const URGE_DELAY: Duration = Duration::from_millis(300);
+const URGE_INTERVAL: Duration = Duration::from_millis(50);
+
+/// The user wants the agent to read a waiting message at once.
+struct Urge {
+    client: ClientId,
+    from: Instant,
+    until: Instant,
+    /// The user pressed the button for a message that waits, so nothing to send is worth a word.
+    asked: bool,
+}
 
 /// The room that a browser has for the panes.
 #[derive(Clone, Copy, PartialEq)]
@@ -125,6 +139,7 @@ pub struct App {
     drawn: Instant,
     glides: HashMap<PaneId, Instant>,
     autoscroll: Option<PaneId>,
+    urges: HashMap<PaneId, Urge>,
     state_sent: Instant,
     /// The questions about a close that wait for an answer, with their number for the page.
     asked: Vec<(u64, CloseRequestId)>,
@@ -198,6 +213,45 @@ fn search_status(status: &SearchStatus) -> Value {
     })
 }
 
+fn press_send_keys(ws: &mut Workspace, pane: PaneId, keys: &[SendKey]) -> pytty_core::Result<()> {
+    for key in keys {
+        let mut mods = Mods::empty();
+        if key.ctrl {
+            mods |= Mods::CTRL;
+        }
+        if key.alt {
+            mods |= Mods::ALT;
+        }
+        if key.shift {
+            mods |= Mods::SHIFT;
+        }
+        let (code, text, unshifted) = match key.code {
+            SendKeyCode::Enter => (KeyCode::Enter, None, None),
+            SendKeyCode::Escape => (KeyCode::Escape, None, None),
+            SendKeyCode::Tab => (KeyCode::Tab, None, None),
+            SendKeyCode::Letter(ch) => {
+                let Some(code) = KeyCode::from_w3c(&format!("Key{}", ch.to_ascii_uppercase()))
+                else {
+                    continue;
+                };
+                (code, Some(ch.to_string()), Some(ch))
+            }
+        };
+        for action in [KeyAction::Press, KeyAction::Release] {
+            let event = KeyEvent {
+                action,
+                code,
+                mods,
+                text: text.clone(),
+                unshifted,
+                ..KeyEvent::default()
+            };
+            ws.key(pane, &event)?;
+        }
+    }
+    Ok(())
+}
+
 fn press(ws: &mut Workspace, pane: PaneId, key: Key) {
     let code = match key {
         Key::Up => KeyCode::ArrowUp,
@@ -241,6 +295,7 @@ impl App {
             drawn: Instant::now(),
             glides: HashMap::new(),
             autoscroll: None,
+            urges: HashMap::new(),
             state_sent: Instant::now(),
             asked: Vec::new(),
             asks: 0,
@@ -555,11 +610,18 @@ impl App {
                     press(ws, pane, key);
                 }
             }
+            "read_send_now" => {
+                if let Some(pane) = pane {
+                    self.urge(client, pane, Duration::ZERO, true);
+                }
+            }
             "compose" => {
                 if let Some(pane) = pane {
                     let submit = message["submit"] == true;
                     let result = ws.send_composer(pane, text(message, "text"), submit);
-                    self.check(client, result);
+                    if self.check(client, result).is_some() && submit && message["now"] == true {
+                        self.urge(client, pane, URGE_DELAY, false);
+                    }
                 }
             }
             "answer" => {
@@ -814,7 +876,56 @@ impl App {
         }
     }
 
-    fn tick(&mut self, ws: &Workspace) {
+    fn urge(&mut self, client: ClientId, pane: PaneId, delay: Duration, asked: bool) {
+        let from = Instant::now() + delay;
+        let until = from + if asked { Duration::from_secs(1) } else { URGE };
+        self.urges.insert(
+            pane,
+            Urge {
+                client,
+                from,
+                until,
+                asked,
+            },
+        );
+        self.wake.at(from);
+    }
+
+    /// Presses the keys that send a waiting message at once, when the screen of the agent names
+    /// them. An agent that reads the message without them never does.
+    fn press_send_now(&mut self, ws: &mut Workspace) {
+        let now = Instant::now();
+        let ready: Vec<PaneId> = self
+            .urges
+            .iter()
+            .filter(|(_, urge)| now >= urge.from)
+            .map(|(pane, _)| *pane)
+            .collect();
+        for pane in ready {
+            let agent = ws
+                .agent_pane(pane)
+                .and_then(|agent| Agent::named(&agent.name));
+            let screen = ws
+                .session(pane)
+                .and_then(|session| session.text(false).ok());
+            let keys = agent
+                .zip(screen)
+                .and_then(|(agent, screen)| pytty_read::send_now(agent, &screen));
+            if let Some(keys) = keys {
+                if let Some(urge) = self.urges.remove(&pane) {
+                    let result = press_send_keys(ws, pane, &keys);
+                    self.check(urge.client, result);
+                }
+            } else if self.urges.get(&pane).is_some_and(|urge| now >= urge.until)
+                && let Some(urge) = self.urges.remove(&pane)
+                && urge.asked
+            {
+                self.toast(urge.client, "The agent shows no message that waits");
+            }
+        }
+    }
+
+    fn tick(&mut self, ws: &mut Workspace) {
         self.glides.retain(|pane, last| {
             let now = Instant::now();
             let step = now - std::mem::replace(last, now);
@@ -825,12 +936,16 @@ impl App {
         {
             self.autoscroll = None;
         }
+        self.press_send_now(ws);
         let now = Instant::now();
         if !self.glides.is_empty() {
             self.wake.at(now + GLIDE);
         }
         if self.autoscroll.is_some() {
             self.wake.at(now + SELECTION_AUTOSCROLL_INTERVAL);
+        }
+        if !self.urges.is_empty() {
+            self.wake.at(now + URGE_INTERVAL);
         }
     }
 

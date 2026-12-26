@@ -108,10 +108,10 @@ fn decode(text: &str) -> String {
 }
 
 /// `wasm-unsafe-eval` lets the page compile WebAssembly, not JavaScript from text. The hash is that
-/// of the script in index.html.
+/// of the script in index.html. `blob:` is for the previews of images that the user attaches.
 const POLICY: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' \
                       'sha256-a7+0WWGZtdqhVlHdT6f5drLmX7NRn0wg0sVhfTDyY6A='; \
-                      style-src 'self' 'unsafe-inline'; img-src 'self' data:; \
+                      style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; \
                       frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 
 pub fn respond(

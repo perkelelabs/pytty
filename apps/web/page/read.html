@@ -43,7 +43,6 @@ window.pyttyRead = {
   textSize(percent) { document.body.style.webkitTextSizeAdjust = `${percent}%`; },
   message: (message) => view?.message(message),
   sent: (text) => view?.sent(text),
-  jump: (way) => view?.jump(way),
 };
 document.addEventListener("click", (event) => {
   const link = event.target.closest("a");

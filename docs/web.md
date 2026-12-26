@@ -119,7 +119,10 @@ A phone shows the conversation first, a computer the terminal, and the choice st
   and stays where you are when you scroll up.
 - Floating buttons inside the conversation jump to your previous or next message and back to the newest.
   Older messages load when you scroll up.
-- Each agent response has a Copy button. When the agent is working, the status bar shows a Stop button.
+- Each agent response has a Copy button. When the agent is working, the status bar shows a Stop button
+  and any account limit at or above 70% with its reset time (`↻ 3h31m`).
+- When a message waits while the agent works, a Send Now button (or Ctrl+Enter / Cmd+Enter) presses
+  the keys that the agent names on its screen to read it at once.
 - What the agent does is one line for each step: tap it for the command and its result.
 - When the agent asks something, its answers are buttons. A screen that the page does not know shows below
   the text as it is, so that you see what you answer.
@@ -135,8 +138,8 @@ How it works is in [read.md](read.md).
 
 The button left of the text field on the phone sends photos and files to the machine of the pane. In a desktop
 browser, drop them on a pane, or paste a picture. The page then types their paths in the pane, as the
-apps do for a dropped file, so an agent can read them. Nothing is sent to the program before you press
-Enter.
+apps do for a dropped file, so an agent can read them, and shows a preview toast for attached images
+that opens full-size when clicked. Nothing is sent to the program before you press Enter.
 
 A file can have 100 MB. The files are in `web-files` in the state directory of pytty, or on another
 machine in `pytty/pasted` in the state directory of the user, and are removed after 30 days.

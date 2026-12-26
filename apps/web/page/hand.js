@@ -153,11 +153,13 @@ function grow() {
   field.style.height = `${Math.min(132, field.scrollHeight)}px`;
 }
 
-function submit() {
+function submit(now = false) {
   const text = draft();
   if (text) {
-    send("compose", { pane: S.focus, text, submit: true });
+    send("compose", { pane: S.focus, text, submit: true, now });
     if (readsNow()) readSent(S.focus, text);
+  } else if (now && readsNow()) {
+    send("read_send_now", { pane: S.focus });
   } else press("Enter");
   setDraft("");
 }
@@ -389,7 +391,7 @@ export function startHand() {
   const field = el("textarea.entry", { id: "text", rows: 1, enterKeyHint: "enter", ariaLabel: "Text for the terminal", oninput: changed });
   // The return key of an attached keyboard sends, that of the phone makes a new line.
   field.addEventListener("keydown", (event) => {
-    if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) { event.preventDefault(); submit(); }
+    if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) { event.preventDefault(); submit(true); }
   });
   field.addEventListener("beforeinput", deletes);
   field.addEventListener("beforeinput", typesAtOnce);
@@ -410,7 +412,7 @@ export function startHand() {
     event.preventDefault();
     sendFiles(files);
   });
-  const button = el("button.send", { ariaLabel: "Send", onclick: submit }, icon("go-up"));
+  const button = el("button.send", { ariaLabel: "Send", onclick: () => submit(false) }, icon("go-up"));
   button.addEventListener("mousedown", (event) => event.preventDefault());
   const attach = el("button.attach", { ariaLabel: "Send Files", onclick: () => chooseFiles() }, icon("list-add"));
   $("hand").append(el("div", { id: "keys" }), el("div", { id: "write" }, attach, el("div.field", {}, field, el("span", { id: "hint" })), button));

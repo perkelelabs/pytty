@@ -288,10 +288,17 @@ export class View {
     // An agent that does nothing has read all; an old log can end with some in the queue.
     const queue = this.work ? this.queue.filter((each) => !each.hidden) : [];
     const each = [...queue.map(({ text }) => [text, "Waits"]), ...this.pending.map(({ text }) => [text, "Sent"])];
-    const key = JSON.stringify(each);
+    const key = JSON.stringify([each, !!this.work]);
     if (key === this.waitingKey) return;
     this.waitingKey = key;
-    this.waiting.replaceChildren(...each.map(([text, state]) => this.mine(text, state)));
+    const rows = each.map(([text, state]) => this.mine(text, state));
+    if (each.length && this.work) {
+      rows.push(el("button.send-now", {
+        title: "Send Now (Ctrl+Enter)",
+        onclick: () => this.host.send("read_send_now"),
+      }, "Send Now"));
+    }
+    this.waiting.replaceChildren(...rows);
   }
 
   // What the terminal shows
@@ -333,6 +340,11 @@ export class View {
     if (key === this.statusKey) return;
     this.statusKey = key;
     const full = limits.filter((limit) => limit.used >= 70);
+    const limitNodes = full.length ? el("span.limits", {}, full.map((limit) => {
+      const reset = resetText(limit.reset);
+      return el("span.limit", {}, `${limit.name} ${Math.round(limit.used)}%`,
+        reset ? el("small", { title: `Resets in ${reset}` }, `↻ ${reset}`) : null);
+    })) : null;
     const stop = work && this.host.stop ? el("button.stop", {
       ariaLabel: "Stop", title: "Stop", onclick: (event) => {
         const button = event.currentTarget;
@@ -346,7 +358,7 @@ export class View {
       work ? el("span.dot") : null,
       work ? el("b", {}, work.text) : null,
       work?.about ? el("span.about", {}, work.about) : null,
-      full.length ? el("span.limits", {}, full.map((limit) => `${limit.name} ${Math.round(limit.used)}%`).join(" · ")) : null,
+      limitNodes,
       stop,
     ].filter(Boolean));
     this.status.hidden = !work && !full.length;
@@ -427,6 +439,19 @@ export class View {
 }
 
 const firstLine = (text) => text.replace(/[*#`]/g, "").trim().split("\n")[0];
+
+/** Formats a limit reset value (string duration or Unix seconds) for compact display. */
+function resetText(reset) {
+  if (typeof reset === "string") return reset.trim();
+  if (typeof reset === "number" && Number.isFinite(reset)) {
+    const mins = Math.max(0, Math.round((reset * 1000 - Date.now()) / 60000));
+    if (mins <= 0) return "";
+    if (mins >= 1440) return `${Math.floor(mins / 1440)}d${Math.floor((mins % 1440) / 60)}h`;
+    if (mins >= 60) return `${Math.floor(mins / 60)}h${mins % 60}m`;
+    return `${mins}m`;
+  }
+  return "";
+}
 
 /** What the agent did between two texts: the last steps show, the others after a tap. */
 const SHOWN = 3;

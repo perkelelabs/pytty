@@ -152,10 +152,13 @@ function insert(text) {
 function field(pane, { view, agent }) {
   const area = el("textarea", { rows: 1, placeholder: `Message to ${AGENTS[agent]}`, ariaLabel: `Message to ${AGENTS[agent]}` });
   const resize = () => { area.style.height = "auto"; area.style.height = `${Math.min(200, area.scrollHeight + 2)}px`; };
-  const submit = () => {
-    if (!area.value) return;
+  const submit = (now = false) => {
+    if (!area.value) {
+      if (now) send("read_send_now", { pane });
+      return;
+    }
     if (!connected()) { toast("No connection: send the message again"); return; }
-    send("compose", { pane, text: area.value, submit: true });
+    send("compose", { pane, text: area.value, submit: true, now });
     view.sent(area.value);
     area.value = "";
     resize();
@@ -167,7 +170,7 @@ function field(pane, { view, agent }) {
     if (event.key === "Escape") { event.preventDefault(); press("Escape", 0, null, pane); return; }
     if (event.key !== "Enter" || event.shiftKey) return;
     event.preventDefault();
-    submit();
+    submit(event.ctrlKey || event.metaKey);
   };
   area.addEventListener("paste", (event) => {
     const { text, files } = eventContents(event.clipboardData);
@@ -176,6 +179,6 @@ function field(pane, { view, agent }) {
     sendFiles(files, pane);
   });
   const attach = el("button.attach", { ariaLabel: "Send Files", title: "Send Files", onclick: () => chooseFiles((files) => sendFiles(files, pane)) }, icon("list-add"));
-  const sendBtn = el("button.send", { ariaLabel: "Send", title: "Send", onclick: submit }, icon("go-up"));
+  const sendBtn = el("button.send", { ariaLabel: "Send", title: "Send", onclick: () => submit(false) }, icon("go-up"));
   return el("div.write", {}, el("div.write-box", {}, attach, area, sendBtn));
 }

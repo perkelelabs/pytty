@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 
 use crate::log::{Log, Older};
 use crate::screen::Question;
+pub use crate::screen::{SendKey, SendKeyCode, send_now};
 
 /// How long one question to the machine waits for news.
 const WAIT: Duration = Duration::from_secs(15);
@@ -231,6 +232,12 @@ impl Reader {
             since: Instant::now(),
         });
         step(&mut screen.answer, Some(&question))
+    }
+
+    /// The keys that make the agent read queued messages at once, as its screen names them.
+    pub fn send_now(&self) -> Option<Vec<SendKey>> {
+        let screen = lock(&self.0.screen);
+        screen::send_now(self.0.agent, &screen.text)
     }
 
     /// The page wants what was before the messages that it has.
