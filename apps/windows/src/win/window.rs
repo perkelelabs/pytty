@@ -4180,8 +4180,10 @@ impl Window {
                 }
                 Some(LRESULT(0))
             }
-            WM_QUERYENDSESSION | WM_ENDSESSION => {
-                // Logging off or shutting down: keep the session without asking.
+            // Logging off or shutting down: keep the session without asking. Not when Windows
+            // only asks (WM_QUERYENDSESSION): another program can still stop the shutdown, and
+            // the save leaves the shared sessions.
+            WM_ENDSESSION if wp.0 != 0 => {
                 self.app.save_session();
                 None
             }

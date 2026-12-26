@@ -4194,6 +4194,10 @@ impl Workspace {
     /// notification.
     pub fn poll_events(&mut self) -> Vec<WorkspaceEvent> {
         self.notify_pending.store(false, Ordering::Release);
+        // A session that was left looks like one whose program ended.
+        if self.left_shared_sessions() {
+            return std::mem::take(&mut self.events);
+        }
         self.reap_expired_undo();
         let reloaded = self.reloaded.lock().take();
         if let Some(result) = reloaded {

@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::TcpStream;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
@@ -72,6 +73,10 @@ pub(super) struct Shared {
     /// another member opens one.
     awaits_window: bool,
     count: u64,
+    /// pytty quits and left the sessions ([`Workspace::leave_shared_sessions`]). Its panes have
+    /// none from then on, which must not look as if the user had closed all tabs: nothing is
+    /// polled, saved or told to the other members any more.
+    left: AtomicBool,
 }
 
 /// What the app knows and the config does not ([`Workspace::set_cluster_found`]).
@@ -331,9 +336,16 @@ impl Workspace {
         if !self.is_clustered() {
             return;
         }
+        // Before the first one: a frontend can poll again before the workspace is gone.
+        self.shared.left.store(true, Ordering::Relaxed);
         for state in self.panes.values().filter(|p| self.shares(p.window)) {
             state.session.detach_tyttyy();
         }
+    }
+
+    /// This pytty quits, and the shared sessions go on without it.
+    pub(super) fn left_shared_sessions(&self) -> bool {
+        self.shared.left.load(Ordering::Relaxed)
     }
 
     pub(super) fn shared_reported_title_changed(&self, pane: PaneId) -> bool {
