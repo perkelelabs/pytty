@@ -450,6 +450,7 @@ enum Reply {
     },
     AttachedChanged,
     AgentLog(AgentLog),
+    Control(String),
     Opened {
         window: u32,
     },
@@ -516,6 +517,7 @@ fn decode_reply(tag: u8, body: &[u8]) -> io::Result<Option<Reply>> {
             size: d.u64()?,
             status: d.str()?,
         }),
+        23 => Reply::Control(d.str()?),
         110 => Reply::Stream(d.u32()?, StreamEvent::Data(d.bytes()?)),
         111 => Reply::Stream(d.u32()?, StreamEvent::Credit(d.u32()?)),
         112 => Reply::Stream(d.u32()?, StreamEvent::End(d.opt_str()?)),
@@ -839,11 +841,6 @@ impl TyttyyConnection {
 
     pub fn host(&self) -> &str {
         &self.host
-    }
-
-    /// What connects to the host ([`Self::connect`]).
-    pub fn transport(&self) -> &[String] {
-        &self.transport
     }
 
     pub fn is_connected(&self) -> bool {

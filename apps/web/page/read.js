@@ -3,6 +3,7 @@
 // web view of an app. The messages are those of crates/pytty-read.
 
 import { el, icon } from "./dom.js";
+import { Box } from "./box.js";
 import { codeBlock, markdown, shortPath } from "./markdown.js";
 
 const NOTES = {
@@ -37,12 +38,13 @@ export class View {
     this.live = el("div.live", { role: "status" });
     this.note = el("div.note-top", { hidden: true });
     this.older = el("div.older", { hidden: true }, "Loading older messages…");
-    this.content = el("div.content", {}, this.older, this.note, this.list, this.waiting, this.live);
+    this.box = new Box(host, () => this.settle());
+    this.content = el("div.content", {}, this.older, this.note, this.list, this.waiting, this.live, this.box.questions);
     this.scroller = el("div.scroller", { tabIndex: -1 }, this.content);
     this.end = el("button.newest", { hidden: true, ariaLabel: "To the Newest", title: "To the Newest", onclick: () => this.toEnd(true) },
       icon("go-bottom"), el("span"));
     this.status = el("div.status", { hidden: true });
-    this.element = el("section.read", { ariaLabel: "Conversation" }, this.scroller, this.end, this.status);
+    this.element = el("section.read", { ariaLabel: "Conversation" }, this.box.bar, this.scroller, this.end, this.status);
     // At the newest: what is new keeps the view there.
     this.sticks = true;
     this.state = null;
@@ -72,8 +74,14 @@ export class View {
   close() { this.sizes.disconnect(); this.element.remove(); clearTimeout(this.timer); }
 
   message(message) {
-    this[{ read: "news", read_older: "olderNews", read_status: "statusNews", read_text: "textNews" }[message.t]]?.(message);
+    this[{ read: "news", read_older: "olderNews", read_status: "statusNews", read_text: "textNews", read_box: "boxNews", read_box_done: "boxDone" }[message.t]]?.(message);
   }
+
+  boxNews({ box }) {
+    if (this.box.draw(box)) this.toEnd(false);
+  }
+
+  boxDone({ problem }) { this.box.done(problem); }
 
   // What is new
 
