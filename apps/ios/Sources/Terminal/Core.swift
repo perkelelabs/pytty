@@ -231,7 +231,7 @@ final class Core {
         guard window != 0 else { return agents }
         withUnsafeMutablePointer(to: &agents) { sink in
             pytty_app_agents_list(handle, window, { userdata, row in
-                guard let userdata, let row = row?.pointee, row.kind == PYTTY_AGENT_ROW_KIND_AGENT else { return }
+                guard let userdata, let row = row?.pointee, row.kind == PY_TTY_AGENT_ROW_KIND_AGENT else { return }
                 userdata.assumingMemoryBound(to: [Agent].self).pointee.append(
                     Agent(pane: row.pane, space: row.space, title: String(cString: row.title ?? row.heading),
                           name: String(cString: row.subtitle), state: Core.state(row.state)))
