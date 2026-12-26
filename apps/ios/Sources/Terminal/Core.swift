@@ -40,12 +40,16 @@ final class Core {
         setenv("XDG_CONFIG_HOME", support.path, 1)
         let config = support.appending(path: "pytty/config.toml")
         if let text = try? String(contentsOf: config, encoding: .utf8) {
+            var new = text
+            #if PYTTY_VM
             // The name that the first version gave.
             let old = "name = \"iphone\"\ntransport = [\"unix\""
-            var new = text.replacing(old, with: "name = \"\(Self.machine)\"\ntransport = [\"unix\"")
+            new = new.replacing(old, with: "name = \"\(Self.machine)\"\ntransport = [\"unix\"")
+            #endif
             if !new.contains("[cluster]") { new = Self.cluster + new }
             if new != text { try? new.write(to: config, atomically: true, encoding: .utf8) }
         } else {
+            #if PYTTY_VM
             let text = Self.cluster + """
                 [font]
                 size = 12
@@ -59,6 +63,16 @@ final class Core {
                 transport = ["unix", "\(VirtualMachine.socket)"]
 
                 """
+            #else
+            let text = Self.cluster + """
+                [font]
+                size = 12
+
+                [restore]
+                enabled = false
+
+                """
+            #endif
             try? FileManager.default.createDirectory(at: config.deletingLastPathComponent(), withIntermediateDirectories: true)
             try? text.write(to: config, atomically: true, encoding: .utf8)
         }
@@ -199,7 +213,11 @@ final class Core {
                     Machine(id: String(cString: id), name: String(cString: row.name), link: row.link, state: Core.state(row.state)))
             }, sink)
         }
+        #if PYTTY_VM
         return machines
+        #else
+        return machines.filter { !$0.isOwn }
+        #endif
     }
 
     /// Types a command as from the keyboard. The shell reads it when it is ready.

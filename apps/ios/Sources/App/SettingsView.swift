@@ -2,10 +2,12 @@ import SwiftUI
 
 struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
+    #if PYTTY_VM
     @State private var memory = Preferences.memory
     @State private var cores = Preferences.cores
     @State private var jit = Preferences.jit
     @State private var background = Preferences.background
+    #endif
     @State private var agent = Preferences.agent
     @State private var deviceName = Preferences.deviceName
     @State private var asksLogout = false
@@ -24,6 +26,7 @@ struct SettingsView: View {
                             .autocorrectionDisabled()
                     }
                 }
+                #if PYTTY_VM
                 Section {
                     Toggle("Run in the Background", isOn: $background)
                 } footer: {
@@ -46,6 +49,7 @@ struct SettingsView: View {
                         SystemImageView().navigationTitle("System").navigationBarTitleDisplayMode(.inline)
                     }
                 }
+                #endif
                 Section {
                     NavigationLink("Licenses") {
                         ScrollView { Text(Self.licenses).font(.caption).padding().textSelection(.enabled) }
@@ -58,6 +62,7 @@ struct SettingsView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .onChange(of: agent) { _, value in Preferences.agent = value.isEmpty ? "claude" : value }
+            #if PYTTY_VM
             .onChange(of: memory) { _, value in Preferences.memory = value }
             .onChange(of: cores) { _, value in Preferences.cores = value }
             .onChange(of: jit) { _, value in Preferences.jit = value }
@@ -65,6 +70,7 @@ struct SettingsView: View {
                 Preferences.background = value
                 KeepAlive.shared.updateForLinux()
             }
+            #endif
         }
     }
 
@@ -80,7 +86,9 @@ struct SettingsView: View {
             if tailnet.isRunning {
                 LabeledContent("Account", value: tailnet.status.login)
                 LabeledContent("Address", value: tailnet.status.address)
+                #if PYTTY_VM
                 NavigationLink("Devices That Can Connect", value: AppModel.SettingsPage.devices)
+                #endif
                 Button("Log Out", role: .destructive) { asksLogout = true }
                     .confirmationDialog("Log out of Tailscale?", isPresented: $asksLogout, titleVisibility: .visible) {
                         Button("Log Out", role: .destructive) { tailnet.logout() }

@@ -1,0 +1,46 @@
+import Foundation
+
+/// What the settings screen changes.
+enum Preferences {
+    private static let store = UserDefaults.standard
+
+    #if PYTTY_VM
+    static var memory: Int {
+        get { store.object(forKey: "memory") as? Int ?? defaultMemory }
+        set { store.set(newValue, forKey: "memory") }
+    }
+    static var cores: Int {
+        get { store.object(forKey: "cores") as? Int ?? min(4, ProcessInfo.processInfo.activeProcessorCount) }
+        set { store.set(newValue, forKey: "cores") }
+    }
+    static var jit: Bool {
+        get { store.object(forKey: "jit") as? Bool ?? true }
+        set { store.set(newValue, forKey: "jit") }
+    }
+    static var background: Bool {
+        get { store.object(forKey: "background") as? Bool ?? true }
+        set { store.set(newValue, forKey: "background") }
+    }
+    #endif
+    /// The name of the phone in the tailnet and for the other pyttys.
+    static var deviceName: String {
+        get { store.string(forKey: "deviceName") ?? "iphone" }
+        set { store.set(newValue, forKey: "deviceName") }
+    }
+    /// The command of New Agent.
+    static var agent: String {
+        get { store.string(forKey: "agent") ?? "claude" }
+        set { store.set(newValue, forKey: "agent") }
+    }
+
+    #if PYTTY_VM
+    /// Half of what iOS lets the app use, in whole GiB, from 1 to 4.
+    private static var defaultMemory: Int {
+        #if targetEnvironment(simulator)
+        return 2048
+        #else
+        return min(4, max(1, Int(os_proc_available_memory() >> 31))) * 1024
+        #endif
+    }
+    #endif
+}

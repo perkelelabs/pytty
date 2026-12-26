@@ -71,7 +71,9 @@ final class Tailnet: NSObject {
         log = URL.cachesDirectory.appending(path: "tailnet.log").path
         #endif
         tailnet_start(directory.path, Preferences.deviceName, control, log, Self.changed)
+        #if PYTTY_VM
         tailnet_listen(TerminalServer.port, pytty_device_allowed, TerminalServer.accept)
+        #endif
         tailnet_listen(9091, pytty_device_allowed, Self.accept)
         network = Task { [weak self] in
             var old: NWPath?

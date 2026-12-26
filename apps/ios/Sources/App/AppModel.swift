@@ -98,6 +98,7 @@ final class AppModel {
     }
 
     private func openTab(on machine: String, in space: Core.Space?, agent: Bool) async {
+        #if PYTTY_VM
         if machine == Core.machine, VirtualMachine.shared.state != .running {
             isWaitingForLinux = true
             VirtualMachine.shared.start()
@@ -107,12 +108,18 @@ final class AppModel {
                 try? await Task.sleep(for: .milliseconds(100))
             }
         }
+        #endif
         // The first connection to another computer.
         for _ in 0..<100 where machines.first(where: { $0.id == machine })?.link == PY_TTY_MACHINE_LINK_CONNECTING {
             try? await Task.sleep(for: .milliseconds(100))
         }
+        #if PYTTY_VM
         // `tyttyy` in the Linux answers a moment after the start, and later on a busy phone.
-        for _ in 0..<(machine == Core.machine ? 150 : 1) {
+        let attempts = machine == Core.machine ? 150 : 1
+        #else
+        let attempts = 1
+        #endif
+        for _ in 0..<attempts {
             if Task.isCancelled { return }
             if open(on: machine, in: space) {
                 isWaitingForLinux = false
@@ -462,9 +469,11 @@ final class AppModel {
                     _ = Tailnet.shared.status.devices.first { $0.name == parts[1] }?.allow(parts[0] == "allow")
                 case "login": Tailnet.shared.login()
                 case "logout": Tailnet.shared.logout()
+                #if PYTTY_VM
                 case "vm-stop": VirtualMachine.shared.stop()
                 case "vm-start": newTab(on: Core.machine)
                 case "vm-download": if let url = URL(string: parts[1]) { SystemImage.shared.download(url) }
+                #endif
                 case "wait": try? await Task.sleep(for: .seconds(Double(parts[1]) ?? 1))
                 default: NSLog("unknown step \(step)")
                 }

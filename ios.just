@@ -32,3 +32,18 @@ ui-test *tests:
 [macos]
 install phone: (build "device")
     xcrun devicectl device install app --device "$1" apps/ios/build/Products/Release-iphoneos/PyTTY.app
+
+# Unsigned device build and bundle compliance checks for the remote/Tailnet-only PyTTYStore target
+[macos]
+store-check:
+    apps/ios/scripts/testflight.sh check
+
+# Signed Release archive of the remote/Tailnet-only PyTTYStore target
+[macos]
+archive:
+    apps/ios/scripts/testflight.sh archive
+
+# Archive and upload the remote/Tailnet-only PyTTYStore target to TestFlight / App Store Connect
+[macos]
+testflight:
+    apps/ios/scripts/testflight.sh upload

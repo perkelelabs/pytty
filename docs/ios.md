@@ -187,6 +187,21 @@ DEVELOPMENT_TEAM = ABCDE12345
 `PYTTY_ENTITLEMENTS = PyTTY.entitlements` in the same file asks for more memory. The provisioning
 profile must have these entitlements.
 
+## TestFlight (remote/Tailnet-only build)
+
+The `PyTTYStore` target builds the app without QEMU, StikDebug, the embedded Linux, or the silent
+audio background mode so it can be distributed through External TestFlight and the App Store. It
+connects to other computers in the user's tailnet that have `[cluster]` enabled.
+
+```sh
+just ios store-check   # unsigned device build + bundle checks (no QEMU, no UIBackgroundModes, PrivacyInfo.xcprivacy)
+just ios archive       # signed Release archive -> apps/ios/build/PyTTYStore.xcarchive
+just ios testflight    # archive + upload to App Store Connect / TestFlight
+```
+
+Set `BUILD_NUMBER`, `PYTTY_TEAM_ID`, and `PYTTY_BUNDLE_ID` as needed. For non-interactive signing and
+upload, set `ASC_KEY_PATH`, `ASC_KEY_ID`, and `ASC_ISSUER_ID` to an App Store Connect API team key.
+
 ## Test in the simulator
 
 The simulator needs no window: `xcrun simctl` starts the app and takes the screenshots. Debug

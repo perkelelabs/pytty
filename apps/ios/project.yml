@@ -22,6 +22,8 @@ targets:
     sources:
       - Sources
       - Assets.xcassets
+      - path: PrivacyInfo.xcprivacy
+        buildPhase: resources
       # The render thread and the layout model are those of the Mac app.
       - path: ../macos/Sources/PyTTY/Terminal/RenderThread.swift
         group: Shared
@@ -72,9 +74,66 @@ targets:
         ITSAppUsesNonExemptEncryption: false
     settings:
       base:
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) PYTTY_VM"
         PRODUCT_BUNDLE_IDENTIFIER: $(PYTTY_BUNDLE_ID)
         CODE_SIGN_ENTITLEMENTS: $(PYTTY_ENTITLEMENTS)
         SWIFT_OBJC_BRIDGING_HEADER: Sources/Bridge.h
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        HEADER_SEARCH_PATHS: $(SRCROOT)/tailnet
+        LIBRARY_SEARCH_PATHS: $(SRCROOT)/build/tailnet/$(PLATFORM_NAME)
+        OTHER_LDFLAGS: ["-lc++", "-lz", "-ltailnet", "-lresolv"]
+  # Remote/Tailnet-only build for App Store / TestFlight (no QEMU, StikDebug, or audio keep-alive).
+  PyTTYStore:
+    type: application
+    platform: iOS
+    sources:
+      - Sources/App
+      - Sources/Terminal
+      - Sources/Tailnet/Tailnet.swift
+      - Assets.xcassets
+      - path: PrivacyInfo.xcprivacy
+        buildPhase: resources
+      - path: ../macos/Sources/PyTTY/Terminal/RenderThread.swift
+        group: Shared
+      - path: ../macos/Sources/PyTTYModel/Layout.swift
+        group: Shared
+      - path: ../../docs/licenses.md
+        buildPhase: resources
+        group: Shared
+      - path: ../web/page
+        type: folder
+        buildPhase: resources
+        group: Shared
+    dependencies:
+      - framework: build/PyTTYCore.xcframework
+        embed: false
+      - sdk: Metal.framework
+      - sdk: QuartzCore.framework
+      - sdk: CoreText.framework
+      - sdk: AuthenticationServices.framework
+      - sdk: Security.framework
+    info:
+      path: build/StoreInfo.plist
+      properties:
+        CFBundleDisplayName: PyTTY
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        CADisableMinimumFrameDurationOnPhone: true
+        UISupportedInterfaceOrientations: *orientations
+        UISupportedInterfaceOrientations~ipad: *orientations
+        NSLocalNetworkUsageDescription: PyTTY connects to your other computers directly when they are near.
+        NSAppTransportSecurity: { NSAllowsLocalNetworking: true }
+        ITSAppUsesNonExemptEncryption: false
+    settings:
+      base:
+        PRODUCT_NAME: PyTTY
+        PRODUCT_BUNDLE_IDENTIFIER: $(PYTTY_BUNDLE_ID)
+        CODE_SIGN_ENTITLEMENTS: ""
+        SWIFT_OBJC_BRIDGING_HEADER: Sources/StoreBridge.h
         MARKETING_VERSION: "0.1.0"
         CURRENT_PROJECT_VERSION: "1"
         TARGETED_DEVICE_FAMILY: "1,2"
@@ -99,6 +158,9 @@ targets:
 schemes:
   PyTTY:
     build: { targets: { PyTTY: all } }
+  PyTTYStore:
+    build: { targets: { PyTTYStore: all } }
+    archive: { config: Release }
   UITests:
     build: { targets: { UITests: [test] } }
     test: { targets: [UITests] }

@@ -36,6 +36,17 @@ struct MachinesView: View {
                         }
                     }
                     TailnetSection()
+                    #if !PYTTY_VM
+                    if model.machines.isEmpty, Tailnet.shared.isRunning {
+                        Section {
+                            ContentUnavailableView(
+                                "No Computers Found",
+                                systemImage: "desktopcomputer",
+                                description: Text("PyTTY shows your computers on the same Tailscale network that have [cluster] enabled.")
+                            )
+                        }
+                    }
+                    #endif
                 }
                 .listSectionSpacing(.compact)
                 .onAppear { reader.scrollTo(model.activeTab?.id, anchor: .center) }
@@ -158,7 +169,9 @@ private struct MachineHeader: View {
     }
 
     private var note: String? {
+        #if PYTTY_VM
         if machine.isOwn { return VirtualMachine.shared.state == .running ? nil : "Off" }
+        #endif
         return switch machine.link {
         case PY_TTY_MACHINE_LINK_OFFLINE: "Offline"
         case PY_TTY_MACHINE_LINK_REFUSED: "Refused"

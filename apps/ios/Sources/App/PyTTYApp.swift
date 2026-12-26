@@ -19,25 +19,33 @@ struct PyTTYApp: App {
         .onChange(of: phase, initial: true) { _, phase in
             switch phase {
             case .active:
+                #if PYTTY_VM
                 SystemImage.shared.proxy = { Tailnet.shared.proxy }
+                #endif
                 AppModel.shared.start()
                 Tailnet.shared.resume()
                 if let asleepSince { Tailnet.shared.wake(after: Date().timeIntervalSince(asleepSince)) }
                 asleepSince = nil
+                #if PYTTY_VM
                 if !Preferences.background { Ports.shared.reopen() }
+                #endif
             case .background:
                 asleepSince = Date()
             default: break
             }
             AppModel.shared.activeChanged(phase == .active)
         }
+        #if PYTTY_VM
         .onChange(of: VirtualMachine.shared.state == .running) { _, _ in KeepAlive.shared.updateForLinux() }
+        #endif
     }
 }
 
 struct MainView: View {
     @Environment(\.colorScheme) private var scheme
+    #if PYTTY_VM
     private let machine = VirtualMachine.shared
+    #endif
     @Bindable private var model = AppModel.shared
 
     var body: some View {
@@ -62,6 +70,7 @@ struct MainView: View {
     }
 
     @ViewBuilder private var screen: some View {
+        #if PYTTY_VM
         if model.isWaitingForLinux {
             StartView(machine: machine)
         } else if model.activeTab != nil, let space = model.activeSpace {
@@ -81,6 +90,19 @@ struct MainView: View {
         } else {
             MachinesView(model: model, isSheet: false)
         }
+        #else
+        if model.activeTab != nil, let space = model.activeSpace {
+            VStack(spacing: 0) {
+                TabBar(model: model, space: space)
+                TerminalPager(space: space)
+                    .overlay(alignment: .top) { OfflineNote(machine: model.activeMachine) }
+            }
+            // The host of the terminal follows the keyboard itself.
+            .ignoresSafeArea(.keyboard)
+        } else {
+            MachinesView(model: model, isSheet: false)
+        }
+        #endif
     }
 }
 
@@ -121,6 +143,7 @@ private struct OfflineNote: View {
     }
 }
 
+#if PYTTY_VM
 /// The servers in the Linux, to open in the browser.
 private struct PortsMenu: View {
     @Environment(\.openURL) private var openURL
@@ -136,6 +159,7 @@ private struct PortsMenu: View {
             .accessibilityLabel("Servers")
     }
 }
+#endif
 
 /// The machine and space on the screen, their tabs, and what makes a new one.
 private struct TabBar: View {
@@ -179,7 +203,9 @@ private struct TabBar: View {
             NewMenu(model: model, machine: space.machine, space: space) {
                 Image(systemName: "plus").frame(width: 40, height: 36)
             }
+            #if PYTTY_VM
             if space.machine == Core.machine, !Ports.shared.open.isEmpty { PortsMenu() }
+            #endif
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
@@ -248,6 +274,7 @@ private struct TabHighlight: View {
     }
 }
 
+#if PYTTY_VM
 /// What the screen shows until Linux answers, and when it stops.
 private struct StartView: View {
     let machine: VirtualMachine
@@ -312,3 +339,4 @@ private struct StartView: View {
         .frame(maxWidth: .infinity)
     }
 }
+#endif
