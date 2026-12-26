@@ -3,8 +3,9 @@
 # app and the daemon get new files by a rename, and build-info names the version. The notice
 # shows in each window, the hotkey window too. "Relaunch to Update" runs `execv`: the same
 # process starts again (restart-update.before-relaunch.png before it). After it the window
-# and the hotkey window are back with their screens, the same `sleep` processes run, the
-# daemon has the same PID and runs the new file, the app has the same PID, and no notice
+# and the hotkey window are back with their screens, the same `sleep` processes run, what
+# keeps them (tyttyy in a package, else the pty daemon) has the same PIDs and the app talks to
+# the new file of it (docker/keeper.sh), the app has the same PID, and no notice
 # shows. docker/package-test.sh runs it with the installed package. Checks print
 # "restart-update-check <name>: ok|FAIL", after the relaunch
 # "restart-update-restarted-check <name>: ok|FAIL".
@@ -17,7 +18,7 @@ gaction app.toggle-quick-terminal
 expect-quick quick-shown visible
 in-quick type clear; echo "quick-$((50+5))"; sleep 700\n
 in-quick expect quick-55
-exec sleep 0.5; echo $PPID > /tmp/restart-app; pgrep -x sleep | sort > /tmp/restart-sleeps; pgrep -x pytty-ptyd > /tmp/restart-daemon; cat /tmp/restart-sleeps /tmp/restart-daemon >&2
+exec sleep 0.5; echo $PPID > /tmp/restart-app; pgrep -x sleep | sort > /tmp/restart-sleeps; cat /tmp/restart-sleeps >&2; /src/docker/keeper.sh save
 check-update
 notice no-notice hidden
 exec /src/docker/install-build.sh git-restart-test
@@ -34,6 +35,6 @@ in-quick check-text quick-marker quick-55
 notice no-notice hidden
 in-quick notice quick-no-notice hidden
 exec [ "$(pgrep -x sleep | sort)" = "$(cat /tmp/restart-sleeps)" ] && echo "restart-update-restarted-check programs: ok" >&2 || echo "restart-update-restarted-check programs: FAIL ($(pgrep -x sleep | tr '\n' ' '))" >&2
-exec d=$(cat /tmp/restart-daemon); e=$(readlink /proc/$d/exe); [ -n "$d" ] && [ -e "$e" ] && [ "$(stat -L -c %i /proc/$d/exe)" = "$(stat -c %i "$e")" ] && echo "restart-update-restarted-check daemon: ok ($d $e)" >&2 || echo "restart-update-restarted-check daemon: FAIL ($d $e; now $(pgrep -x pytty-ptyd))" >&2
+exec /src/docker/keeper.sh check restart-update-restarted-check
 exec [ "$(cat /tmp/restart-app)" = "$PPID" ] && echo "restart-update-restarted-check same-process: ok" >&2 || echo "restart-update-restarted-check same-process: FAIL ($(cat /tmp/restart-app) $PPID)" >&2
 exec /src/docker/install-build.sh --remove

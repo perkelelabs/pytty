@@ -23,7 +23,7 @@ Each milestone ends with every platform building and the verification in
   instant replay, badges, command palette, CLI/IPC scripting
 
 ## M4: P2 and polish
-- Programs outlive the app (`restore.processes`, the pty daemon `pytty-ptyd`): done on
+- Programs outlive the app (`restore.processes`, `tyttyy` or the pty daemon `pytty-ptyd`): done on
   macOS and Linux, the Flatpak included. Known gaps: Windows (ConPTY; programs end with
   the app), and on macOS a privacy prompt (TCC) of a program in the daemon was not observed
   (the responsible process is PyTTY, see docs/macos.md)

@@ -25,6 +25,17 @@ with_bus() {
     fi
 }
 
+# Bash leaves the pipe of a `>(tee)` open in the program too, as 63 or a lower number. What
+# outlives the app (tyttyy) would inherit it, and who reads the output of this script would wait
+# for that.
+without_other_files() (
+    for fd in /proc/"$BASHPID"/fd/*; do
+        fd="${fd##*/}"
+        ((fd <= 2 || fd == 255)) || eval "exec $fd>&-"
+    done
+    "$@"
+)
+
 if [[ -n "${PYTTY_FLATPAK:-}" ]]; then
     # The installed Flatpak: its environment and writable paths have to be passed in. As in
     # a desktop session, the services of the bus get the display (the Flatpak portal starts
@@ -46,7 +57,7 @@ if [[ -n "${PYTTY_FLATPAK:-}" ]]; then
         done
     fi
 else
-    PYTTY_SCREENSHOT="$out" with_bus timeout 90 ${gtk_libs[@]+"${gtk_libs[@]}"} "$app" \
+    PYTTY_SCREENSHOT="$out" without_other_files with_bus timeout 90 ${gtk_libs[@]+"${gtk_libs[@]}"} "$app" \
         2> >(tee -a /tmp/pytty.log >&2)
 fi
 test -s "$out"
@@ -61,6 +72,6 @@ if [[ -n "${PYTTY_DEBUG_SCRIPT2:-}" ]]; then
         suffix=relaunch
         [[ "$run" == 1 ]] || suffix="relaunch$run"
         PYTTY_DEBUG_SCRIPT="$PYTTY_DEBUG_SCRIPT2" PYTTY_SCREENSHOT="${out%.png}-$suffix.png" \
-            with_bus timeout 90 ${gtk_libs[@]+"${gtk_libs[@]}"} "$app" 2> >(tee -a /tmp/pytty.log >&2)
+            without_other_files with_bus timeout 90 ${gtk_libs[@]+"${gtk_libs[@]}"} "$app" 2> >(tee -a /tmp/pytty.log >&2)
     done
 fi
