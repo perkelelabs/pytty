@@ -466,6 +466,14 @@ impl From<ProgramError> for io::Error {
     }
 }
 
+/// Ordered event returned by [`PtyReader::read_or_resize`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadEvent {
+    Data(usize),
+    Resize(PtySize),
+    Eof,
+}
+
 /// Blocking reader for the child's output. Returns `Ok(0)` once the terminal is closed.
 ///
 /// On Unix the PTY is non-blocking underneath (so [`PtyWriter::try_write`] never waits);
@@ -504,6 +512,17 @@ impl PtyReader {
             #[cfg(unix)]
             remote: None,
             tyttyy: Some(reader),
+        }
+    }
+
+    /// Reads the next output bytes or an in-band resize event (for `tyttyy` streams).
+    pub fn read_or_resize(&mut self, buf: &mut [u8]) -> io::Result<ReadEvent> {
+        if let Some(reader) = &mut self.tyttyy {
+            return reader.read_or_resize(buf);
+        }
+        match self.read(buf)? {
+            0 => Ok(ReadEvent::Eof),
+            n => Ok(ReadEvent::Data(n)),
         }
     }
 

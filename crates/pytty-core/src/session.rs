@@ -9,7 +9,6 @@
 //! input and to capture render state in [`Session::fill_frame`].
 
 use std::collections::{HashMap, HashSet};
-use std::io::Read;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -4049,9 +4048,13 @@ impl Pipeline {
     fn read_loop(self: Arc<Self>, mut reader: PtyReader) {
         let mut buf = vec![0u8; READ_BUFFER];
         loop {
-            let n = match reader.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => n,
+            let n = match reader.read_or_resize(&mut buf) {
+                Ok(pytty_pty::ReadEvent::Eof) => break,
+                Ok(pytty_pty::ReadEvent::Resize(size)) => {
+                    self.apply_stream_resize(size);
+                    continue;
+                }
+                Ok(pytty_pty::ReadEvent::Data(n)) => n,
                 Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(_) => break,
             };
@@ -4066,6 +4069,26 @@ impl Pipeline {
         self.more.notify_all();
         if !parser_finishes {
             self.shared.finish_reading();
+        }
+    }
+
+    /// Resize the local VT in stream order after any buffered bytes finish parsing.
+    fn apply_stream_resize(&self, size: PtySize) {
+        let mut backlog = self.backlog.lock();
+        while backlog.thread && !backlog.data.is_empty() {
+            self.more.notify_one();
+            self.room.wait(&mut backlog);
+        }
+        drop(backlog);
+        let _parser = self.parser.lock();
+        let mut vt = self.shared.vt.lock();
+        let cur = vt.size();
+        let cols = size.cols.max(1);
+        let rows = size.rows.max(1);
+        if (cur.cols, cur.rows) != (cols, rows) {
+            let _ = vt.resize(GridSize { cols, rows, ..cur });
+            drop(vt);
+            self.shared.mark_dirty();
         }
     }
 
@@ -5082,5 +5105,27 @@ mod tests {
         assert_eq!(*session.sent_size.lock(), Some(grid));
         session.reclaim_size();
         assert_eq!(*session.sent_size.lock(), Some(grid));
+    }
+
+    #[test]
+    fn apply_stream_resize_updates_vt_before_wide_output() {
+        let shared = Arc::new(Shared::new(Vt::new(100, 30).unwrap(), None));
+        let (input, _rx) = Input::queued();
+        let pipeline = Pipeline::new(shared.clone(), input, None);
+
+        pipeline.apply_stream_resize(PtySize {
+            cols: 125,
+            rows: 58,
+            cell_width: 0,
+            cell_height: 0,
+        });
+        assert_eq!(shared.vt.lock().size().cols, 125);
+        assert_eq!(shared.vt.lock().size().rows, 58);
+
+        let line = "a".repeat(125);
+        pipeline.parse(line.as_bytes());
+        let text = shared.vt.lock().text(false).unwrap();
+        let first_line = text.lines().next().unwrap_or("");
+        assert_eq!(first_line.len(), 125);
     }
 }

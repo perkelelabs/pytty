@@ -63,10 +63,14 @@ impl Answers<'_> {
                 return Ok(found);
             }
             let mut st = self.bridge.state.lock();
-            let chunk = st
-                .initial_replay
-                .pop_front()
-                .or_else(|| st.chunks.pop_front());
+            let chunk = st.initial_replay.pop_front().or_else(|| {
+                loop {
+                    match st.chunks.pop_front()? {
+                        super::StreamItem::Data(data) => break Some(data),
+                        super::StreamItem::Resize(_) => continue,
+                    }
+                }
+            });
             if let Some(chunk) = chunk {
                 self.unread.extend(chunk);
             } else if st.eof {

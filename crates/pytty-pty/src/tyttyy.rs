@@ -586,9 +586,14 @@ impl Drop for TransportProc {
 const SUMMARY_REFRESH_TTL: Duration = Duration::from_millis(500);
 const PROC_INFO_TTL: Duration = Duration::from_millis(250);
 
+pub(crate) enum StreamItem {
+    Data(Vec<u8>),
+    Resize(PtySize),
+}
+
 struct SessionStreamState {
     initial_replay: VecDeque<Vec<u8>>,
-    chunks: VecDeque<Vec<u8>>,
+    chunks: VecDeque<StreamItem>,
     eof: bool,
     offset: u64,
     echo_enabled: bool,
@@ -641,8 +646,9 @@ impl SessionBridge {
     /// Shows `text` in the terminal, after what the program wrote.
     fn note(&self, text: &str) {
         let mut st = self.state.lock();
-        st.chunks
-            .push_back(format!("\r\n\x1b[2m[{text}]\x1b[0m\r\n").into_bytes());
+        st.chunks.push_back(StreamItem::Data(
+            format!("\r\n\x1b[2m[{text}]\x1b[0m\r\n").into_bytes(),
+        ));
         self.cv.notify_all();
     }
 
@@ -1244,11 +1250,28 @@ impl TyttyyConnection {
                         .next_seq
                         .fetch_max(ack.saturating_add(1), Ordering::Relaxed);
                     st.offset = offset;
-                    if let Some(snap) = snapshot {
-                        st.chunks.push_back(snap);
+                    let has_replay =
+                        snapshot.as_ref().is_some_and(|s| !s.is_empty()) || !replay.is_empty();
+                    let server_sized = server_size.cols > 0 && server_size.rows > 0;
+                    if has_replay && server_sized {
+                        // Parse the snapshot at the server's grid size before reflowing.
+                        st.chunks.push_back(StreamItem::Resize(server_size));
+                    }
+                    if let Some(snap) = snapshot
+                        && !snap.is_empty()
+                    {
+                        st.chunks.push_back(StreamItem::Data(snap));
                     }
                     if !replay.is_empty() {
-                        st.chunks.push_back(replay);
+                        st.chunks.push_back(StreamItem::Data(replay));
+                    }
+                    if eff_role == Role::Writer
+                        && let Some(size) = push_size
+                        && size.cols > 0
+                        && size.rows > 0
+                        && server_size != size
+                    {
+                        st.chunks.push_back(StreamItem::Resize(size));
                     }
                     st.unacked_inputs.retain(|input| input.seq > ack);
                     let replay_inputs = st.unacked_inputs.iter().cloned().collect();
@@ -1307,7 +1330,7 @@ impl TyttyyConnection {
                     st.unacked_inputs.retain(|input| input.seq > input_ack);
                 }
                 if !data.is_empty() {
-                    st.chunks.push_back(data);
+                    st.chunks.push_back(StreamItem::Data(data));
                 }
                 b.cv.notify_all();
                 // A failed send looks at the state of each session.
@@ -1338,7 +1361,12 @@ impl TyttyyConnection {
                 st.echo_enabled = echo_enabled;
                 st.server_size = size;
                 st.size = size;
-                st.chunks.push_back(snapshot);
+                if size.cols > 0 && size.rows > 0 {
+                    st.chunks.push_back(StreamItem::Resize(size));
+                }
+                if !snapshot.is_empty() {
+                    st.chunks.push_back(StreamItem::Data(snapshot));
+                }
                 b.cv.notify_all();
                 // A failed send looks at the state of each session.
                 drop(st);
@@ -1821,33 +1849,47 @@ pub(crate) struct TyttyyReader {
     pos: usize,
 }
 
-impl Read for TyttyyReader {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+impl TyttyyReader {
+    pub(crate) fn read_or_resize(&mut self, buf: &mut [u8]) -> io::Result<crate::ReadEvent> {
         if self.pos < self.current.len() {
             let n = (self.current.len() - self.pos).min(buf.len());
             buf[..n].copy_from_slice(&self.current[self.pos..self.pos + n]);
             self.pos += n;
-            return Ok(n);
+            return Ok(crate::ReadEvent::Data(n));
         }
         let mut st = self.bridge.state.lock();
         loop {
-            if let Some(chunk) = st
+            let item = st
                 .initial_replay
                 .pop_front()
-                .or_else(|| st.chunks.pop_front())
-            {
-                self.current = chunk;
-                self.pos = 0;
-                drop(st);
-                let n = self.current.len().min(buf.len());
-                buf[..n].copy_from_slice(&self.current[..n]);
-                self.pos = n;
-                return Ok(n);
+                .map(StreamItem::Data)
+                .or_else(|| st.chunks.pop_front());
+            match item {
+                Some(StreamItem::Resize(size)) => return Ok(crate::ReadEvent::Resize(size)),
+                Some(StreamItem::Data(chunk)) => {
+                    self.current = chunk;
+                    self.pos = 0;
+                    drop(st);
+                    let n = self.current.len().min(buf.len());
+                    buf[..n].copy_from_slice(&self.current[..n]);
+                    self.pos = n;
+                    return Ok(crate::ReadEvent::Data(n));
+                }
+                None if st.eof => return Ok(crate::ReadEvent::Eof),
+                None => self.bridge.cv.wait(&mut st),
             }
-            if st.eof {
-                return Ok(0);
+        }
+    }
+}
+
+impl Read for TyttyyReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        loop {
+            match self.read_or_resize(buf)? {
+                crate::ReadEvent::Data(n) => return Ok(n),
+                crate::ReadEvent::Resize(_) => continue,
+                crate::ReadEvent::Eof => return Ok(0),
             }
-            self.bridge.cv.wait(&mut st);
         }
     }
 }
@@ -2139,5 +2181,67 @@ impl TyttyyChild {
         }
         self.bridge.conn.sessions.lock().remove(&self.bridge.id);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_conn() -> Arc<TyttyyConnection> {
+        TyttyyConnection::new("test".to_owned(), vec!["true".to_owned()]).unwrap()
+    }
+
+    #[test]
+    fn stream_resize_preserves_fifo_order_and_resync_emits_resize_first() {
+        let conn = test_conn();
+        let bridge = conn.empty_bridge("sid-1", Role::Writer);
+        let wide = PtySize {
+            cols: 125,
+            rows: 58,
+            cell_width: 0,
+            cell_height: 0,
+        };
+        let mut reader = TyttyyReader {
+            bridge: bridge.clone(),
+            current: Vec::new(),
+            pos: 0,
+        };
+
+        {
+            let mut st = bridge.state.lock();
+            st.chunks.push_back(StreamItem::Data(b"before".to_vec()));
+        }
+        conn.apply_unsolicited(
+            &bridge,
+            Reply::Resync {
+                session: "sid-1".to_owned(),
+                offset: 10,
+                snapshot: b"snap-125".to_vec(),
+                echo_enabled: true,
+                size: wide,
+            },
+        );
+        bridge.state.lock().eof = true;
+
+        let mut buf = [0u8; 64];
+        assert_eq!(
+            reader.read_or_resize(&mut buf).unwrap(),
+            crate::ReadEvent::Data(6)
+        );
+        assert_eq!(&buf[..6], b"before");
+        assert_eq!(
+            reader.read_or_resize(&mut buf).unwrap(),
+            crate::ReadEvent::Resize(wide)
+        );
+        assert_eq!(
+            reader.read_or_resize(&mut buf).unwrap(),
+            crate::ReadEvent::Data(8)
+        );
+        assert_eq!(&buf[..8], b"snap-125");
+        assert_eq!(
+            reader.read_or_resize(&mut buf).unwrap(),
+            crate::ReadEvent::Eof
+        );
     }
 }
