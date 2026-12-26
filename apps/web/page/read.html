@@ -49,6 +49,8 @@ window.pyttyRead = {
     });
     document.body.append(view.element);
   },
+  /** Closes the active conversation so a pooled web view can be reused cleanly. */
+  close() { view?.close(); view = null; },
   /** The size of the text in percent. */
   textSize(percent) { document.body.style.webkitTextSizeAdjust = `${percent}%`; },
   message: (message) => view?.message(message),

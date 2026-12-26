@@ -1072,6 +1072,7 @@ impl PyTTYApplication {
                 }
             }
         }
+        super::read_view::schedule_prewarm();
     }
 
     fn pane_event(&self, pane: PaneId, event: Event) {

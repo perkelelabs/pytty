@@ -26,6 +26,8 @@ const MAX_INPUT_HEIGHT: i32 = 190; // 8 lines
 const STOP_GUARD: Duration = Duration::from_millis(600);
 const SCREEN_COALESCE: Duration = Duration::from_millis(80);
 const SCREEN_SETTLE: Duration = Duration::from_millis(500);
+const MAX_WARM_VIEWS: usize = 2;
+const PREWARM_DELAY: Duration = Duration::from_millis(800);
 
 fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
     let trimmed = path.strip_prefix('/').unwrap_or(path);
@@ -86,13 +88,154 @@ fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
     }
 }
 
+struct WarmWebView {
+    web: webkit6::WebView,
+    ucm: webkit6::UserContentManager,
+    ready: Rc<Cell<bool>>,
+    dead: Rc<Cell<bool>>,
+    pool_ready_handler: RefCell<Option<glib::SignalHandlerId>>,
+    pool_term_handler: RefCell<Option<glib::SignalHandlerId>>,
+}
+
+impl WarmWebView {
+    fn disconnect_pool_handlers(&self) {
+        if let Some(id) = self.pool_ready_handler.borrow_mut().take() {
+            self.ucm.disconnect(id);
+        }
+        if let Some(id) = self.pool_term_handler.borrow_mut().take() {
+            self.web.disconnect(id);
+        }
+    }
+}
+
 thread_local! {
     static SHARED_CONTEXT: RefCell<Option<webkit6::WebContext>> = const { RefCell::new(None) };
     static SHARED_SESSION: RefCell<Option<webkit6::NetworkSession>> = const { RefCell::new(None) };
     static READ_VIEWS: RefCell<HashMap<u64, Weak<ReadView>>> = RefCell::new(HashMap::new());
+    static WARM_POOL: RefCell<Vec<WarmWebView>> = const { RefCell::new(Vec::new()) };
+    static PREWARM_SCHEDULED: Cell<bool> = const { Cell::new(false) };
 }
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+fn spawn_warm_web_view() -> WarmWebView {
+    let ucm = webkit6::UserContentManager::new();
+    ucm.register_script_message_handler("read", None);
+
+    let web = webkit6::WebView::builder()
+        .web_context(&web_context())
+        .network_session(&network_session())
+        .user_content_manager(&ucm)
+        .hexpand(true)
+        .vexpand(true)
+        .build();
+    web.set_background_color(&gdk::RGBA::new(0.0, 0.0, 0.0, 0.0));
+    if let Some(settings) = webkit6::prelude::WebViewExt::settings(&web) {
+        settings.set_enable_developer_extras(cfg!(debug_assertions));
+        settings.set_enable_write_console_messages_to_stdout(false);
+    }
+
+    // Restrict navigation strictly to our bundled page URL once per WebView.
+    web.connect_decide_policy(|_, decision, kind| {
+        if kind == webkit6::PolicyDecisionType::NavigationAction
+            && let Some(nav) = decision.downcast_ref::<webkit6::NavigationPolicyDecision>()
+            && let Some(action) = nav.navigation_action()
+            && let Some(req) = action.request()
+            && let Some(uri) = req.uri()
+            && uri.as_str() != START_URL
+        {
+            decision.ignore();
+            return true;
+        }
+        false
+    });
+
+    let ready = Rc::new(Cell::new(false));
+    let dead = Rc::new(Cell::new(false));
+    let ready_for_msg = Rc::clone(&ready);
+    let pool_ready_handler = ucm.connect_script_message_received(Some("read"), move |_, value| {
+        let text = value.to_str();
+        if serde_json::from_str::<Value>(&text)
+            .ok()
+            .is_some_and(|msg| msg["t"].as_str() == Some("ready"))
+        {
+            ready_for_msg.set(true);
+        }
+    });
+    let ready_for_term = Rc::clone(&ready);
+    let dead_for_term = Rc::clone(&dead);
+    let pool_term_handler = web.connect_web_process_terminated(move |_, _| {
+        dead_for_term.set(true);
+        ready_for_term.set(false);
+    });
+
+    web.load_uri(START_URL);
+    WarmWebView {
+        web,
+        ucm,
+        ready,
+        dead,
+        pool_ready_handler: RefCell::new(Some(pool_ready_handler)),
+        pool_term_handler: RefCell::new(Some(pool_term_handler)),
+    }
+}
+
+/// Prewarms a hidden `WebView` shortly after startup so opening conversation mode is instant.
+pub fn schedule_prewarm() {
+    if std::env::var_os("PYTTY_DEBUG_SCRIPT").is_some() || gdk::Display::default().is_none() {
+        return;
+    }
+    if PREWARM_SCHEDULED.get() || WARM_POOL.with(|pool| !pool.borrow().is_empty()) {
+        return;
+    }
+    PREWARM_SCHEDULED.set(true);
+    glib::timeout_add_local_once(PREWARM_DELAY, || {
+        PREWARM_SCHEDULED.set(false);
+        let needs_spawn = WARM_POOL.with(|pool| {
+            let mut pool = pool.borrow_mut();
+            let mut keep = Vec::with_capacity(pool.len());
+            for entry in pool.drain(..) {
+                if entry.dead.get() {
+                    entry.disconnect_pool_handlers();
+                    entry.ucm.unregister_script_message_handler("read", None);
+                } else {
+                    keep.push(entry);
+                }
+            }
+            *pool = keep;
+            pool.is_empty()
+        });
+        if needs_spawn {
+            let warm = spawn_warm_web_view();
+            WARM_POOL.with(|pool| pool.borrow_mut().push(warm));
+        }
+    });
+}
+
+fn acquire_web_view() -> (webkit6::WebView, webkit6::UserContentManager, bool) {
+    let acquired = WARM_POOL.with(|pool| {
+        let mut pool = pool.borrow_mut();
+        while let Some(entry) = pool.pop() {
+            entry.disconnect_pool_handlers();
+            if entry.dead.get() {
+                entry.ucm.unregister_script_message_handler("read", None);
+                continue;
+            }
+            return Some((entry.web, entry.ucm, entry.ready.get()));
+        }
+        None
+    });
+    let result = match acquired {
+        Some(pair) => pair,
+        None => {
+            let warm = spawn_warm_web_view();
+            warm.disconnect_pool_handlers();
+            (warm.web, warm.ucm, false)
+        }
+    };
+    schedule_prewarm();
+    result
+}
 
 fn web_context() -> webkit6::WebContext {
     SHARED_CONTEXT.with(|slot| {
@@ -276,6 +419,7 @@ pub struct ReadView {
     action: gtk::Button,
     reader: RefCell<Option<Reader>>,
     ready: Cell<bool>,
+    web_dead: Cell<bool>,
     closed: Cell<bool>,
     syncing: Cell<bool>,
     working: Cell<bool>,
@@ -284,26 +428,14 @@ pub struct ReadView {
     coalesce_timer: RefCell<Option<glib::SourceId>>,
     settle_timer: RefCell<Option<glib::SourceId>>,
     style_handlers: RefCell<Vec<glib::SignalHandlerId>>,
+    ucm_handler: RefCell<Option<glib::SignalHandlerId>>,
+    term_handler: RefCell<Option<glib::SignalHandlerId>>,
     on_terminal: RefCell<Option<Box<dyn Fn()>>>,
 }
 
 impl ReadView {
     pub fn new(pane: PaneId, agent: Agent, on_terminal: impl Fn() + 'static) -> Rc<Self> {
-        let ucm = webkit6::UserContentManager::new();
-        ucm.register_script_message_handler("read", None);
-
-        let web = webkit6::WebView::builder()
-            .web_context(&web_context())
-            .network_session(&network_session())
-            .user_content_manager(&ucm)
-            .hexpand(true)
-            .vexpand(true)
-            .build();
-        web.set_background_color(&gdk::RGBA::new(0.0, 0.0, 0.0, 0.0));
-        if let Some(settings) = webkit6::prelude::WebViewExt::settings(&web) {
-            settings.set_enable_developer_extras(cfg!(debug_assertions));
-            settings.set_enable_write_console_messages_to_stdout(false);
-        }
+        let (web, ucm, initially_ready) = acquire_web_view();
 
         let name = agent_display_name(agent);
         let attach_button = gtk::Button::builder()
@@ -413,7 +545,8 @@ impl ReadView {
             placeholder,
             action,
             reader: RefCell::new(None),
-            ready: Cell::new(false),
+            ready: Cell::new(initially_ready),
+            web_dead: Cell::new(false),
             closed: Cell::new(false),
             syncing: Cell::new(false),
             working: Cell::new(false),
@@ -422,6 +555,8 @@ impl ReadView {
             coalesce_timer: RefCell::new(None),
             settle_timer: RefCell::new(None),
             style_handlers: RefCell::new(Vec::new()),
+            ucm_handler: RefCell::new(None),
+            term_handler: RefCell::new(None),
             on_terminal: RefCell::new(Some(Box::new(on_terminal))),
         });
 
@@ -430,8 +565,11 @@ impl ReadView {
         });
         view.connect_signals(&attach_button, &card);
         view.sync_draft();
+        if initially_ready {
+            view.send_look();
+            view.open_page();
+        }
         view.start_reader();
-        view.web.load_uri(START_URL);
         view
     }
 
@@ -472,10 +610,49 @@ impl ReadView {
         for handler in self.style_handlers.borrow_mut().drain(..) {
             style.disconnect(handler);
         }
+        if let Some(id) = self.ucm_handler.borrow_mut().take() {
+            self.ucm.disconnect(id);
+        }
+        if let Some(id) = self.term_handler.borrow_mut().take() {
+            self.web.disconnect(id);
+        }
         self.cancel_timers();
         self.reader.borrow_mut().take();
         self.waiting.borrow_mut().clear();
-        self.ucm.unregister_script_message_handler("read", None);
+        self.root.remove(&self.web);
+
+        let can_recycle = !self.web_dead.get()
+            && self.ready.get()
+            && WARM_POOL.with(|pool| pool.borrow().len() < MAX_WARM_VIEWS);
+        if can_recycle {
+            self.web.evaluate_javascript(
+                "window.pyttyRead && window.pyttyRead.close && window.pyttyRead.close();",
+                None,
+                None,
+                gio::Cancellable::NONE,
+                |_| {},
+            );
+            let ready = Rc::new(Cell::new(true));
+            let dead = Rc::new(Cell::new(false));
+            let ready_for_term = Rc::clone(&ready);
+            let dead_for_term = Rc::clone(&dead);
+            let pool_term_handler = self.web.connect_web_process_terminated(move |_, _| {
+                dead_for_term.set(true);
+                ready_for_term.set(false);
+            });
+            WARM_POOL.with(|pool| {
+                pool.borrow_mut().push(WarmWebView {
+                    web: self.web.clone(),
+                    ucm: self.ucm.clone(),
+                    ready,
+                    dead,
+                    pool_ready_handler: RefCell::new(None),
+                    pool_term_handler: RefCell::new(Some(pool_term_handler)),
+                });
+            });
+        } else {
+            self.ucm.unregister_script_message_handler("read", None);
+        }
     }
 
     pub fn screen_changed(self: &Rc<Self>) {
@@ -670,44 +847,33 @@ impl ReadView {
             }
         });
         card.add_controller(card_click);
-        // Restrict navigation strictly to our bundled page URL.
-        self.web.connect_decide_policy(|_, decision, kind| {
-            if kind == webkit6::PolicyDecisionType::NavigationAction
-                && let Some(nav) = decision.downcast_ref::<webkit6::NavigationPolicyDecision>()
-                && let Some(action) = nav.navigation_action()
-                && let Some(req) = action.request()
-                && let Some(uri) = req.uri()
-                && uri.as_str() != START_URL
-            {
-                decision.ignore();
-                return true;
-            }
-            false
-        });
-
         let weak = Rc::downgrade(self);
-        self.web.connect_web_process_terminated(move |web, _| {
+        let term_handler = self.web.connect_web_process_terminated(move |web, _| {
             if let Some(view) = weak.upgrade()
                 && !view.closed.get()
             {
+                view.web_dead.set(true);
                 view.ready.set(false);
                 web.load_uri(START_URL);
                 view.start_reader();
             }
         });
+        self.term_handler.replace(Some(term_handler));
 
         let weak = Rc::downgrade(self);
-        self.ucm
-            .connect_script_message_received(Some("read"), move |_, value| {
-                let Some(view) = weak.upgrade() else {
-                    return;
-                };
-                if view.closed.get() {
-                    return;
-                }
-                let text = value.to_str();
-                view.handle_page_message(&text);
-            });
+        let ucm_handler =
+            self.ucm
+                .connect_script_message_received(Some("read"), move |_, value| {
+                    let Some(view) = weak.upgrade() else {
+                        return;
+                    };
+                    if view.closed.get() {
+                        return;
+                    }
+                    let text = value.to_str();
+                    view.handle_page_message(&text);
+                });
+        self.ucm_handler.replace(Some(ucm_handler));
 
         let weak = Rc::downgrade(self);
         self.buffer.connect_changed(move |_| {
@@ -847,6 +1013,7 @@ impl ReadView {
         };
         match msg["t"].as_str() {
             Some("ready") => {
+                self.web_dead.set(false);
                 self.ready.set(true);
                 self.send_look();
                 self.open_page();

@@ -72,14 +72,36 @@ fn read(source: &dyn Source, file: &str, from: u64, to: u64) -> io::Result<Vec<u
 
 /// The last items of the whole lines before `end`, and where the first of these lines starts.
 fn last_items(source: &dyn Source, agent: Agent, file: &str, end: u64) -> io::Result<(Items, u64)> {
+    last_items_with_tail(source, agent, file, end, None)
+}
+
+/// Like [`last_items`], optionally reusing an already-read chunk ending at `end`.
+fn last_items_with_tail(
+    source: &dyn Source,
+    agent: Agent,
+    file: &str,
+    end: u64,
+    mut prefetched: Option<(u64, Vec<u8>)>,
+) -> io::Result<(Items, u64)> {
     let mut items = Vec::new();
     // What is read and not used yet: the end of a line whose start is before it.
     let mut rest: Vec<u8> = Vec::new();
     let mut start = end;
     let mut step = STEP;
     loop {
-        let from = start.saturating_sub(step);
-        let mut data = read(source, file, from, start)?;
+        if start == 0 {
+            return Ok((items, 0));
+        }
+        let (from, mut data) = match prefetched.take() {
+            Some((p_from, p_data)) if p_from <= start && p_from + p_data.len() as u64 == start => {
+                (p_from, p_data)
+            }
+            _ => {
+                let from = start.saturating_sub(step);
+                let data = read(source, file, from, start)?;
+                (from, data)
+            }
+        };
         data.append(&mut rest);
         start = from;
         let first = match from {
@@ -166,27 +188,36 @@ impl Log {
 
     fn fresh(&mut self, source: &dyn Source, now: &AgentLog) -> io::Result<News> {
         *self = Self::new(self.agent);
-        // The last line can be incomplete.
+        // The last line can be incomplete. Keep the final overlap bytes and the complete
+        // prefix of the chunk that holds the last newline to avoid re-reading them.
         let mut end = now.size;
         let mut rest = Vec::new();
+        let mut last_overlap = Vec::new();
+        let mut prefetched = None;
         while end > 0 {
             let from = end.saturating_sub(STEP);
             let mut data = read(source, &now.file, from, end)?;
+            if end == now.size {
+                let keep = data.len().saturating_sub(OVERLAP);
+                last_overlap = data[keep..].to_vec();
+            }
             let line = data
                 .iter()
                 .rposition(|b| *b == b'\n')
                 .map_or(0, |at| at + 1);
-            let mut last = data.split_off(line);
-            last.append(&mut rest);
-            rest = last;
+            let mut tail = data.split_off(line);
+            tail.append(&mut rest);
+            rest = tail;
             end = from + line as u64;
             if line > 0 || rest.len() as u64 > MOST {
+                if line > 0 && !data.is_empty() {
+                    prefetched = Some((from, data));
+                }
                 break;
             }
         }
-        let (items, start) = last_items(source, self.agent, &now.file, end)?;
-        let size = usize::try_from(now.size.min(OVERLAP as u64)).unwrap_or(0);
-        self.last = read(source, &now.file, now.size - size as u64, now.size)?;
+        let (items, start) = last_items_with_tail(source, self.agent, &now.file, end, prefetched)?;
+        self.last = last_overlap;
         self.at = now.size;
         self.rest = rest;
         self.file.clone_from(&now.file);
@@ -334,5 +365,56 @@ mod tests {
         }
         assert_eq!(texts(&found), ["before"]);
         assert_eq!(older, None);
+    }
+
+    #[test]
+    fn fresh_reads_small_log_in_one_call() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct Counting {
+            inner: Memory,
+            reads: AtomicUsize,
+        }
+
+        impl Source for Counting {
+            fn log(&self, _: &str, _: &AgentLog, _: Duration) -> io::Result<AgentLog> {
+                Ok(self.inner.now("a"))
+            }
+
+            fn read(&self, file: &str, from: u64, len: u64) -> io::Result<Vec<u8>> {
+                self.reads.fetch_add(1, Ordering::Relaxed);
+                self.inner.read(file, from, len)
+            }
+        }
+
+        let initial = line("one") + &line("two") + "{\"type\":\"user\",\"mess";
+        let source = Counting {
+            inner: Memory::new(&initial),
+            reads: AtomicUsize::new(0),
+        };
+        let mut log = Log::new(Agent::Claude);
+        let first = log.news(&source, &source.inner.now("a")).unwrap().unwrap();
+        assert_eq!(source.reads.load(Ordering::Relaxed), 1);
+        assert!(first.fresh);
+        assert_eq!(texts(&first.items), ["one", "two"]);
+        assert_eq!(first.older, None);
+
+        // Appending completes the partial trailing line and reuses the saved overlap bytes.
+        source
+            .inner
+            .set(&(initial.clone() + "age\":{\"content\":\"three\"}}\n"));
+        let next = log.news(&source, &source.inner.now("a")).unwrap().unwrap();
+        assert_eq!((texts(&next.items), next.fresh), (vec!["three"], false));
+
+        // Overwriting with longer content triggers a fresh reload via overlap mismatch.
+        source
+            .inner
+            .set(&(line("replaced") + &line("longer replacement content")));
+        let replaced = log.news(&source, &source.inner.now("a")).unwrap().unwrap();
+        assert!(replaced.fresh);
+        assert_eq!(
+            texts(&replaced.items),
+            ["replaced", "longer replacement content"]
+        );
     }
 }
