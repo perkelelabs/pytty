@@ -10,6 +10,8 @@ final class AppModel {
     static let shared = AppModel()
 
     private(set) var machines: [Core.Machine] = []
+    /// The agents of all machines, those that need the user first.
+    private(set) var agents: [Core.Agent] = []
     private(set) var spaces: [Core.Space] = []
     private(set) var activeSpace: Core.Space?
     /// A new terminal waits for the Linux in the app.
@@ -186,6 +188,14 @@ final class AppModel {
         stopWaiting()
         if space.id != activeSpace?.id { _ = pytty_app_select_space(core.handle, space.id) }
         _ = pytty_app_select_tab(core.handle, window, tab.id)
+        core.poll()
+        refresh()
+    }
+
+    func select(_ agent: Core.Agent) {
+        guard let core else { return }
+        stopWaiting()
+        _ = pytty_app_activate_pane(core.handle, agent.pane)
         core.poll()
         refresh()
     }
@@ -456,9 +466,11 @@ final class AppModel {
         let (spaces, active) = core.spaces(of: window)
         let shown = spaces.indices.contains(active) ? spaces[active] : nil
         let machines = core.machines(of: window)
+        let agents = core.agents(of: window)
         if spaces != self.spaces { self.spaces = spaces }
         if shown != activeSpace { activeSpace = shown }
         if machines != self.machines { self.machines = machines }
+        if agents != self.agents { self.agents = agents }
         let open = Set(spaces.flatMap(\.tabs).flatMap(\.panes))
         for (pane, view) in views where !open.contains(pane) {
             view.teardown()

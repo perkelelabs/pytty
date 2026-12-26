@@ -47,10 +47,11 @@ final class Core {
             new = new.replacing(old, with: "name = \"\(Self.machine)\"\ntransport = [\"unix\"")
             #endif
             if !new.contains("[cluster]") { new = Self.cluster + new }
+            if !new.contains("[sidebar]") { new = Self.sidebar + new }
             if new != text { try? new.write(to: config, atomically: true, encoding: .utf8) }
         } else {
             #if PYTTY_VM
-            let text = Self.cluster + """
+            let text = Self.sidebar + Self.cluster + """
                 [font]
                 size = 12
 
@@ -64,7 +65,7 @@ final class Core {
 
                 """
             #else
-            let text = Self.cluster + """
+            let text = Self.sidebar + Self.cluster + """
                 [font]
                 size = 12
 
@@ -91,6 +92,15 @@ final class Core {
     private static let cluster = """
         [cluster]
         enabled = true
+
+
+        """
+
+    /// The agents of all machines in one list, those that need the user first.
+    private static let sidebar = """
+        [sidebar]
+        agents_scope = "all"
+        agents_sort = "priority"
 
 
         """
@@ -176,8 +186,25 @@ final class Core {
         var state: ProgramState
     }
 
+    /// An agent in the list of all machines (`pytty_app_agents_list`).
+    struct Agent: Identifiable, Equatable {
+        var pane: UInt64
+        var space: UInt64
+        /// The task, else the place.
+        var title: String
+        /// The name of the program.
+        var name: String
+        var state: ProgramState
+        /// Not the number alone: tabs and spaces have the same ones.
+        var id: String { "agent \(pane)" }
+    }
+
     /// What the programs of a space or a machine need, the most urgent of them.
-    enum ProgramState { case none, blocked, error, done, working, idle }
+    enum ProgramState {
+        case none, blocked, error, done, working, idle
+
+        var needsUser: Bool { [.blocked, .error, .done].contains(self) }
+    }
 
     private static func state(_ state: PyTTYProgramState) -> ProgramState {
         switch state {
@@ -202,6 +229,21 @@ final class Core {
                   state: Self.state(pytty_app_space_state(handle, window, space.id)))
         }
         return (spaces, Int(w.active_space))
+    }
+
+    /// The agents, in the order of the core.
+    func agents(of window: UInt64) -> [Agent] {
+        var agents: [Agent] = []
+        guard window != 0 else { return agents }
+        withUnsafeMutablePointer(to: &agents) { sink in
+            pytty_app_agents_list(handle, window, { userdata, row in
+                guard let userdata, let row = row?.pointee, row.kind == PY_TTY_AGENT_ROW_KIND_AGENT else { return }
+                userdata.assumingMemoryBound(to: [Agent].self).pointee.append(
+                    Agent(pane: row.pane, space: row.space, title: String(cString: row.title ?? row.heading),
+                          name: String(cString: row.subtitle), state: Core.state(row.state)))
+            }, sink)
+        }
+        return agents
     }
 
     private static func tab(_ tab: PyTTYTabSnapshot) -> Tab {
