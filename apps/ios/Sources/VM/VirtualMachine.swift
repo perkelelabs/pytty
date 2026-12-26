@@ -433,6 +433,11 @@ enum Preferences {
         get { store.string(forKey: "agent") ?? "claude" }
         set { store.set(newValue, forKey: "agent") }
     }
+    /// After Return, to see more of the answer.
+    static var closesKeyboard: Bool {
+        get { store.bool(forKey: "closesKeyboard") }
+        set { store.set(newValue, forKey: "closesKeyboard") }
+    }
     static var background: Bool {
         get { store.object(forKey: "background") as? Bool ?? true }
         set { store.set(newValue, forKey: "background") }

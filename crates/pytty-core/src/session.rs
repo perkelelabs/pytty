@@ -1992,7 +1992,15 @@ impl Session {
             return Ok((MouseOutcome::Ignored, false));
         }
         if vt.mouse_tracking() {
-            let (x, y) = input.pointer;
+            // The terminal can be smaller now than where the pointer was, for example above the
+            // keyboard of a phone. A report from outside of it is not sent.
+            let size = vt.size();
+            let inside = |at: f32, padding: u32, cells: u16, cell: u32| {
+                let start = padding as f32;
+                at.clamp(start, start + (u32::from(cells) * cell).max(1) as f32 - 1.0)
+            };
+            let x = inside(input.pointer.0, size.padding_x, size.cols, size.cell_width);
+            let y = inside(input.pointer.1, size.padding_y, size.rows, size.cell_height);
             let wheel = MouseEvent {
                 action: MouseAction::Press,
                 button: Some(if whole < 0 {

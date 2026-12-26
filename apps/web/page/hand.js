@@ -344,6 +344,8 @@ function startTouch() {
       // The edges are for the gestures of the browser: back and forward.
       if (touch.way === "swipe" && Math.min(touch.start, innerWidth - touch.start) < 16 && !standalone.matches) touch.way = "none";
       strip.setPointerCapture(event.pointerId);
+      // A program that scrolls itself wants to know where.
+      if (touch.way === "scroll") send("mouse", { pane: touch.at.pane, action: "motion", button: null, mods: 0, x: touch.at.x, y: touch.at.y });
       if (touch.way === "swipe") {
         cancelAnimationFrame(row.frame);
         // From here, not from the first touch: no jump at the start.
