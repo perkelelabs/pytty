@@ -117,7 +117,11 @@ impl TyttyyConnection {
         .map(str::to_owned);
         let (id, mut pty) =
             self.spawn_and_attach(None, &command, None, &[], PtySize::default(), &[])?;
-        let bridge = self.sessions.lock().get(&id).cloned();
+        let bridge = self
+            .sessions
+            .lock()
+            .get(&id)
+            .and_then(std::sync::Weak::upgrade);
         let path = bridge
             .ok_or_else(|| io::ErrorKind::NotConnected.into())
             .and_then(|bridge| {

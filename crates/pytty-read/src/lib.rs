@@ -205,12 +205,25 @@ impl Reader {
         blocked: bool,
     ) -> Option<Key> {
         let mut screen = lock(&self.0.screen);
-        text.clone_into(&mut screen.text);
-        screen.columns = columns;
-        screen.blocked = blocked;
-        let question = screen::question(text, columns);
-        let key = step(&mut screen.answer, question.as_ref());
-        self.0.send_status(&mut screen, question.as_ref());
+        let same = !screen.status.is_null()
+            && screen.text == text
+            && screen.columns == columns
+            && screen.blocked == blocked;
+        let key = if same && screen.answer.is_none() {
+            None
+        } else {
+            if !same {
+                text.clone_into(&mut screen.text);
+                screen.columns = columns;
+                screen.blocked = blocked;
+            }
+            let question = screen::question(text, columns);
+            let key = step(&mut screen.answer, question.as_ref());
+            if !same {
+                self.0.send_status(&mut screen, question.as_ref());
+            }
+            key
+        };
         if let Some(all) = all.filter(|_| self.wants_text()) {
             let text = screen::reflow(last_part(all), columns);
             if text != screen.shown_text {
@@ -582,3 +595,28 @@ impl Shared {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    #[test]
+    fn screen_skips_duplicate_status_when_unchanged() {
+        let sent = Arc::new(AtomicUsize::new(0));
+        let sent_cb = sent.clone();
+        let reader = Reader::open(1, Agent::Claude, None, move |v| {
+            if v["t"] == "read_status" {
+                sent_cb.fetch_add(1, Ordering::Relaxed);
+            }
+        });
+        assert_eq!(reader.screen("hello", None, 80, false), None);
+        assert_eq!(sent.load(Ordering::Relaxed), 1);
+        // Repeating the identical screen skips resending/recomputing status.
+        assert_eq!(reader.screen("hello", None, 80, false), None);
+        assert_eq!(sent.load(Ordering::Relaxed), 1);
+        // Changing blocked triggers status recomputation.
+        assert_eq!(reader.screen("hello", None, 80, true), None);
+        assert_eq!(sent.load(Ordering::Relaxed), 2);
+    }
+}

@@ -169,9 +169,18 @@ impl Log {
         data.drain(..self.last.len());
         self.took(&data, to);
         self.rest.extend(data);
-        let whole = self.rest.iter().rposition(|b| *b == b'\n');
-        let lines: Vec<u8> = self.rest.drain(..whole.map_or(0, |at| at + 1)).collect();
-        let items = parse(self.agent, &lines);
+        let items = match self.rest.iter().rposition(|b| *b == b'\n') {
+            Some(at) => {
+                let whole = at + 1;
+                let items = parse(self.agent, &self.rest[..whole]);
+                self.rest.drain(..whole);
+                items
+            }
+            None => Vec::new(),
+        };
+        if self.rest.capacity() > 256 * 1024 && self.rest.len() < 64 * 1024 {
+            self.rest.shrink_to(256 * 1024);
+        }
         Ok((!items.is_empty()).then_some(News {
             items,
             fresh: false,
@@ -416,5 +425,20 @@ mod tests {
             texts(&replaced.items),
             ["replaced", "longer replacement content"]
         );
+    }
+
+    #[test]
+    fn news_shrinks_oversized_rest_buffer_after_draining() {
+        let mut log = Log::new(Agent::Claude);
+        let initial = line("seed");
+        let memory = Memory::new(&initial);
+        let _ = log.news(&memory, &memory.now("a")).unwrap();
+        // Simulate a previously large partial line buffer.
+        log.rest = Vec::with_capacity(512 * 1024);
+        assert!(log.rest.capacity() > 256 * 1024);
+        memory.set(&(initial + &line("next")));
+        let news = log.news(&memory, &memory.now("a")).unwrap().unwrap();
+        assert_eq!(texts(&news.items), ["next"]);
+        assert!(log.rest.capacity() <= 256 * 1024);
     }
 }

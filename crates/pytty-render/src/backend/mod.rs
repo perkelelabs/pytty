@@ -193,6 +193,10 @@ pub(crate) trait Backend: Send {
     /// Lets go of the spare dmabuf that `trim` keeps (see [`crate::Renderer::drop_spare`]).
     fn drop_spare(&mut self);
 
+    /// Lets go of every unheld dmabuf, including the current frame (see
+    /// [`crate::Renderer::drop_all`]).
+    fn drop_all(&mut self) {}
+
     fn resize(&mut self, width: u32, height: u32);
 
     /// Reallocates per-cell backgrounds and row slots for a new grid. `row_capacity` is the

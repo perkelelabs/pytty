@@ -108,13 +108,18 @@ pub(crate) fn fill(
     let triggers = render.trigger_highlights();
     let overlays = overlays(render, theme, &triggers, inputs.prompt_marks);
     // Trigger highlights can recolour text: (row, first column, last column, colour).
-    let trigger_text: Vec<(u16, u16, u16, Rgb)> = triggers
-        .iter()
-        .filter_map(|h| Some((h.row, h.start, h.end, h.text?)))
-        .collect();
+    let trigger_text: Vec<(u16, u16, u16, Rgb)> = if triggers.is_empty() {
+        Vec::new()
+    } else {
+        triggers
+            .iter()
+            .filter_map(|h| Some((h.row, h.start, h.end, h.text?)))
+            .collect()
+    };
     // Minimum contrast holds against what fills leave under the text, and highlights may
     // recolour it, so rows whose fills changed are resolved again.
     let contrast = theme.minimum_contrast > 1.0;
+    let has_fills = contrast && overlays.iter().any(|o| o.kind.fill_alpha().is_some());
     let highlighted = overlays
         .iter()
         .chain(&frame.overlays)
@@ -140,7 +145,7 @@ pub(crate) fn fill(
             row.dirty = true;
             row.wrapped = view.wrapped;
             row.cells.clear();
-            let row_fills: Vec<_> = if contrast {
+            let row_fills: Vec<_> = if has_fills {
                 fills(&overlays, view.y).collect()
             } else {
                 Vec::new()
@@ -149,16 +154,21 @@ pub(crate) fn fill(
                 .extend(view.cells.iter().enumerate().map(|(x, cell)| {
                     let x = u16::try_from(x).unwrap_or(u16::MAX);
                     let selected = view.selection.is_some_and(|(s, e)| (s..=e).contains(&x));
-                    let fill = row_fills
-                        .iter()
-                        .rev()
-                        .find(|(start, end, ..)| (*start..*end).contains(&x))
-                        .map(|&(_, _, color, alpha)| (color, alpha));
+                    let fill = if row_fills.is_empty() {
+                        None
+                    } else {
+                        row_fills
+                            .iter()
+                            .rev()
+                            .find(|(start, end, ..)| (*start..*end).contains(&x))
+                            .map(|&(_, _, color, alpha)| (color, alpha))
+                    };
                     let mut cell = resolve_cell(cell, selected, fill, &colors, theme);
-                    if let Some(&(.., text)) = trigger_text
-                        .iter()
-                        .rev()
-                        .find(|&&(row, start, end, _)| row == view.y && (start..=end).contains(&x))
+                    if !trigger_text.is_empty()
+                        && let Some(&(.., text)) =
+                            trigger_text.iter().rev().find(|&&(row, start, end, _)| {
+                                row == view.y && (start..=end).contains(&x)
+                            })
                     {
                         cell.style.fg = text;
                     }
@@ -342,8 +352,10 @@ fn resolve_cell(
     if selected {
         (fg, bg) = theme.selected(fg, bg);
     }
-    let under = fill.map_or(bg, |(color, alpha)| color.over(bg, alpha));
-    fg = theme.ensure_contrast(fg, under);
+    if theme.minimum_contrast > 1.0 {
+        let under = fill.map_or(bg, |(color, alpha)| color.over(bg, alpha));
+        fg = theme.ensure_contrast(fg, under);
+    }
 
     let mut attrs = Attrs::empty();
     for (flag, attr) in [
@@ -411,28 +423,33 @@ fn overlays(
     triggers: &[pytty_vt::TriggerHighlight],
     show_prompt_marks: bool,
 ) -> Vec<Overlay> {
-    let marks = show_prompt_marks
-        .then(|| render.prompt_marks())
-        .into_iter()
-        .flatten()
-        .map(|&(row, exit_code)| {
-            let success = exit_code.map(|code| code == 0);
-            Overlay {
-                kind: OverlayKind::PromptMark { success },
-                rect: CellRect {
-                    col: 0,
-                    row,
-                    cols: 1,
-                    rows: 1,
-                },
-                color: match success {
-                    Some(true) => theme.prompt_mark_success,
-                    Some(false) => theme.prompt_mark_failure,
-                    None => theme.prompt_mark,
-                },
-            }
-        });
-    let matches = render.search_highlights().into_iter().map(|h| Overlay {
+    let prompt_slice = if show_prompt_marks {
+        render.prompt_marks()
+    } else {
+        &[]
+    };
+    let search_matches = render.search_highlights();
+    if prompt_slice.is_empty() && triggers.is_empty() && search_matches.is_empty() {
+        return Vec::new();
+    }
+    let marks = prompt_slice.iter().map(|&(row, exit_code)| {
+        let success = exit_code.map(|code| code == 0);
+        Overlay {
+            kind: OverlayKind::PromptMark { success },
+            rect: CellRect {
+                col: 0,
+                row,
+                cols: 1,
+                rows: 1,
+            },
+            color: match success {
+                Some(true) => theme.prompt_mark_success,
+                Some(false) => theme.prompt_mark_failure,
+                None => theme.prompt_mark,
+            },
+        }
+    });
+    let matches = search_matches.into_iter().map(|h| Overlay {
         kind: if h.active {
             OverlayKind::ActiveSearchMatch
         } else {

@@ -37,8 +37,8 @@ mod views;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use parking_lot::Mutex;
 use pytty_vt::{
@@ -807,6 +807,9 @@ pub struct Workspace {
     moves: move_machine::TabMoves,
     /// The program names of the panes, for the agents list.
     agent_panes: agents::AgentPanes,
+    /// Set when pane membership or `prompt_panes` changed so `Watcher::sync` rebuilds
+    /// `inbox.panes`.
+    agent_watcher_dirty: bool,
     /// Debounced background writer that keeps `session.toml` current while running.
     checkpoint: restore::Checkpointer,
     /// Set whenever saved session state changes; drained once at the end of `poll_events`
@@ -915,6 +918,7 @@ impl Workspace {
             machine_links: Vec::new(),
             moves: Default::default(),
             agent_panes: Default::default(),
+            agent_watcher_dirty: true,
             checkpoint: restore::Checkpointer::default(),
             checkpoint_dirty: false,
             undo: undo::UndoClose::default(),
@@ -1591,6 +1595,25 @@ impl Workspace {
     pub(super) fn refresh_prompt_marks(&self, pane: PaneId) {
         if let Some(state) = self.panes.get(&pane) {
             state.session.set_prompt_marks(!self.is_agent_pane(pane));
+        }
+    }
+
+    /// Refresh both timestamps and prompt marks for `pane`, computing `is_agent_pane` once.
+    pub(super) fn refresh_agent_decorations(&self, pane: PaneId) {
+        if let Some(state) = self.panes.get(&pane) {
+            let is_agent = self.is_agent_pane(pane);
+            let on = state
+                .timestamps
+                .unwrap_or_else(|| self.config.timestamps(self.pane_profile(pane)) && !is_agent);
+            state.session.set_timestamps(on);
+            state.session.set_prompt_marks(!is_agent);
+        }
+    }
+
+    /// Immediately compress scrollback across all open sessions (for OS memory warnings).
+    pub fn compress_scrollback_now(&self) {
+        for pane in self.panes.values() {
+            pane.session.compress_scrollback_now();
         }
     }
 
@@ -4232,7 +4255,9 @@ impl Workspace {
                     Event::ChildExited(status) => exited.push((pane, *status)),
                     // Where the pane is or what runs in it may have changed.
                     Event::Semantic(_) => {
-                        self.prompt_panes.insert(pane);
+                        if self.prompt_panes.insert(pane) {
+                            self.agent_watcher_dirty = true;
+                        }
                         moved.push(pane);
                         command_activity = true;
                     }
@@ -4366,8 +4391,42 @@ impl Workspace {
             return custom.clone();
         }
         let (cwd, raw_title) = self.pane_title_inputs(tab.focused());
-        let home = etcetera::home_dir().ok();
-        format_tab_title(cwd.as_deref(), home.as_deref(), &raw_title)
+        format_tab_title(cwd.as_deref(), cached_home_dir(), &raw_title)
+    }
+
+    /// The tab name and the separate program title of `pane` for a row of the agents list,
+    /// plus the tab's display title when `need_tab_title` is true (reusing `pane`'s title
+    /// inputs when `pane` is the tab's focused pane).
+    pub(super) fn agent_tab_parts(
+        &self,
+        tab: &Tab,
+        pane: PaneId,
+        need_tab_title: bool,
+    ) -> (String, Option<String>, Option<String>) {
+        let home = cached_home_dir();
+        if let Some(custom) = &tab.title {
+            let raw_title = self.session(pane).map(Session::title).unwrap_or_default();
+            let cwd = self.session(pane).and_then(Session::cwd).map(|c| c.path);
+            let agent_title = match split_tab_title(cwd.as_deref(), home, &raw_title) {
+                (_, Some(title)) => Some(title),
+                (title, None) if cwd.is_none() && !raw_title.trim().is_empty() => Some(title),
+                _ => None,
+            }
+            .filter(|title| title != custom);
+            let ttitle = need_tab_title.then(|| custom.clone());
+            return (custom.clone(), agent_title, ttitle);
+        }
+        let (cwd, raw_title) = self.pane_title_inputs(pane);
+        let ttitle = need_tab_title.then(|| {
+            if pane == tab.focused() {
+                format_tab_title(cwd.as_deref(), home, &raw_title)
+            } else {
+                let (fcwd, ftitle) = self.pane_title_inputs(tab.focused());
+                format_tab_title(fcwd.as_deref(), home, &ftitle)
+            }
+        });
+        let (tab_name, agent_title) = split_tab_title(cwd.as_deref(), home, &raw_title);
+        (tab_name, agent_title, ttitle)
     }
 
     /// The tab name and the separate program title of `pane` for a row of the agents list.
@@ -4376,21 +4435,10 @@ impl Workspace {
     /// OSC title of `pane` when it adds something beyond the directory and the tab title.
     /// Without a user-set tab title, the directory basename is first and the program title
     /// of `pane` is second ([`split_tab_title`]).
+    #[allow(dead_code)]
     pub(super) fn agent_tab_title(&self, tab: &Tab, pane: PaneId) -> (String, Option<String>) {
-        let home = etcetera::home_dir().ok();
-        if let Some(custom) = &tab.title {
-            let raw_title = self.session(pane).map(Session::title).unwrap_or_default();
-            let cwd = self.session(pane).and_then(Session::cwd).map(|c| c.path);
-            let agent_title = match split_tab_title(cwd.as_deref(), home.as_deref(), &raw_title) {
-                (_, Some(title)) => Some(title),
-                (title, None) if cwd.is_none() && !raw_title.trim().is_empty() => Some(title),
-                _ => None,
-            }
-            .filter(|title| title != custom);
-            return (custom.clone(), agent_title);
-        }
-        let (cwd, raw_title) = self.pane_title_inputs(pane);
-        split_tab_title(cwd.as_deref(), home.as_deref(), &raw_title)
+        let (name, title, _) = self.agent_tab_parts(tab, pane, false);
+        (name, title)
     }
 
     fn with_session(&self, pane: PaneId, f: impl FnOnce(&Session)) {
@@ -4732,6 +4780,7 @@ impl Workspace {
                 adopted: false,
             },
         );
+        self.agent_watcher_dirty = true;
         self.refresh_badge(pane);
         self.refresh_background(pane);
         Ok(pane)
@@ -4769,6 +4818,10 @@ impl Workspace {
         self.composer.remove(&pane);
         self.withdraw_notifications(pane);
         self.forget_focus(pane);
+        for w in &mut self.windows {
+            w.sizes.remove(&pane);
+        }
+        self.agent_watcher_dirty = true;
         crate::diagnostics::forget_pane(pane);
         if let Some(p) = self.panes.remove(&pane) {
             p.session.close();
@@ -5109,6 +5162,11 @@ fn is_cwd_title(title: &str, cwd: &Path, dir: &str, home: Option<&Path>) -> bool
 /// program/command title (`pytty: a`, `pytty: agy`). When the terminal title already names
 /// the directory (such as `~/Projects/pytty` or `user@host:~/Projects/pytty`), show only
 /// the directory basename (`pytty`).
+fn cached_home_dir() -> Option<&'static Path> {
+    static HOME: OnceLock<Option<PathBuf>> = OnceLock::new();
+    HOME.get_or_init(|| etcetera::home_dir().ok()).as_deref()
+}
+
 fn format_tab_title(cwd: Option<&Path>, home: Option<&Path>, raw_title: &str) -> String {
     let title = raw_title.trim();
     let Some(cwd) = cwd else {

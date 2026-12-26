@@ -292,6 +292,10 @@ choice! {
     }
 }
 
+const fn default_scrollback_mb() -> u32 {
+    if cfg!(target_os = "ios") { 4 } else { 64 }
+}
+
 section! {
     /// `[terminal]`.
     pub struct TerminalConfig {
@@ -302,7 +306,7 @@ section! {
         /// Extra environment variables. Keep secrets out: use your shell profile or a keychain.
         env: BTreeMap<String, String> = BTreeMap::new(), "Environment", OptionKind::Environment;
         /// Scrollback memory budget per session, in MiB; 0 keeps no scrollback.
-        scrollback_mb: u32 = 64, "Scrollback (MiB)", int(0, 65536);
+        scrollback_mb: u32 = default_scrollback_mb(), "Scrollback (MiB)", int(0, 65536);
         /// Cursor shape.
         cursor_style: CursorStyleName = CursorStyleName::Block, "Cursor style";
         /// Blink the cursor.

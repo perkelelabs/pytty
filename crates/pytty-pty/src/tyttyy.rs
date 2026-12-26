@@ -375,7 +375,7 @@ fn write_frame(w: &mut impl Write, tag: u8, req_id: u64, body: &[u8]) -> io::Res
     w.flush()
 }
 
-fn read_frame(r: &mut impl Read) -> io::Result<Option<(u8, u64, Vec<u8>)>> {
+fn read_frame(r: &mut impl Read, buf: &mut Vec<u8>) -> io::Result<Option<(u8, u64)>> {
     let mut len_buf = [0u8; 4];
     match r.read_exact(&mut len_buf) {
         Ok(()) => {}
@@ -389,11 +389,11 @@ fn read_frame(r: &mut impl Read) -> io::Result<Option<(u8, u64, Vec<u8>)>> {
             format!("invalid frame length {payload_len}"),
         ));
     }
-    let mut payload = vec![0u8; payload_len];
-    r.read_exact(&mut payload)?;
-    let tag = payload[0];
-    let req_id = u64::from_le_bytes(payload[1..9].try_into().unwrap());
-    Ok(Some((tag, req_id, payload[9..].to_vec())))
+    buf.resize(payload_len, 0);
+    r.read_exact(buf)?;
+    let tag = buf[0];
+    let req_id = u64::from_le_bytes(buf[1..9].try_into().unwrap());
+    Ok(Some((tag, req_id)))
 }
 
 enum Reply {
@@ -679,6 +679,17 @@ impl SessionBridge {
     }
 }
 
+impl Drop for SessionBridge {
+    fn drop(&mut self) {
+        let mut sessions = self.conn.sessions.lock();
+        if let Some(existing) = sessions.get(&self.id)
+            && std::ptr::eq(existing.as_ptr(), self as *const Self)
+        {
+            sessions.remove(&self.id);
+        }
+    }
+}
+
 /// An OSC 7501 report. A session keeps the last one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StatusReport {
@@ -755,7 +766,7 @@ pub struct TyttyyConnection {
     server_minor: AtomicU16,
     proc: Mutex<Option<Arc<TransportProc>>>,
     pending: Mutex<HashMap<u64, Waiter>>,
-    sessions: Mutex<BTreeMap<String, Arc<SessionBridge>>>,
+    sessions: Mutex<BTreeMap<String, Weak<SessionBridge>>>,
     streams: Mutex<HashMap<u32, Arc<streams::Shared>>>,
     next_stream: AtomicU32,
     attaching: AtomicU32,
@@ -1046,7 +1057,14 @@ impl TyttyyConnection {
                 let Some(conn) = conn.upgrade() else { return };
                 *conn.reconnect_thread.lock() = Some(thread::current());
                 // A new connection has no sessions at its first attempts: they come soon.
-                let live = conn.sessions.lock().values().any(|b| b.is_live());
+                let live = {
+                    let bridges: Vec<Arc<SessionBridge>> = {
+                        let mut sessions = conn.sessions.lock();
+                        sessions.retain(|_, w| w.strong_count() > 0);
+                        sessions.values().filter_map(Weak::upgrade).collect()
+                    };
+                    bridges.iter().any(|b| b.is_live())
+                };
                 let needed = attempt < 3 || live || conn.always.load(Ordering::Acquire);
                 if !needed {
                     conn.reconnecting.store(false, Ordering::Release);
@@ -1113,8 +1131,13 @@ impl TyttyyConnection {
         let shared = self.clone();
         thread::spawn(move || {
             let mut r = BufReader::new(output);
-            while let Ok(Some((tag, req_id, body))) = read_frame(&mut r) {
-                let decoded = match decode_reply(tag, &body) {
+            let mut buf = Vec::new();
+            while let Ok(Some((tag, req_id))) = read_frame(&mut r, &mut buf) {
+                let decoded = decode_reply(tag, &buf[9..]);
+                if buf.capacity() > 256 * 1024 && buf.len() <= 256 * 1024 {
+                    buf.shrink_to(256 * 1024);
+                }
+                let decoded = match decoded {
                     Ok(Some(msg)) => msg,
                     Ok(None) => continue,
                     Err(_) => break,
@@ -1196,14 +1219,15 @@ impl TyttyyConnection {
         self.start_transport()?;
         let bridges: Vec<Arc<SessionBridge>> = {
             // `attach_later` adds a session under this lock, or sees that the link is up.
-            let sessions = self.sessions.lock();
+            let mut sessions = self.sessions.lock();
             if !self.link_up() {
                 return Err(io::Error::new(
                     io::ErrorKind::BrokenPipe,
                     "tyttyy transport closed",
                 ));
             }
-            sessions.values().cloned().collect()
+            sessions.retain(|_, w| w.strong_count() > 0);
+            sessions.values().filter_map(Weak::upgrade).collect()
         };
         for bridge in bridges {
             if !bridge.is_live() {
@@ -1397,10 +1421,11 @@ impl TyttyyConnection {
             return;
         };
         let bridge = {
-            let sessions = self.sessions.lock();
-            if let Some(b) = sessions.get(session).cloned() {
+            let mut sessions = self.sessions.lock();
+            if let Some(b) = sessions.get(session).and_then(Weak::upgrade) {
                 Some(b)
             } else {
+                sessions.retain(|_, w| w.strong_count() > 0);
                 if self.attaching.load(Ordering::Acquire) > 0 {
                     let mut early = self.early_unsolicited.lock();
                     if early.len() < 256 {
@@ -1441,7 +1466,14 @@ impl TyttyyConnection {
     fn lost(self: &Arc<Self>) {
         self.link.store(DOWN, Ordering::Release);
         self.end_streams();
-        let live = || self.sessions.lock().values().any(|b| b.is_live());
+        let live = || {
+            let bridges: Vec<Arc<SessionBridge>> = {
+                let mut sessions = self.sessions.lock();
+                sessions.retain(|_, w| w.strong_count() > 0);
+                sessions.values().filter_map(Weak::upgrade).collect()
+            };
+            bridges.iter().any(|b| b.is_live())
+        };
         self.tell_link();
         if self.reconnects() && (self.always.load(Ordering::Acquire) || live()) {
             self.keep_connected();
@@ -1530,13 +1562,20 @@ impl TyttyyConnection {
         let Ok(list) = self.sessions() else {
             return;
         };
-        let bridges = self.sessions.lock();
-        for summary in list {
-            if let Some(bridge) = bridges.get(&summary.id) {
-                let mut st = bridge.state.lock();
-                st.foreground = summary.foreground_process;
-                st.cwd = summary.cwd;
-            }
+        let updates: Vec<(Arc<SessionBridge>, Option<String>, Option<String>)> = {
+            let mut sessions = self.sessions.lock();
+            sessions.retain(|_, w| w.strong_count() > 0);
+            list.into_iter()
+                .filter_map(|summary| {
+                    let bridge = sessions.get(&summary.id).and_then(Weak::upgrade)?;
+                    Some((bridge, summary.foreground_process, summary.cwd))
+                })
+                .collect()
+        };
+        for (bridge, foreground, cwd) in updates {
+            let mut st = bridge.state.lock();
+            st.foreground = foreground;
+            st.cwd = cwd;
         }
     }
 
@@ -1612,7 +1651,12 @@ impl TyttyyConnection {
             _ => return Err(io::Error::other("unexpected spawned reply")),
         };
         let pty = self.attach(&summary.id, Role::Writer, 0, false, false)?;
-        if let Some(bridge) = self.sessions.lock().get(&summary.id) {
+        let bridge = self
+            .sessions
+            .lock()
+            .get(&summary.id)
+            .and_then(Weak::upgrade);
+        if let Some(bridge) = bridge {
             let mut st = bridge.state.lock();
             st.foreground = summary.foreground_process;
             st.cwd = summary.cwd;
@@ -1728,7 +1772,7 @@ impl TyttyyConnection {
         let mut buffered = Vec::new();
         {
             let mut sessions = self.sessions.lock();
-            sessions.insert(id.clone(), bridge.clone());
+            sessions.insert(id.clone(), Arc::downgrade(&bridge));
             let mut early = self.early_unsolicited.lock();
             let mut i = 0;
             while i < early.len() {
@@ -1762,7 +1806,7 @@ impl TyttyyConnection {
             if self.is_connected() {
                 return None;
             }
-            sessions.insert(session_id.to_owned(), bridge.clone());
+            sessions.insert(session_id.to_owned(), Arc::downgrade(&bridge));
         }
         bridge.note(&format!("Connecting to {}", self.host));
         self.keep_connected();
@@ -1855,7 +1899,15 @@ impl TyttyyReader {
             let n = (self.current.len() - self.pos).min(buf.len());
             buf[..n].copy_from_slice(&self.current[self.pos..self.pos + n]);
             self.pos += n;
+            if self.pos >= self.current.len() {
+                self.current = Vec::new();
+                self.pos = 0;
+            }
             return Ok(crate::ReadEvent::Data(n));
+        }
+        if !self.current.is_empty() {
+            self.current = Vec::new();
+            self.pos = 0;
         }
         let mut st = self.bridge.state.lock();
         loop {
@@ -1867,12 +1919,13 @@ impl TyttyyReader {
             match item {
                 Some(StreamItem::Resize(size)) => return Ok(crate::ReadEvent::Resize(size)),
                 Some(StreamItem::Data(chunk)) => {
-                    self.current = chunk;
-                    self.pos = 0;
                     drop(st);
-                    let n = self.current.len().min(buf.len());
-                    buf[..n].copy_from_slice(&self.current[..n]);
-                    self.pos = n;
+                    let n = chunk.len().min(buf.len());
+                    buf[..n].copy_from_slice(&chunk[..n]);
+                    if n < chunk.len() {
+                        self.current = chunk;
+                        self.pos = n;
+                    }
                     return Ok(crate::ReadEvent::Data(n));
                 }
                 None if st.eof => return Ok(crate::ReadEvent::Eof),
@@ -2179,7 +2232,12 @@ impl TyttyyChild {
         } else {
             let _ = self.bridge.conn.call(5, &e.0);
         }
-        self.bridge.conn.sessions.lock().remove(&self.bridge.id);
+        let mut sessions = self.bridge.conn.sessions.lock();
+        if let Some(existing) = sessions.get(&self.bridge.id)
+            && std::ptr::eq(existing.as_ptr(), Arc::as_ptr(&self.bridge))
+        {
+            sessions.remove(&self.bridge.id);
+        }
         Ok(())
     }
 }
@@ -2243,5 +2301,41 @@ mod tests {
             reader.read_or_resize(&mut buf).unwrap(),
             crate::ReadEvent::Eof
         );
+    }
+
+    #[test]
+    fn session_bridge_drops_without_cycle_and_preserves_reattached_entry() {
+        let conn = test_conn();
+        let conn_weak = Arc::downgrade(&conn);
+
+        let first = conn.empty_bridge("sid-dup", Role::Writer);
+        let first_weak = Arc::downgrade(&first);
+        conn.sessions
+            .lock()
+            .insert("sid-dup".to_owned(), Arc::downgrade(&first));
+
+        // Dropping the only strong ref removes the entry cleanly.
+        drop(first);
+        assert_eq!(first_weak.strong_count(), 0);
+        assert!(!conn.sessions.lock().contains_key("sid-dup"));
+
+        // Re-attaching under the same id must not be evicted when the old bridge drops.
+        let old = conn.empty_bridge("sid-dup", Role::Writer);
+        let newer = conn.empty_bridge("sid-dup", Role::Writer);
+        conn.sessions
+            .lock()
+            .insert("sid-dup".to_owned(), Arc::downgrade(&newer));
+        drop(old);
+        assert!(
+            conn.sessions
+                .lock()
+                .get("sid-dup")
+                .is_some_and(|w| std::ptr::eq(w.as_ptr(), Arc::as_ptr(&newer)))
+        );
+
+        drop(newer);
+        assert!(conn.sessions.lock().is_empty());
+        drop(conn);
+        assert_eq!(conn_weak.strong_count(), 0);
     }
 }
