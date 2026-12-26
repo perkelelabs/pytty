@@ -35,8 +35,11 @@ A second serial port (`ports.sock`) carries the list of the ports that the Linux
 
 The core has the machines, the spaces and the tabs, as in the desktop apps. The button at the left of the
 tabs shows all of them, and the terminals are pages that follow the finger. Only the page where it
-stops takes the keyboard and gives its size to the program. *New Agent* runs the
-command from the settings in a new tab.
+stops takes the keyboard and gives its size to the program. The magnifying glass (Command+Shift+P
+on a keyboard) finds an open tab of any machine by its title, space, machine or folder, and some commands, such as
+*Undo Close*: it is the [command palette](core-api.md#command-palette) of the core. *New Agent* runs the
+command from the settings in a new tab. With *Close Keyboard After Return* in the settings, a Return without
+Control or Option closes the keyboard of iOS.
 
 The Linux of the app is an entry in `[[hosts]]` too, but the app has no other local machine. So the app
 tells the core that this entry is its own machine (`pytty_app_set_own_machine`), and gives it the name of the phone.
@@ -211,7 +214,7 @@ builds read these variables (`SIMCTL_CHILD_` in front, for `simctl launch`):
 
 | Variable | Effect |
 |---|---|
-| `PYTTY_STEPS` | Input, one step a line: `type:<text>`, `enter`, `ctrl:<letter>`, `shift-tab`, `new-tab`, `new-tab:<machine>`, `new-agent`, `new-space:<machine>`, `machine:<name>`, `space:<name>`, `tab:<index>`, `close-tab`, `keyboard:<on or off>`, `rotate:<landscape or portrait>`, `machines`, `settings`, `devices`, `allow:<device>`, `forbid:<device>`, `login`, `logout`, `vm-stop`, `vm-start`, `vm-download:<url>`, `wait:<seconds>` |
+| `PYTTY_STEPS` | Input, one step a line: `type:<text>`, `enter`, `ctrl:<letter>`, `shift-tab`, `new-tab`, `new-tab:<machine>`, `new-agent`, `new-space:<machine>`, `machine:<name>`, `space:<name>`, `tab:<index>`, `close-tab`, `keyboard:<on or off>`, `rotate:<landscape or portrait>`, `machines`, `search`, `search:<text>` (goes to the first result), `settings`, `devices`, `allow:<device>`, `forbid:<device>`, `login`, `logout`, `vm-stop`, `vm-start`, `vm-download:<url>`, `wait:<seconds>` |
 | `PYTTY_SYSTEM` | The address of a system, downloaded when there is none |
 | `PYTTY_SLOW=1` | The interpreter |
 | `PYTTY_SETTINGS=1`, `PYTTY_MACHINES=1` | The settings or the machines are open at the start |

@@ -118,6 +118,7 @@
 
 [notifications]
 # desktop = true              # notifications programs send (OSC 9, OSC 777)
+# agent_finished = false      # notify when an agent finishes (OSC 7501 done)
 # long_command_seconds = 10   # notify when a longer command finishes (shell integration); 0: off
 # only_when_unfocused = true
 # bell = "sound"              # sound, visual, both, none

@@ -337,6 +337,26 @@ pub unsafe extern "C" fn pytty_app_select_tab(app: *mut PyTTYApp, window: u64, t
         .select_tab(WindowId::from_raw(window), TabId::from_raw(tab))
 }
 
+/// Sets the custom title of `tab`. NULL or an empty/whitespace-only string resets the
+/// tab to follow its focused pane's title again. Returns whether anything changed.
+///
+/// # Safety
+/// `app` is a live `PyTTYApp` (main thread); `title` is NULL or a valid string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pytty_app_set_tab_title(
+    app: *mut PyTTYApp,
+    tab: u64,
+    title: *const c_char,
+) -> bool {
+    let title = unsafe { read_str(title) }
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    unsafe { self::app(app) }
+        .ws
+        .set_tab_title(TabId::from_raw(tab), title)
+}
+
 /// Hold automatic tab ordering until the native tab drag ends or is cancelled.
 ///
 /// # Safety

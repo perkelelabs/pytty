@@ -1177,6 +1177,23 @@ mod tests {
         assert!(rows[0].3.contains(&first_tab));
         assert!(unsafe { pytty_app_activate_pane(app, first_pane) });
 
+        // Rename Tab: set custom title and reset with empty string.
+        assert!(unsafe { crate::pytty_app_set_tab_title(app, first_tab, c"Custom Tab".as_ptr()) });
+        assert_eq!(
+            unsafe { self::app(app) }
+                .ws
+                .tab_custom_title(TabId::from_raw(first_tab))
+                .as_deref(),
+            Some("Custom Tab")
+        );
+        assert!(unsafe { crate::pytty_app_set_tab_title(app, first_tab, c"   ".as_ptr()) });
+        assert_eq!(
+            unsafe { self::app(app) }
+                .ws
+                .tab_custom_title(TabId::from_raw(first_tab)),
+            None
+        );
+
         unsafe { crate::pytty_app_free(app) };
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -600,6 +600,11 @@ impl App {
                     reader.older();
                 }
             }
+            "read_box" => {
+                if let Some(reader) = self.reader(client, pane) {
+                    reader.change_box(message);
+                }
+            }
             "read_answer" => {
                 let choices = message["choices"].as_array().into_iter().flatten();
                 let choices: Vec<&str> = choices.filter_map(Value::as_str).collect();

@@ -2113,3 +2113,36 @@ fn the_session_that_receives_a_file_gets_no_tab() {
 
     assert!(web.sessions().unwrap()[0].receives_file());
 }
+
+#[test]
+fn focus_and_resize_on_tyttyy_session_do_not_deadlock() {
+    let Ok(bin) = find_tyttyy_bin() else {
+        eprintln!("skipping: tyttyy binary not present");
+        return;
+    };
+    let _state = TempState::new("focus-resize");
+    let conn = TyttyyConnection::connect("local", vec![bin, "serve".into()]).unwrap();
+    let cfg = SessionConfig {
+        command: vec!["/bin/cat".into()],
+        cwd: Some(PathBuf::from("/")),
+        size: GridSize::new(80, 24),
+        tyttyy: Some(conn),
+        ..SessionConfig::default()
+    };
+    let session = Arc::new(Session::spawn(cfg, Arc::new(|| {})).unwrap());
+    let grid = session.size();
+
+    let s = Arc::clone(&session);
+    let (tx, rx) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        s.resize(grid).unwrap();
+        s.focus(true);
+        s.release_size();
+        s.focus(true);
+        s.resize(grid).unwrap();
+        s.focus(true);
+        let _ = tx.send(());
+    });
+    rx.recv_timeout(Duration::from_secs(5))
+        .expect("Session::focus/resize deadlocked on tyttyy session");
+}

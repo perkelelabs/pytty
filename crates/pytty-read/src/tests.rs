@@ -5,6 +5,8 @@ use std::sync::mpsc::{Receiver, channel};
 #[derive(Default)]
 struct Fake {
     now: Mutex<(AgentLog, String, bool)>,
+    boxed: Mutex<String>,
+    asked: Mutex<Vec<Value>>,
 }
 
 impl Fake {
@@ -39,6 +41,15 @@ impl Source for Arc<Fake> {
         let data = now.1.as_bytes();
         let from = data.len().min(from as usize);
         Ok(data[from..data.len().min(from + len as usize)].to_vec())
+    }
+
+    fn control(&self, text: &str, _: Duration) -> io::Result<String> {
+        let request: Value = serde_json::from_str(text)?;
+        if request["do"] == "state" {
+            return Ok(lock(&self.boxed).clone());
+        }
+        lock(&self.asked).push(request);
+        Ok(r#"{"error":"no such address"}"#.into())
     }
 }
 
@@ -150,4 +161,43 @@ fn an_answer_goes_one_key_at_a_time_and_only_to_its_question() {
     let last = last.unwrap();
     assert_eq!(last["tail"], "Press any key to go on");
     assert_eq!(last["question"], Value::Null);
+}
+
+#[test]
+fn the_page_gets_the_state_of_the_box_and_answers_it() {
+    let fake = Arc::new(Fake::default());
+    let state = json!({ "is": "1", "project": "shop", "questions": [], "rights": [] });
+    *lock(&fake.boxed) = state.to_string();
+    let (reader, rx) = open(Agent::Claude, &fake);
+    let next = |t: &str| {
+        loop {
+            let value = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            if value["t"] == t {
+                return value;
+            }
+        }
+    };
+    let first = next("read_box");
+    assert_eq!(first["box"]["project"], "shop");
+    assert!(first["box"].get("is").is_none());
+    reader.change_box(&json!({ "do": "state" }));
+    reader.change_box(&json!({
+        "do": "answer", "number": 7, "yes": true, "always": false, "pane": 3, "t": "read_box",
+    }));
+    assert_eq!(next("read_box_done")["problem"], "no such address");
+    let asked = json!({ "do": "answer", "number": 7, "yes": true, "always": false });
+    assert_eq!(*lock(&fake.asked), [asked]);
+    lock(&fake.boxed).clear();
+    assert!(next("read_box")["box"].is_null());
+}
+
+#[test]
+fn agent_named_is_case_insensitive_and_accepts_display_names() {
+    assert_eq!(Agent::named("claude"), Some(Agent::Claude));
+    assert_eq!(Agent::named("CLAUDE"), Some(Agent::Claude));
+    assert_eq!(Agent::named("Claude Code"), Some(Agent::Claude));
+    assert_eq!(Agent::named(" codex "), Some(Agent::Codex));
+    assert_eq!(Agent::named("agy"), Some(Agent::Antigravity));
+    assert_eq!(Agent::named("Antigravity"), Some(Agent::Antigravity));
+    assert_eq!(Agent::named("zsh"), None);
 }
