@@ -105,6 +105,7 @@ pub unsafe extern "C" fn pytty_app_new(
         }
     });
     let mut helper_warning = install_ctty_helper();
+    #[cfg_attr(target_os = "ios", allow(unused_mut))]
     let (mut ws, startup_warnings) = Workspace::load(path, notifier);
     #[cfg(not(target_os = "ios"))]
     {

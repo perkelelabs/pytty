@@ -1954,6 +1954,14 @@ void pytty_string_free(char *s);
 void pytty_app_warm_up(PyTTYApp *app, float scale);
 
 /**
+ * Immediately compresses scrollback for every session (e.g. on an OS memory warning).
+ *
+ * # Safety
+ * `app` is a live `PyTTYApp` (main thread).
+ */
+void pytty_app_memory_pressure(PyTTYApp *app);
+
+/**
  * Creates the app: loads the config file (`config_path`, or the platform default when
  * NULL) and watches it for changes. Problems arrive as `PYTTY_EVENT_KIND_CONFIG_WARNING`
  * events. Free with `pytty_app_free`.
@@ -4377,6 +4385,15 @@ PyTTYSurface *pytty_surface_new(PyTTYApp *app,
                                 uint32_t width,
                                 uint32_t height,
                                 float scale);
+
+/**
+ * Frees spare GPU buffers and the session's cached render state while a surface is hidden
+ * or covered, or under memory pressure. Safe to call from any thread.
+ *
+ * # Safety
+ * `surface` is live.
+ */
+void pytty_surface_trim(PyTTYSurface *surface);
 
 /**
  * Frees the surface and its renderer. The frontend's render thread must no longer use it.
