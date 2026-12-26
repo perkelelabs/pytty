@@ -143,18 +143,21 @@ final class AppModel {
 
     private func open(on machine: String, in space: Core.Space?) -> Bool {
         guard let core else { return false }
-        let before = activeTab?.id
         let spaces = spaces.filter { $0.machine == machine }
+        let opened: Bool
         if window == 0 {
             window = core.openWindow(on: machine)
+            opened = window != 0
         } else if let space = space ?? spaces.first(where: { $0.id == activeSpace?.id }) ?? spaces.first {
-            core.perform("new_tab", pane: pytty_app_space_pane(core.handle, space.id))
+            opened = core.perform("new_tab", pane: pytty_app_space_pane(core.handle, space.id))
+            // The window still shows the space of before.
+            if opened { _ = pytty_app_select_space(core.handle, space.id) }
         } else {
-            _ = pytty_app_select_machine(core.handle, window, machine)
+            opened = pytty_app_select_machine(core.handle, window, machine)
         }
         core.poll()
         refresh()
-        return activeTab != nil && activeTab?.id != before
+        return opened && activeTab != nil
     }
 
     func newSpace(on machine: String) {
