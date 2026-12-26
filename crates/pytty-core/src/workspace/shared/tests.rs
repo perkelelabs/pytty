@@ -787,7 +787,7 @@ fn reported_pane_titles_sync_between_members() {
     let x_pane = x.pane_of(&x_ref);
     let main_pane = main.pane_of(&x_ref);
 
-    x.ws.set_pane_reported_title(x_pane, Some("Traficom-kokeilulupahakemus".to_owned()))
+    x.ws.set_pane_reported_title(x_pane, Some("A title of the agent".to_owned()))
         .unwrap();
     wait(
         &mut [&mut x, &mut main],
@@ -798,8 +798,8 @@ fn reported_pane_titles_sync_between_members() {
             let reported = sess.and_then(|s| s.reported_title());
             // The tab is in a space of the other machine, and so not in the snapshot of the window.
             let title = sess.map(|s| s.title()).unwrap_or_default();
-            reported.as_deref() == Some("Traficom-kokeilulupahakemus")
-                && title.contains("Traficom-kokeilulupahakemus")
+            reported.as_deref() == Some("A title of the agent")
+                && title.contains("A title of the agent")
         },
     );
 

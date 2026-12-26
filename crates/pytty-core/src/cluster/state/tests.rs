@@ -604,7 +604,7 @@ fn session_reported_titles_sync_with_lww_and_prune() {
     );
     assert!(no_edit.is_empty(), "absent None emits no edit");
 
-    let first_title = BTreeMap::from([("x/1".to_owned(), Some("Traficom".to_owned()))]);
+    let first_title = BTreeMap::from([("x/1".to_owned(), Some("First".to_owned()))]);
     let delta1 = a.state.edit(
         &Edit {
             base: &a.layout,
