@@ -1034,9 +1034,11 @@ fn two_readers_get_every_change() {
     };
     let (mut other, mut reader) = (Frame::default(), pytty_core::FrameReader::default());
     assert!(h.session.fill_watched(&mut other, &mut reader).unwrap());
-    assert!(other.full_redraw && lines(&other)[0].starts_with('$'));
+    assert!(other.full_redraw);
+    // Not always the first row: cmd.exe prints its banner above the prompt.
+    assert!(lines(&other).iter().any(|l| l.starts_with('$')));
     for (round, text) in ["one", "two", "three"].into_iter().enumerate() {
-        h.session.write(format!("echo {text}\n").as_bytes());
+        h.type_text(&format!("echo {text}\n"));
         // The first reader takes the change out of the terminal.
         h.wait_for("the output", |h| h.lines().iter().any(|l| l == text));
         if round == 1 {
@@ -1051,7 +1053,7 @@ fn two_readers_get_every_change() {
         assert!(!other.full_redraw, "only the rows that changed");
     }
     // The other way round.
-    h.session.write(b"echo four\n");
+    h.type_text("echo four\n");
     let deadline = Instant::now() + TIMEOUT;
     while !lines(&other).iter().any(|l| l == "four") {
         assert!(Instant::now() < deadline);
@@ -1061,7 +1063,7 @@ fn two_readers_get_every_change() {
     assert!(h.session.needs_render(), "the window was not drawn");
     h.wait_for("the output", |h| h.lines().iter().any(|l| l == "four"));
     h.session.unwatch();
-    h.session.write(b"echo five\n");
+    h.type_text("echo five\n");
     h.wait_for("the output", |h| h.lines().iter().any(|l| l == "five"));
 }
 

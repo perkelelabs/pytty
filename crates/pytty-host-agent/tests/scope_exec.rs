@@ -1,5 +1,8 @@
 //! The `--scope-exec` launcher, run as the built agent binary.
 
+// The agent does its work only on Linux.
+#![cfg(target_os = "linux")]
+
 use std::process::{Command, Output, Stdio};
 
 fn scope_exec(path: Option<&str>, args: &[&str]) -> Output {
