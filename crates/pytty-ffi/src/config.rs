@@ -351,6 +351,47 @@ pub unsafe extern "C" fn pytty_app_config_get(
     owned_string(&value.to_string())
 }
 
+/// The texts of the list option `key`, one in each line (owned, `pytty_string_free`); the
+/// default when unset; NULL for an unknown key and for an option that is no list.
+///
+/// # Safety
+/// `app` is a live `PyTTYApp` (main thread); `key` is a valid string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pytty_app_config_list(
+    app: *mut PyTTYApp,
+    key: *const c_char,
+) -> *mut c_char {
+    let app = unsafe { self::app(app) };
+    let option = unsafe { read_str(key) }.and_then(|k| app.ws.config().option(k));
+    match option.map(|option| (option.value, option.default)) {
+        Some((ConfigValue::List(list), _) | (ConfigValue::Unset, ConfigValue::List(list))) => {
+            owned_string(&list.join("\n"))
+        }
+        _ => std::ptr::null_mut(),
+    }
+}
+
+/// Sets the list option `key` to the lines of `text`, without empty ones, or to its default
+/// when `text` is NULL. On failure returns false, as [`pytty_app_set_config`] does.
+///
+/// # Safety
+/// `app` is a live `PyTTYApp` (main thread); `key` is a valid string; `text` is NULL or a valid
+/// string; `error` is NULL or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pytty_app_set_config_list(
+    app: *mut PyTTYApp,
+    key: *const c_char,
+    text: *const c_char,
+    error: *mut *mut c_char,
+) -> bool {
+    let list = unsafe { read_str(text) }.map(|text| {
+        let lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
+        ConfigValue::List(lines.map(str::to_owned).collect())
+    });
+    let value = c_string(&list.map_or(String::new(), |list| list.to_string()));
+    unsafe { pytty_app_set_config(app, key, value.as_ptr(), error) }
+}
+
 /// Whether `section` (`PyTTYConfigOption::section`) holds colour overrides (`colors`,
 /// `dark_colors`, `light_colors`, also in a profile). A settings window shows no page of
 /// these; it lists only the options the file sets, each with a remove button.

@@ -177,6 +177,8 @@ dialog .buttons { display: flex; gap: 12px; }
   user-select: text; -webkit-user-select: text; }
 .entry:focus { outline: 2px solid color-mix(in srgb, var(--accent) 60%, transparent); }
 dialog.alert .entry { margin-bottom: 20px; }
+dialog.commands textarea { resize: vertical; line-height: 22px; }
+.menu button { max-width: min(420px, calc(100vw - 28px)); overflow-wrap: anywhere; }
 
 dialog.palette { width: 560px; margin-top: 60px; overflow: hidden; }
 .palette .entry { margin: 12px; width: calc(100% - 24px); }

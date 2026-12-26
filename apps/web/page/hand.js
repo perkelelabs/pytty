@@ -7,7 +7,7 @@ import * as panes from "./panes.js";
 import { closeDrawer, focusedPane, isHand, placeText, run, S } from "./main.js";
 import { eventContents, paste } from "./clipboard.js";
 import { erase, press, typed } from "./input.js";
-import { agentOf, attachReading, commandMenu, hasCommands, readsNow, readSent, renderAttachments, takeAttachments } from "./reading.js";
+import { agentOf, attachReading, commandMenu, readsNow, readSent, renderAttachments, takeAttachments } from "./reading.js";
 
 // [text, name, what it does]
 const KEYS = [
@@ -73,7 +73,7 @@ export function showHand() {
   field.setAttribute("autocorrect", reading ? "on" : "off");
   field.spellcheck = reading;
   $("hint").textContent = reading ? `Message to ${agentOf(focusedPane())}` : direct() ? "Keys for the program" : "Command";
-  $("commands").hidden = !reading || !hasCommands(focusedPane());
+  $("commands").hidden = !reading;
   bubble();
   settle();
 }

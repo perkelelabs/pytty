@@ -43,11 +43,6 @@ final class ReadView: UIView, WKNavigationDelegate, WKScriptMessageHandler, UITe
         "old": "The machine of this terminal needs tyttyy 1.5 for that.",
         "none": "This terminal has no conversation that can be read.",
     ]
-    /// By the name of the agent, as in `apps/web/page/reading.js`.
-    private static let commands: [String: [(String, String)]] = {
-        let all = [("/clear", "New conversation"), ("/resume", "Earlier conversations"), ("/model", "Choose the model")]
-        return ["Claude": all + [("/remote-control", "Go on in the Claude app")], "Codex": all]
-    }()
     private static let silent = "The machine of this terminal does not answer."
     /// Only the terminal of the user follows its conversation. The others keep what they show.
     var isLive = false {
@@ -119,12 +114,8 @@ final class ReadView: UIView, WKNavigationDelegate, WKScriptMessageHandler, UITe
         attach.configuration = attachLook
         attach.maximumContentSizeCategory = .large
         attach.accessibilityLabel = "Attach"
-        // The page knows whether the agent asks something: the command would be the answer.
-        let commands = (Self.commands[name] ?? []).map { command, about in
-            UIAction(title: command, subtitle: about) { [weak self] _ in self?.call("command(text)", command) }
-        }
         attach.menu = UIMenu(children: [
-            UIMenu(options: .displayInline, children: commands),
+            UIDeferredMenuElement.uncached { [weak self] show in show(self.map { [$0.commandMenu()] } ?? []) },
             UIAction(title: "Photos", image: UIImage(systemName: "photo")) { _ in AppModel.shared.picksPhotos = true },
             UIAction(title: "Files", image: UIImage(systemName: "folder")) { _ in AppModel.shared.picksFiles = true },
         ])
@@ -382,11 +373,42 @@ final class ReadView: UIView, WKNavigationDelegate, WKScriptMessageHandler, UITe
         core.poll()
     }
 
+    /// The list of this agent in the config.
+    private var commandsKey: String { "agent_commands.\(name.lowercased())" }
+
+    private var commands: String {
+        guard let text = pytty_app_config_list(core.handle, commandsKey) else { return "" }
+        defer { pytty_string_free(text) }
+        return String(cString: text)
+    }
+
+    private func commandMenu() -> UIMenu {
+        // The page knows whether the agent asks something: the command would be the answer.
+        let all = commands.split(separator: "\n").map(String.init).map { command in
+            UIAction(title: command) { [weak self] _ in self?.call("command(text)", command) }
+        }
+        let edit = UIAction(title: "Edit Commands…", image: UIImage(systemName: "pencil")) { [weak self] _ in self?.editCommands() }
+        return UIMenu(options: .displayInline, children: all + [edit])
+    }
+
+    private func editCommands() {
+        let editor = CommandsEditor(name: name, text: commands) { [weak self] text in
+            guard let self else { return }
+            var error: UnsafeMutablePointer<CChar>?
+            if !pytty_app_set_config_list(core.handle, commandsKey, text, &error) {
+                AppModel.shared.problem = error.map { String(cString: $0) } ?? "The commands were not saved."
+            }
+            error.map { pytty_string_free($0) }
+        }
+        window?.rootViewController?.present(UINavigationController(rootViewController: editor), animated: true)
+    }
+
     /// The text in the field stays.
     private func sendCommand(_ text: String) {
         if !pytty_app_send_composer(core.handle, pane, text, text.utf8.count, true) {
             AppModel.shared.problem = "The command was not sent."
         }
+        call("sent(text)", text)
         core.poll()
     }
 
@@ -409,6 +431,71 @@ final class ReadView: UIView, WKNavigationDelegate, WKScriptMessageHandler, UITe
     override func layoutSubviews() {
         super.layoutSubviews()
         fieldChanged()
+    }
+}
+
+/// The commands of an agent, one in each line.
+private final class CommandsEditor: UIViewController {
+    private let field = UITextView()
+    private let save: (String?) -> Void
+
+    /// `save` gets nil for the defaults.
+    init(name: String, text: String, save: @escaping (String?) -> Void) {
+        self.save = save
+        super.init(nibName: nil, bundle: nil)
+        title = "Commands for \(name)"
+        field.text = text
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("not supported") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .systemBackground
+        let about = UILabel()
+        about.text = "One in each line, in the order of the menu. A message works too."
+        about.font = .preferredFont(forTextStyle: .footnote)
+        about.textColor = .secondaryLabel
+        about.adjustsFontForContentSizeCategory = true
+        about.numberOfLines = 0
+        field.font = .preferredFont(forTextStyle: .body)
+        field.adjustsFontForContentSizeCategory = true
+        field.autocapitalizationType = .none
+        field.autocorrectionType = .no
+        field.smartDashesType = .no
+        field.smartQuotesType = .no
+        field.accessibilityLabel = "Commands"
+        for each in [about, field] {
+            each.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(each)
+        }
+        NSLayoutConstraint.activate([
+            about.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
+            about.leadingAnchor.constraint(equalTo: view.layoutMarginsGuide.leadingAnchor),
+            about.trailingAnchor.constraint(equalTo: view.layoutMarginsGuide.trailingAnchor),
+            field.topAnchor.constraint(equalTo: about.bottomAnchor, constant: 8),
+            field.leadingAnchor.constraint(equalTo: about.leadingAnchor, constant: -5),
+            field.trailingAnchor.constraint(equalTo: about.trailingAnchor, constant: 5),
+            field.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
+        ])
+        navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .cancel, primaryAction: UIAction { [weak self] _ in
+            self?.dismiss(animated: true)
+        })
+        navigationItem.rightBarButtonItems = [
+            UIBarButtonItem(systemItem: .save, primaryAction: UIAction { [weak self] _ in self?.finish(self?.field.text ?? "") }),
+            UIBarButtonItem(title: "Defaults", primaryAction: UIAction { [weak self] _ in self?.finish(nil) }),
+        ]
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        field.becomeFirstResponder()
+    }
+
+    private func finish(_ text: String?) {
+        save(text)
+        dismiss(animated: true)
     }
 }
 

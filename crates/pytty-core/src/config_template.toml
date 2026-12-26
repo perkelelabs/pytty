@@ -177,6 +177,11 @@
 # link_ports = "9001-9008"    # links to servers of the machines open through these ports; empty: off
 # agent = "claude"            # the command of the New Agent button of the page; empty: no button
 
+[agent_commands]              # the menu of the `/` button in the conversation of an agent
+# claude = ["/clear", "/resume", "/model", "/remote-control"]
+# codex = ["/clear", "/resume", "/model", "/status"]
+# antigravity = ["/clear", "/resume", "/model", "/usage"]
+
 [startup]
 # run = []                    # e.g. ["my-session-tool", "restore"], after the initial windows open
 
