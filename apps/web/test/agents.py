@@ -1,13 +1,16 @@
 #!/usr/bin/python3
 """A false coding agent: it writes its log and draws its screen like the one whose name it has
-(claude, codex or agy). `--mb 50` starts with a log of that size. `--hidden`: Codex does not tell its conversation."""
+(claude, codex or agy). `--mb 50` starts with a log of that size. `--hidden`: Codex does not tell its conversation.
+`--box`: it is in a box that asks for access."""
 import json
 import os
 import select
 import shutil
+import socket
 import sys
 import termios
 import textwrap
+import threading
 import time
 import tty
 import uuid
@@ -141,7 +144,53 @@ def key(wait=None):
 SAID = "● Each morning, two litres for each plant."
 
 
+class Box:
+    """The control socket of a box: it asks for one address, and takes answers."""
+
+    def __init__(self, path):
+        self.state = {"project": "garden", "repo": "me/garden", "wrong": None,
+                      "questions": [{"number": 1, "kind": "net", "what": "seeds.example.org:443"}],
+                      "rights": [{"right": "pass", "what": "garden/*", "always": True}]}
+        self.server = socket.create_server(path, family=socket.AF_UNIX)
+        threading.Thread(target=self.serve, daemon=True).start()
+
+    def serve(self):
+        while True:
+            client = self.server.accept()[0]
+            threading.Thread(target=self.answer, args=(client,), daemon=True).start()
+
+    def answer(self, client):
+        request = json.loads(client.makefile().readline())
+        reply = {"done": True}
+        right = None
+        if request["do"] == "state":
+            until = time.time() + request["wait"] / 1000
+            while json.dumps(self.state) == request["known"] and time.time() < until:
+                time.sleep(0.1)
+            reply = {**self.state, "is": json.dumps(self.state)}
+        elif request["do"] == "answer":
+            asked = self.state["questions"].pop()
+            if request["yes"]:
+                right = {"right": asked["kind"], "what": asked["what"], "always": request["always"]}
+        elif request["do"] == "give":
+            if " " in request["what"]:
+                reply = {"error": "this is no address, such as example.org"}
+            else:
+                right = {name: request[name] for name in ("right", "what", "always")}
+        elif request["do"] == "kill":
+            os.kill(os.getpid(), 9)
+        if right:
+            self.state = {**self.state, "rights": [*self.state["rights"], right]}
+        client.sendall((json.dumps(reply) + "\n").encode())
+        client.close()
+
+
 def main():
+    if "--box" in sys.argv:
+        if "TYTTYY_CONTROL" not in os.environ:
+            os.environ["TYTTYY_CONTROL"] = f"/tmp/box-{os.getpid()}"
+            os.execv(sys.argv[0], sys.argv)
+        Box(os.environ["TYTTYY_CONTROL"])
     log = Log()
     size = float(sys.argv[sys.argv.index("--mb") + 1]) if "--mb" in sys.argv else 0.02
     made = number = 0
