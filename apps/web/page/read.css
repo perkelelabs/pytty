@@ -126,4 +126,5 @@
   background: var(--read-box); border: 1px solid var(--read-line); outline-offset: 0; }
 .read .write-box button { flex: none; width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; }
 .read .write-box .attach { background: var(--read-box); border: 1px solid var(--read-line); }
+.read .write-box .commands { font-size: 18px; font-weight: 600; }
 .read .write-box .send { background: var(--accent, #3584e4); color: #fff; }

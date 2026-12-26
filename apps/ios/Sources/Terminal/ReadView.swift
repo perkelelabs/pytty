@@ -43,6 +43,11 @@ final class ReadView: UIView, WKNavigationDelegate, WKScriptMessageHandler, UITe
         "old": "The machine of this terminal needs tyttyy 1.5 for that.",
         "none": "This terminal has no conversation that can be read.",
     ]
+    /// By the name of the agent, as in `apps/web/page/reading.js`.
+    private static let commands: [String: [(String, String)]] = {
+        let all = [("/clear", "New conversation"), ("/resume", "Earlier conversations"), ("/model", "Choose the model")]
+        return ["Claude": all + [("/remote-control", "Go on in the Claude app")], "Codex": all]
+    }()
     private static let silent = "The machine of this terminal does not answer."
     /// Only the terminal of the user follows its conversation. The others keep what they show.
     var isLive = false {
@@ -114,7 +119,12 @@ final class ReadView: UIView, WKNavigationDelegate, WKScriptMessageHandler, UITe
         attach.configuration = attachLook
         attach.maximumContentSizeCategory = .large
         attach.accessibilityLabel = "Attach"
+        // The page knows whether the agent asks something: the command would be the answer.
+        let commands = (Self.commands[name] ?? []).map { command, about in
+            UIAction(title: command, subtitle: about) { [weak self] _ in self?.call("command(text)", command) }
+        }
         attach.menu = UIMenu(children: [
+            UIMenu(options: .displayInline, children: commands),
             UIAction(title: "Photos", image: UIImage(systemName: "photo")) { _ in AppModel.shared.picksPhotos = true },
             UIAction(title: "Files", image: UIImage(systemName: "folder")) { _ in AppModel.shared.picksFiles = true },
         ])
@@ -295,6 +305,8 @@ final class ReadView: UIView, WKNavigationDelegate, WKScriptMessageHandler, UITe
         case "open_link": (message["url"] as? String).flatMap(URL.init(string:)).map { AppModel.shared.open($0, from: pane) }
         case "open_path": (message["path"] as? String).map { AppModel.shared.path = $0 }
         case "copy": (message["text"] as? String).map { UIPasteboard.general.string = $0 }
+        case "command": (message["text"] as? String).map { sendCommand($0) }
+        case "asks": AppModel.shared.problem = "Answer \(name) first."
         case "terminal": AppModel.shared.read(false, pane: pane)
         case "write": _ = field.becomeFirstResponder()
         case "stop": terminal.press(Key.escape)
@@ -366,6 +378,14 @@ final class ReadView: UIView, WKNavigationDelegate, WKScriptMessageHandler, UITe
             call("sent(text)", text)
             field.text = ""
             fieldChanged()
+        }
+        core.poll()
+    }
+
+    /// The text in the field stays.
+    private func sendCommand(_ text: String) {
+        if !pytty_app_send_composer(core.handle, pane, text, text.utf8.count, true) {
+            AppModel.shared.problem = "The command was not sent."
         }
         core.poll()
     }

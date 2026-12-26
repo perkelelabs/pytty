@@ -10,6 +10,12 @@ import { focusedPane, go, isHand, S } from "./main.js";
 
 /** The agents that crates/pytty-read knows. */
 const AGENTS = { claude: "Claude", codex: "Codex", agy: "Antigravity", antigravity: "Antigravity" };
+/** The commands behind one button. Only those that the agent takes without more text. */
+const CLAUDE = [["/clear", "New conversation"], ["/resume", "Earlier conversations"], ["/model", "Choose the model"]];
+const COMMANDS = {
+  claude: [...CLAUDE, ["/remote-control", "Go on in the Claude app"]],
+  codex: CLAUDE,
+};
 /** By pane: `{ view, live }`. The one of a pane that does not show stays for its next time. */
 const open = new Map();
 const KEPT = 6;
@@ -230,6 +236,21 @@ function insert(text) {
   area.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
+export const hasCommands = (pane) => !!COMMANDS[pane?.agent];
+
+/** The commands of the agent in a menu above the button. The text in the field stays. */
+export function commandMenu(button, pane) {
+  const list = COMMANDS[pane?.agent];
+  if (!list) return;
+  const run = (command) => {
+    if (!connected()) { toast("No connection: send the command again"); return; }
+    if (open.get(pane.id)?.view.isAsking) { toast(`Answer ${agentOf(pane)} first`); return; }
+    send("compose", { pane: pane.id, text: command, submit: true });
+  };
+  const place = button.getBoundingClientRect();
+  menu(list.map(([command, about]) => ({ title: command, keys: about, run: () => run(command) })), place.left, place.top - 6, false, true);
+}
+
 /** The field for a message on a computer; a phone has its own below the panes. */
 function field(pane, { view, agent }) {
   const attachments = el("div.attachments");
@@ -267,6 +288,7 @@ function field(pane, { view, agent }) {
   });
   renderAttachments(attachments, pane);
   const attach = el("button.attach", { ariaLabel: "Send Files", title: "Send Files", onclick: () => chooseFiles((files) => attachReading(files, pane)) }, icon("list-add"));
+  const commands = COMMANDS[agent] ? el("button.attach.commands", { ariaLabel: "Commands", title: "Commands", onclick: () => commandMenu(commands, { id: pane, agent }) }, "/") : null;
   const sendBtn = el("button.send", { ariaLabel: "Send", title: "Send", onclick: () => submit(false) }, icon("go-up"));
-  return el("div.write", {}, attachments, el("div.write-box", {}, attach, area, sendBtn));
+  return el("div.write", {}, attachments, el("div.write-box", {}, attach, commands, area, sendBtn));
 }

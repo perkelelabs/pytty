@@ -126,6 +126,9 @@ A phone shows the conversation first, a computer the terminal, and the choice st
 - What the agent does is one line for each step: tap it for the command and its result.
 - When the agent asks something, its answers are buttons. A screen that the page does not know shows below
   the text as it is, so that you see what you answer.
+- The `/` button left of the message field has the commands `/clear`, `/resume`, `/model` and, for Claude Code,
+  `/remote-control` (not for Antigravity). A tap sends the command at once, and the text in the field stays. While the
+  agent asks something, no command is sent: its Enter would be the answer.
 - A tap on a path offers to copy it or to add it to your message.
 - On a computer, the composer at the bottom has an attach button and supports pasting images and files.
 - The machine of the terminal needs `tyttyy` 1.5. Without it, or when it is not certain which conversation

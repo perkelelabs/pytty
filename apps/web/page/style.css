@@ -256,6 +256,8 @@ dialog.wide[open] { display: flex; flex-direction: column; }
 #write textarea { flex: 1; min-height: 40px; max-height: 132px; padding: 9px 12px; border-radius: 12px; resize: none; line-height: 22px; }
 #write button { width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; flex: none; }
 #write button.attach { background: color-mix(in srgb, currentColor 10%, transparent); }
+#write button#commands { font-size: 18px; font-weight: 600; }
+#write button#commands[hidden] { display: none; }
 #write button.send { background: var(--accent); color: #fff; }
 /* The keyboard of a phone on its side leaves room for the field and a line or two. The bar that Safari
    has above its keyboard covers the page there. */
