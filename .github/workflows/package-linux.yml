@@ -42,7 +42,7 @@ jobs:
         if: matrix.kind != 'flatpak'
         with:
           workspaces: ${{ matrix.kind == 'deb' && '. -> target/linux-deb' || '. -> target/linux' }}
-          key: ${{ matrix.kind }}-${{ env.PYTTY_LINUX_IMAGE_TAG }}-${{ hashFiles('third_party/libghostty-vt-sys/build.rs') }}
+          key: ${{ matrix.kind }}-${{ env.PYTTY_LINUX_IMAGE_TAG }}-${{ hashFiles('third_party/libghostty-vt-sys/build.rs', 'scripts/tyttyy.sh') }}
           cache-directories: ~/.cache/zig
           cache-workspace-crates: "true"
           cache-on-failure: "true"
