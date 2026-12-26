@@ -5,7 +5,7 @@ import { sendFiles, startDrop } from "./files.js";
 import { eventContents } from "./clipboard.js";
 import { send } from "./link.js";
 import * as panes from "./panes.js";
-import { isHand, paneMenu, run, S } from "./main.js";
+import { focusedPane, isHand, paneMenu, run, S } from "./main.js";
 import { focusReading } from "./reading.js";
 
 const input = $("input");
@@ -52,7 +52,9 @@ function pastes(event) {
   if (event.altKey) return false;
   if (event.code === "Insert") return event.shiftKey && !event.ctrlKey;
   if (event.code !== "KeyV") return false;
-  return event.metaKey || (event.ctrlKey && event.shiftKey);
+  // One key for text and images. An agent has no use for a plain Ctrl+V: it would look for an image
+  // in the clipboard of its own machine, and the image of the user is on this computer.
+  return event.metaKey || (event.ctrlKey && (event.shiftKey || !!focusedPane()?.agent));
 }
 
 function onKeyDown(event) {
