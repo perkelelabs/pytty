@@ -113,6 +113,16 @@ pub enum PyTTYEventKind {
     SidebarNavigation,
     /// Toggle or focus the docked multi-line composer for `pane`.
     ToggleComposer,
+    /// The files of `pytty_app_send_files` or `pytty_app_send_data` are where the program in
+    /// `pane` can read them: paste `text`, their quoted paths. When `code` is 1, show it and
+    /// ask first, as for `pytty_app_dropped_paths`.
+    FilesReady,
+    /// Files for `pane` could not be sent, and nothing was typed: tell the user. `text` is
+    /// the reason.
+    FilesFailed,
+    /// A new terminal in `window` could not start, because the machine `text` does not
+    /// answer: tell the user.
+    MachineUnreachable,
 }
 
 /// The state a tab indicator shows (`StatusChanged`).
@@ -242,7 +252,12 @@ pub unsafe extern "C" fn pytty_app_poll_events(
             }
         }
     }
-    let events = app.ws.poll_events();
+    let events = app.web.poll(&mut app.ws);
+    if let Some(problem) = app.web.take_problem() {
+        let mut e = Builder::new(PyTTYEventKind::AppNotification).text(&problem);
+        e.title = Some(c_string("The web page is off"));
+        emit(&e);
+    }
     for event in events {
         let window_of = |pane: PaneId| app.ws.window_of(pane).map_or(0, WindowId::get);
         let builder = match event {
@@ -469,6 +484,21 @@ pub unsafe extern "C" fn pytty_app_poll_events(
                 e.pane = pane.get();
                 e
             }
+            WorkspaceEvent::FilesReady {
+                pane,
+                text,
+                confirm,
+            } => {
+                let mut e = Builder::new(PyTTYEventKind::FilesReady).text(&text);
+                e.pane = pane.get();
+                e.code = i32::from(confirm);
+                e
+            }
+            WorkspaceEvent::FilesFailed { pane, error } => {
+                let mut e = Builder::new(PyTTYEventKind::FilesFailed).text(&error);
+                e.pane = pane.get();
+                e
+            }
             WorkspaceEvent::UpdateInstalled => Builder::new(PyTTYEventKind::UpdateInstalled),
             WorkspaceEvent::PrefixPending {
                 window,
@@ -480,7 +510,13 @@ pub unsafe extern "C" fn pytty_app_poll_events(
                 e.code = i32::from(pending);
                 e
             }
-            WorkspaceEvent::MachineUnreachable { .. } | WorkspaceEvent::TabMove { .. } => continue,
+            WorkspaceEvent::MachineUnreachable { window, machine } => {
+                Builder::new(PyTTYEventKind::MachineUnreachable)
+                    .window(window)
+                    .text(&machine)
+            }
+            // No call of this ABI moves a tab to another machine.
+            WorkspaceEvent::TabMove { .. } => continue,
             WorkspaceEvent::SidebarNavigation(window) => {
                 Builder::new(PyTTYEventKind::SidebarNavigation).window(window)
             }

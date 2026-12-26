@@ -24,8 +24,8 @@ macOS app bundle, Linux packages and a Flatpak (see the building docs).
 - `pytty import iterm2` brings over iTerm2 profiles, colours, triggers and the hotkey
   window; `pytty import windows-terminal` brings over Windows Terminal profiles, schemes,
   key bindings and the quake window.
-- `pytty-web` shows the same terminals in a browser, also on a phone, from the computer where
-  they run ([docs/web.md](docs/web.md)).
+- A web page shows the same terminals in a browser, also on a phone, and `pytty-headless` is
+  pytty for a computer without a screen ([docs/web.md](docs/web.md)).
 - Scrollback has a memory budget: no unbounded memory growth.
 - No built-in AI, now or later: pytty is a terminal, not an AI-enabled one. It has no assistant
   or chatbot of its own and sends nothing to a model. Coding agents such as Claude Code run in

@@ -1,31 +1,50 @@
 #!/usr/bin/env bash
-# Builds the web version in the container of scripts/linux.sh: the program and its page, as
-# bin/pytty-web and share/pytty-web in $CARGO_TARGET_DIR/web.
+# Builds the files of the web page into a folder: apps/web/build.sh <folder>
+# It needs cargo with the target wasm32-unknown-unknown. PYTTY_WASM_SYSROOT names a folder with
+# that standard library for a compiler that has none, and PYTTY_FONTS one with the Adwaita fonts
+# (else those of the system, else a download).
 set -euo pipefail
+mkdir -p "$1"
+out=$(cd "$1" && pwd)
 cd "$(dirname "$0")/../.."
 target=${CARGO_TARGET_DIR:-$PWD/target}
 wasm=wasm32-unknown-unknown
-[ -d "$(rustc --print sysroot)/lib/rustlib/$wasm" ] || rustup target add "$wasm"
-# The tool must have the version of the crate.
-version=$(sed -n '/^name = "wasm-bindgen"$/{n;s/version = "\(.*\)"/\1/p}' Cargo.lock)
-tool=$target/tools/bin/wasm-bindgen
-if [ "$("$tool" --version 2>/dev/null)" != "wasm-bindgen $version" ]; then
-  cargo install --locked --root "$target/tools" wasm-bindgen-cli --version "$version"
+if [ -n "${PYTTY_WASM_SYSROOT:-}" ]; then
+  export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="--sysroot=$PYTTY_WASM_SYSROOT"
+elif [ ! -d "$(rustc --print sysroot)/lib/rustlib/$wasm" ]; then
+  rustup target add "$wasm"
 fi
-cargo build --release --target "$wasm" -p pytty-web-client
-cargo build --release -p pytty-web
+cargo build --profile web --target "$wasm" -p pytty-web-client
+cargo build --release -p pytty-web-bindgen
 
-out=$target/web
-page=$out/share/pytty-web
-rm -rf "$out"
-mkdir -p "$out/bin" "$page/fonts"
-cp "$target/release/pytty-web" "$out/bin/"
-cp -r apps/web/page/. "$page/"
-cp docs/licenses.md "$page/"
-"$tool" --target web --no-typescript --out-dir "$page/client" \
-  "$target/$wasm/release/pytty_web_client.wasm"
-cp /usr/share/fonts/adwaita-mono-fonts/*.ttf /usr/share/fonts/adwaita-sans-fonts/AdwaitaSans-Regular.ttf \
-  "$page/fonts/"
-find "$page" -type f \( -name '*.wasm' -o -name '*.js' -o -name '*.css' -o -name '*.ttf' \) \
+find "$out" -mindepth 1 -delete
+# The page asks for the files at the top each time; those of the folders get names with a hash.
+mkdir "$out/fonts" "$out/page"
+cp -r apps/web/page/. "$out/page/"
+for file in index.html sw.js manifest.json icon.svg icon-180.png icon-512.png; do
+  mv "$out/page/$file" "$out/"
+done
+cp docs/licenses.md "$out/"
+cp apps/web/fonts/AdwaitaMono-First.ttf "$out/fonts/"
+cp crates/pytty-text/fonts/SymbolsNerdFont-Regular.ttf "$out/fonts/"
+"$target/release/pytty-web-bindgen" "$target/$wasm/web/pytty_web_client.wasm" "$out/client"
+fonts=${PYTTY_FONTS:-/usr/share/fonts}
+if [ -z "$(find "$fonts" -name AdwaitaMono-Regular.ttf 2>/dev/null)" ]; then
+  # macOS and Windows do not have them.
+  name=adwaita-fonts-51.0
+  fonts=$target/$name
+  if [ ! -d "$fonts" ]; then
+    curl -fsSL -o "$target/$name.tar.xz" "https://download.gnome.org/sources/adwaita-fonts/51/$name.tar.xz"
+    echo "fa104ae2c1b96580d322f563ffe8b2dfca5296b0eca4971efd2d8011405123d2  $target/$name.tar.xz" |
+      { sha256sum -c - 2>/dev/null || shasum -a 256 -c -; } >/dev/null
+    tar -xJf "$target/$name.tar.xz" -C "$target"
+  fi
+fi
+for font in AdwaitaMono-{Regular,Bold,Italic,BoldItalic}; do
+  file=$(find "$fonts" -name "$font.ttf" | head -1)
+  [ -n "$file" ] || { echo "the font $font.ttf is not there" >&2; exit 1; }
+  cp "$file" "$out/fonts/"
+done
+"$target/release/pytty-web-bindgen" pack "$out"
+find "$out" -type f \( -name '*.wasm' -o -name '*.js' -o -name '*.css' -o -name '*.ttf' \) \
   -exec gzip -9 -k {} +
-ls -la "$out/bin" "$page"

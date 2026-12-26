@@ -1,0 +1,37 @@
+#!/usr/bin/python3
+"""Starts `tyttyy serve` on each virtio port "pytty*" that the app connects to. The app uses the first
+one, and gives each other device of the user one of the rest (docs/ios.md). The sessions are processes
+of their own, so they go on when a front ends.
+
+    terminal <device>...
+"""
+import os
+import select
+import subprocess
+import sys
+import time
+
+
+def main(devices):
+    ports = [os.open(device, os.O_RDWR | os.O_NOCTTY) for device in devices]
+    fronts = {}
+    waiting = select.poll()
+    for port in ports:
+        waiting.register(port, 0)
+    while True:
+        for port, front in list(fronts.items()):
+            if front.poll() is not None:
+                del fronts[port]
+                waiting.register(port, 0)
+        # Only POLLHUP can come: nobody is connected.
+        closed = {port for port, _ in waiting.poll(0)}
+        for port in ports:
+            if port not in fronts and port not in closed:
+                fronts[port] = subprocess.Popen(["tyttyy", "serve"], stdin=port, stdout=port)
+                waiting.unregister(port)
+        time.sleep(0.2)
+
+
+if __name__ == "__main__":
+    os.chdir(os.path.expanduser("~"))
+    main(sys.argv[1:])

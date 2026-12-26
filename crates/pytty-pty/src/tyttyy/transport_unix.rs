@@ -1,31 +1,103 @@
-//! The transport command as a child process with `posix_spawn` (ADR 0015).
+//! The transport: a command as a child process with `posix_spawn` (ADR 0015), or a socket.
 
 use std::ffi::{CString, OsStr};
 use std::fs::File;
 use std::io;
 use std::mem::MaybeUninit;
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::net::UnixStream;
 use std::ptr;
+use std::time::Duration;
 
 use rustix::io::FdFlags;
 use rustix::process::{Pid, Signal, WaitOptions};
 
-/// The running transport command.
-pub(super) struct Process(Pid);
+use crate::dial::dial;
+
+/// How long the serial port of a virtual machine stays closed before the next connection.
+const PORT_PAUSE: Duration = Duration::from_millis(500);
+/// How long a machine of the network can take to answer.
+const CONNECT_WAIT: Duration = Duration::from_secs(10);
+
+/// `tyttyy listen` sends a ping every 20 seconds: a longer silence is a dead network.
+const SILENCE: Duration = Duration::from_secs(60);
+/// How long the network can take none of what is written.
+const SEND_WAIT: Duration = Duration::from_secs(20);
+
+pub(super) type Input = File;
+
+/// A transport that is no command.
+#[derive(Debug, PartialEq)]
+enum Socket<'a> {
+    /// `["unix", "<path>"]`: `tyttyy serve` answers at the other end. An app that cannot start
+    /// processes (iOS) uses it for its virtual machine.
+    Unix(&'a str),
+    /// `["tcp", "<host>:<port>"]`: `tyttyy listen` on another machine of the tailnet.
+    Tcp(&'a str),
+}
+
+impl<'a> Socket<'a> {
+    fn of(transport: &'a [String]) -> Option<Self> {
+        match transport {
+            [scheme, path] if scheme == "unix" => Some(Self::Unix(path)),
+            [scheme, address] if scheme == "tcp" => Some(Self::Tcp(address)),
+            _ => None,
+        }
+    }
+
+    fn connect(&self) -> io::Result<OwnedFd> {
+        let socket: OwnedFd = match self {
+            Self::Unix(path) => UnixStream::connect(path)?.into(),
+            Self::Tcp(address) => dial(address, CONNECT_WAIT)?,
+        };
+        // An answer that does not come must not stop the process with a signal.
+        #[cfg(target_vendor = "apple")]
+        rustix::net::sockopt::set_socket_nosigpipe(&socket, true)?;
+        Ok(socket)
+    }
+}
+
+/// Before a new connection of `transport`: the serial port of a virtual machine takes one
+/// connection at a time, and its `tyttyy serve` must see the end of the old one.
+pub(super) fn end_old(transport: &[String], old: impl FnOnce() -> bool) {
+    if matches!(Socket::of(transport), Some(Socket::Unix(_))) && old() {
+        std::thread::sleep(PORT_PAUSE);
+    }
+}
+
+/// The running transport.
+pub(super) enum Process {
+    Command(Pid),
+    Socket(OwnedFd),
+}
 
 impl Process {
-    /// Whether it ended (it is reaped then).
+    /// Whether it ended (a command is reaped then).
     pub(super) fn ended(&mut self) -> bool {
-        matches!(
-            rustix::process::waitpid(Some(self.0), WaitOptions::NOHANG),
-            Ok(Some(_))
-        )
+        match self {
+            Self::Command(pid) => matches!(
+                rustix::process::waitpid(Some(*pid), WaitOptions::NOHANG),
+                Ok(Some(_))
+            ),
+            Self::Socket(_) => {
+                self.terminate();
+                true
+            }
+        }
     }
 
     pub(super) fn terminate(&mut self) {
-        let _ = rustix::process::kill_process(self.0, Signal::TERM);
-        let _ = rustix::process::waitpid(Some(self.0), WaitOptions::NOHANG);
+        match self {
+            Self::Command(pid) => {
+                let _ = rustix::process::kill_process(*pid, Signal::TERM);
+                let _ = rustix::process::waitpid(Some(*pid), WaitOptions::NOHANG);
+            }
+            // The reader thread has a copy: only a shutdown ends the connection.
+            Self::Socket(socket) => {
+                let _ = rustix::net::shutdown(socket, rustix::net::Shutdown::Both);
+            }
+        }
     }
 
     /// What it wrote to its standard error: nothing, that is the app's own.
@@ -35,8 +107,19 @@ impl Process {
     }
 }
 
-/// Start `args`; its standard input and output are the returned files.
+/// Start or connect `args`; its standard input and output are the returned files.
 pub(super) fn spawn(args: &[String]) -> io::Result<(Process, File, File)> {
+    if let Some(socket) = Socket::of(args) {
+        let network = matches!(socket, Socket::Tcp(_));
+        let socket = socket.connect()?;
+        if network {
+            use rustix::net::sockopt::{Timeout, set_socket_timeout};
+            let _ = set_socket_timeout(&socket, Timeout::Recv, Some(SILENCE));
+            let _ = set_socket_timeout(&socket, Timeout::Send, Some(SEND_WAIT));
+        }
+        let (input, output) = (socket.try_clone()?, socket.try_clone()?);
+        return Ok((Process::Socket(socket), input.into(), output.into()));
+    }
     let (in_r, in_w) = rustix::pipe::pipe()?;
     let (out_r, out_w) = rustix::pipe::pipe()?;
     // Also the ends of the child, which gets them as its stdin and stdout: with a second copy,
@@ -106,6 +189,66 @@ pub(super) fn spawn(args: &[String]) -> io::Result<(Process, File, File)> {
             return Err(io::Error::from_raw_os_error(rc));
         }
         let pid = Pid::from_raw(pid).ok_or_else(|| io::Error::other("invalid transport pid"))?;
-        Ok((Process(pid), File::from(in_w), File::from(out_r)))
+        Ok((Process::Command(pid), File::from(in_w), File::from(out_r)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read as _, Write as _};
+    use std::os::unix::net::UnixListener;
+
+    use super::*;
+
+    fn transport(args: &[&str]) -> Vec<String> {
+        args.iter().map(|arg| (*arg).to_owned()).collect()
+    }
+
+    #[test]
+    fn only_a_scheme_and_an_address_is_a_socket() {
+        let unix = transport(&["unix", "tmp/a.sock"]);
+        assert_eq!(Socket::of(&unix), Some(Socket::Unix("tmp/a.sock")));
+        let tcp = transport(&["tcp", "box:9092"]);
+        assert_eq!(Socket::of(&tcp), Some(Socket::Tcp("box:9092")));
+        for command in [&["unix"][..], &["ssh", "main"], &["unix", "a", "b"]] {
+            assert_eq!(Socket::of(&transport(command)), None);
+        }
+    }
+
+    #[test]
+    fn a_tcp_transport_goes_both_ways_and_ends_for_both_sides() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let (mut process, mut input, mut output) = spawn(&transport(&["tcp", &address])).unwrap();
+        let (mut peer, _) = listener.accept().unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        input.write_all(b"in").unwrap();
+        peer.write_all(b"out").unwrap();
+        let (mut to, mut from) = ([0; 2], [0; 3]);
+        peer.read_exact(&mut to).unwrap();
+        output.read_exact(&mut from).unwrap();
+        assert_eq!((&to, &from), (b"in", b"out"));
+        let reader = std::thread::spawn(move || output.read(&mut [0]).unwrap());
+        assert!(process.ended());
+        assert_eq!(peer.read(&mut [0]).unwrap(), 0);
+        assert_eq!(reader.join().unwrap(), 0);
+    }
+
+    /// The other end can be a serial port that takes the next connection only after this one.
+    #[test]
+    fn an_ended_socket_ends_for_both_sides_while_the_reader_has_a_copy() {
+        let path =
+            std::env::temp_dir().join(format!("pytty-socket-test-{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path).unwrap();
+        let (mut process, input, mut output) =
+            spawn(&transport(&["unix", path.to_str().unwrap()])).unwrap();
+        let (mut peer, _) = listener.accept().unwrap();
+        std::fs::remove_file(&path).unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        drop(input);
+        assert!(process.ended());
+        assert_eq!(peer.read(&mut [0]).unwrap(), 0);
+        assert_eq!(output.read(&mut [0]).unwrap(), 0);
     }
 }

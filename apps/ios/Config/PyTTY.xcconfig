@@ -1,0 +1,9 @@
+// Signing for a device: the owner's team goes in Local.xcconfig beside this file (not checked
+// in, docs/ios.md). Simulator builds need none.
+DEVELOPMENT_TEAM =
+PYTTY_BUNDLE_ID = com.perkelelabs.PyTTY.ios
+// Empty: any profile can sign the app. PyTTY.entitlements asks for more memory, and needs a
+// profile made for this app id.
+PYTTY_ENTITLEMENTS =
+
+#include? "Local.xcconfig"

@@ -10,7 +10,7 @@
 /**
  * Bumped on every breaking change to `pytty.h`; Swift checks it at startup.
  */
-#define PYTTY_ABI_VERSION 16
+#define PYTTY_ABI_VERSION 17
 
 /**
  * `kind` of the entry functions: `[[triggers]]`.
@@ -26,6 +26,11 @@
  * `kind` of the entry functions: `[[links.open]]`.
  */
 #define PYTTY_ENTRY_LINK_OPEN 2
+
+/**
+ * `kind` of the entry functions: `[[hosts]]`.
+ */
+#define PYTTY_ENTRY_MACHINE 3
 
 /**
  * A window shown normally (`pytty_app_set_window_state`, `pytty_app_window_state`).
@@ -364,6 +369,22 @@ typedef enum {
    * Toggle or focus the docked multi-line composer for `pane`.
    */
   PYTTY_EVENT_KIND_TOGGLE_COMPOSER,
+  /**
+   * The files of `pytty_app_send_files` or `pytty_app_send_data` are where the program in
+   * `pane` can read them: paste `text`, their quoted paths. When `code` is 1, show it and
+   * ask first, as for `pytty_app_dropped_paths`.
+   */
+  PYTTY_EVENT_KIND_FILES_READY,
+  /**
+   * Files for `pane` could not be sent, and nothing was typed: tell the user. `text` is
+   * the reason.
+   */
+  PYTTY_EVENT_KIND_FILES_FAILED,
+  /**
+   * A new terminal in `window` could not start, because the machine `text` does not
+   * answer: tell the user.
+   */
+  PYTTY_EVENT_KIND_MACHINE_UNREACHABLE,
 } PyTTYEventKind;
 
 /**
@@ -575,6 +596,29 @@ typedef enum {
 } PyTTYAxis;
 
 /**
+ * The connection to a machine (`PyTTYMachineRow`).
+ */
+typedef enum {
+  /**
+   * This computer: no connection.
+   */
+  PYTTY_MACHINE_LINK_HERE,
+  PYTTY_MACHINE_LINK_CONNECTED,
+  /**
+   * The first attempt did not end yet.
+   */
+  PYTTY_MACHINE_LINK_CONNECTING,
+  /**
+   * The machine does not answer. The core tries again until it does.
+   */
+  PYTTY_MACHINE_LINK_OFFLINE,
+  /**
+   * The machine is there, but refuses the connection. The core tries again.
+   */
+  PYTTY_MACHINE_LINK_REFUSED,
+} PyTTYMachineLink;
+
+/**
  * The state a tab indicator shows (`StatusChanged`).
  */
 typedef enum {
@@ -639,6 +683,10 @@ typedef enum {
    * A row of the agents list: `id` is a pane.
    */
   PYTTY_SIDEBAR_ITEM_KIND_AGENT_PANE,
+  /**
+   * A row of the machines list: `id` is its index in the rows of `pytty_app_machines`.
+   */
+  PYTTY_SIDEBAR_ITEM_KIND_MACHINE,
 } PyTTYSidebarItemKind;
 
 typedef enum {
@@ -774,7 +822,7 @@ typedef struct {
   size_t section_count;
   /**
    * `PYTTY_ENTRY_*` codes (`PYTTY_ENTRY_TRIGGER`, `PYTTY_ENTRY_LINK_RULE`,
-   * `PYTTY_ENTRY_LINK_OPEN`).
+   * `PYTTY_ENTRY_LINK_OPEN`, `PYTTY_ENTRY_MACHINE`).
    */
   const uint32_t *entries;
   size_t entry_count;
@@ -1403,6 +1451,12 @@ typedef struct {
 
 typedef void (*PyTTYProfileRuleCallback)(void *userdata, const PyTTYProfileRule *rule);
 
+/**
+ * Gets each message for the page of `pytty_app_read_open` as JSON text, valid during the
+ * call. Runs on any thread, also for a moment after the end.
+ */
+typedef void (*PyTTYReadCallback)(void *userdata, const char *message);
+
 typedef struct {
   uint64_t total_matches;
   /**
@@ -1611,6 +1665,11 @@ typedef struct {
    */
   const char *custom_name;
   /**
+   * Its machine (`pytty_app_machines`); NULL for this computer. The spaces list shows the
+   * spaces with the machine of the space on screen.
+   */
+  const char *machine;
+  /**
    * The index of its active tab in `tabs`.
    */
   size_t active_tab;
@@ -1630,6 +1689,31 @@ typedef struct {
   const PyTTYSpaceSnapshot *spaces;
   size_t space_count;
 } PyTTYWindowSpaces;
+
+/**
+ * A row of the machines list (`pytty_app_machines`). Strings valid during the callback.
+ */
+typedef struct {
+  /**
+   * The name for `pytty_app_select_machine`; NULL for this computer.
+   */
+  const char *machine;
+  /**
+   * The name for people: for this computer its host name.
+   */
+  const char *name;
+  /**
+   * The space on screen is a space of this machine.
+   */
+  bool active;
+  PyTTYMachineLink link;
+  /**
+   * The most urgent state of its spaces in the window.
+   */
+  PyTTYProgramState state;
+} PyTTYMachineRow;
+
+typedef void (*PyTTYMachineCallback)(void *userdata, const PyTTYMachineRow *row);
 
 typedef void (*PyTTYPaneIdCallback)(void *userdata, uint64_t pane);
 
@@ -1717,7 +1801,7 @@ typedef struct {
   bool on;
   PyTTYSidebarItemKind kind;
   /**
-   * The space or the pane of the selected row.
+   * The space or the pane of the selected row, or the index of the machine.
    */
   uint64_t id;
   /**
@@ -1797,6 +1881,13 @@ typedef struct {
   uint32_t frame_width;
   uint32_t frame_height;
 } PyTTYSurfaceMetrics;
+
+/**
+ * Connects to `address` ("host:port", valid during the call) and returns a socket that the
+ * core closes, or the negative number of the error (-1 when it is not known). Blocks for
+ * `timeout_ms` at most. Runs on any thread.
+ */
+typedef int (*PyTTYDialer)(const char *address, int timeout_ms);
 
 /**
  * The banner row of a newer installed build. Strings valid during the callback; an empty
@@ -1901,6 +1992,17 @@ void pytty_app_free(PyTTYApp *app);
  * `app` is a live `PyTTYApp` (main thread).
  */
 uint64_t pytty_app_open_window(PyTTYApp *app);
+
+/**
+ * [`pytty_app_open_window`] with a terminal of the machine `host`, a `[[hosts]]` entry. The
+ * new tabs of the window start there too, when the frontend shows machines
+ * ([`pytty_app_set_shows_machines`]). Returns 0 when the machine does not answer: a
+ * machine that starts can answer a moment later, so try again.
+ *
+ * # Safety
+ * `app` is a live `PyTTYApp` (main thread); `host` is a NUL-terminated UTF-8 string.
+ */
+uint64_t pytty_app_open_window_on(PyTTYApp *app, const char *host);
 
 /**
  * # Safety
@@ -2188,7 +2290,7 @@ bool pytty_app_send_composer(PyTTYApp *app,
 
 /**
  * Calls `callback` for every settings page in the canonical cross-platform order
- * (`pytty_core::config::SETTINGS_PAGES`).
+ * (`pytty_core::config::SETTINGS_PAGES`), then the Machines page.
  *
  * # Safety
  * `callback` is valid; `userdata` is what it expects.
@@ -2486,6 +2588,15 @@ void pytty_app_take_notifications(PyTTYApp *app, PyTTYEventCallback callback, vo
 bool pytty_app_set_hover(PyTTYApp *app, uint64_t pane, float x, float y, bool held);
 
 /**
+ * The address of the link at (`x`, `y`), for a menu. NULL without a link, and for a file.
+ * Owned (free with `pytty_string_free`).
+ *
+ * # Safety
+ * `app` is a live `PyTTYApp` (main thread).
+ */
+char *pytty_app_link_at(PyTTYApp *app, uint64_t pane, float x, float y);
+
+/**
  * A click with the link modifier held: opens the link at (`x`, `y`). The core starts the
  * program of a rule or the editor, or `OPEN_URL`, `OPEN_FILE` or `SHOW_IN_FILE_MANAGER`
  * follows. Returns false when there is no link; then the click is a normal one.
@@ -2661,6 +2772,16 @@ int64_t pytty_app_window_workspace(PyTTYApp *app, uint64_t window);
 void pytty_app_set_shows_spaces(PyTTYApp *app, bool shows);
 
 /**
+ * The frontend shows the machines above the spaces (`pytty_app_machines`, ADR 0037). Call it
+ * one time at start, after `pytty_app_set_shows_spaces` and before a restore. It starts the
+ * connections to the `[[hosts]]`. Without it all spaces are spaces of this computer.
+ *
+ * # Safety
+ * `app` is a live `PyTTYApp` (main thread).
+ */
+void pytty_app_set_shows_machines(PyTTYApp *app, bool shows);
+
+/**
  * The width of the sidebar of a window in points: the width that the user set
  * (`pytty_app_set_sidebar_width`, also from a restore), else `[sidebar] width` (default 200).
  * Read it when the sidebar shows.
@@ -2796,6 +2917,33 @@ char *pytty_app_dropped_paths(PyTTYApp *app,
                               const char *const *paths,
                               size_t count,
                               bool *confirm);
+
+/**
+ * Puts `count` files where the program in `pane` can read them, when the pane is on another
+ * machine (`Workspace::send_files`). `PYTTY_EVENT_KIND_FILES_READY` or
+ * `PYTTY_EVENT_KIND_FILES_FAILED` follows. False when there is nothing to send, because the
+ * pane is on this computer: use `pytty_app_dropped_paths`. Paths that are NULL or not UTF-8
+ * are skipped.
+ *
+ * # Safety
+ * `app` is a live `PyTTYApp` (main thread); `paths` points to `count` strings (each NULL or
+ * NUL-terminated).
+ */
+bool pytty_app_send_files(PyTTYApp *app, uint64_t pane, const char *const *paths, size_t count);
+
+/**
+ * Saves `len` bytes, such as an image on the clipboard, as a file `name` on the machine of
+ * `pane`. The events of `pytty_app_send_files` follow.
+ *
+ * # Safety
+ * `app` is a live `PyTTYApp` (main thread); `name` is a valid NUL-terminated string without a
+ * `/`; `data` points to `len` bytes.
+ */
+void pytty_app_send_data(PyTTYApp *app,
+                         uint64_t pane,
+                         const char *name,
+                         const uint8_t *data,
+                         size_t len);
 
 /**
  * Paste Escaped (`PYTTY_EVENT_KIND_PASTE_ESCAPED_REQUESTED`): pastes `len` bytes of
@@ -3477,6 +3625,61 @@ bool pytty_app_set_profile_rules(PyTTYApp *app,
                                  char **error);
 
 /**
+ * The name of the agent in `pane` whose conversation can be read. NULL without one. Owned
+ * (free with `pytty_string_free`).
+ *
+ * # Safety
+ * `app` is a live `PyTTYApp` (main thread).
+ */
+char *pytty_app_read_agent(PyTTYApp *app, uint64_t pane);
+
+/**
+ * The machine and the session of `pane` in `tyttyy`, to remember something about it: unlike
+ * its number this stays after a restart. NULL without one. Owned (free with
+ * `pytty_string_free`).
+ *
+ * # Safety
+ * `app` is a live `PyTTYApp` (main thread).
+ */
+char *pytty_app_pane_session(PyTTYApp *app, uint64_t pane);
+
+/**
+ * Follows the conversation of the agent in `pane` until `pytty_app_read_close`, from its
+ * start. False without an agent.
+ *
+ * # Safety
+ * `app` is a live `PyTTYApp` (main thread); `callback` can be called with `userdata` from any
+ * thread at any time.
+ */
+bool pytty_app_read_open(PyTTYApp *app, uint64_t pane, PyTTYReadCallback callback, void *userdata);
+
+/**
+ * Ends `pytty_app_read_open`.
+ *
+ * # Safety
+ * `app` is a live `PyTTYApp` (main thread).
+ */
+void pytty_app_read_close(PyTTYApp *app, uint64_t pane);
+
+/**
+ * The terminal of an open conversation changed. Call it soon after each output: the status and
+ * the question of the agent come from the screen, and each step of an answer waits for it.
+ *
+ * # Safety
+ * `app` is a live `PyTTYApp` (main thread).
+ */
+void pytty_app_read_screen(PyTTYApp *app, uint64_t pane);
+
+/**
+ * A message of the page (JSON) for the conversation: `read_screen`, `read_older` or
+ * `read_answer`. The others are for the app.
+ *
+ * # Safety
+ * `app` is a live `PyTTYApp` (main thread); `message` is NULL or a valid string.
+ */
+void pytty_app_read_message(PyTTYApp *app, uint64_t pane, const char *message);
+
+/**
  * Searches `pane` for `pattern` and highlights every match (drawn by the renderer); an
  * empty pattern closes the search. Call it on every edit of the find field. An invalid
  * regex returns false and, when `error` is not NULL, an owned message there
@@ -3878,6 +4081,31 @@ uint64_t pytty_app_spaces_revision(PyTTYApp *app);
 bool pytty_app_sidebar_shown(PyTTYApp *app, uint64_t window);
 
 /**
+ * Calls `callback` for each row of the machines list of `window` (`Workspace::machines`,
+ * ADR 0037): this computer first. No row when there is only this computer, in the hotkey
+ * window and before `pytty_app_set_shows_machines`: hide the list then. Read it again when
+ * `pytty_app_agent_panes_revision` changes.
+ *
+ * # Safety
+ * `app` is a live `PyTTYApp` (main thread); `callback` is valid.
+ */
+void pytty_app_machines(PyTTYApp *app,
+                        uint64_t window,
+                        PyTTYMachineCallback callback,
+                        void *userdata);
+
+/**
+ * A click on a row of the machines list (`Workspace::select_machine`): `window` shows the
+ * space of `machine` (NULL: this computer) that it showed last, or a new one. Call
+ * `pytty_app_end_sidebar_navigation` first. False when it showed already, and when the
+ * machine needs a new tab and does not answer (`PYTTY_EVENT_KIND_MACHINE_UNREACHABLE`).
+ *
+ * # Safety
+ * `app` is a live `PyTTYApp` (main thread); `machine` is NULL or a valid string.
+ */
+bool pytty_app_select_machine(PyTTYApp *app, uint64_t window, const char *machine);
+
+/**
  * The status icon of the row of `space` in `window`: the most urgent state of the panes of
  * its tabs (not the pinned panes). `PYTTY_PROGRAM_STATE_NONE` when no pane reports a state.
  *
@@ -4159,6 +4387,16 @@ void pytty_surface_free(PyTTYSurface *surface);
 void pytty_surface_resize(PyTTYSurface *surface, uint32_t width, uint32_t height, float scale);
 
 /**
+ * A preview shows the terminal in the size that it has, cut at the edges: the surface does not
+ * give its size to the program. Set it before the first draw, and turn it off when the user
+ * comes to the pane. A new surface is no preview.
+ *
+ * # Safety
+ * `surface` is live.
+ */
+void pytty_surface_set_preview(PyTTYSurface *surface, bool preview);
+
+/**
  * The pane's font may have changed (window font size, config reload, profile switch):
  * re-reads it and the padding. Takes effect on the next draw.
  *
@@ -4194,6 +4432,112 @@ bool pytty_surface_draw(PyTTYSurface *surface);
  * `surface` is live.
  */
 PyTTYSurfaceMetrics pytty_surface_metrics(PyTTYSurface *surface);
+
+/**
+ * Makes all connections to other machines (the transport "tcp" of `[[hosts]]`, the other
+ * pyttys) with `dialer`. Call it one time, before `pytty_app_new`.
+ */
+void pytty_set_dialer(PyTTYDialer dialer);
+
+/**
+ * The app cannot start programs: its terminals are those of the `[[hosts]]` entry `host`,
+ * which the lists show as `name` in place of this computer (`Workspace::set_own_machine`).
+ * Call it before `pytty_app_set_shows_machines`, and again when the name changes.
+ * `pytty_app_machines` then gives this machine also when no window is open (window 0).
+ *
+ * # Safety
+ * `app` is a live `PyTTYApp` (main thread); the strings are valid.
+ */
+void pytty_app_set_own_machine(PyTTYApp *app, const char *host, const char *name);
+
+/**
+ * The app is in the network (again): connects to the machines that do not answer now, not at
+ * the next attempt.
+ *
+ * # Safety
+ * `app` is a live `PyTTYApp` (main thread).
+ */
+void pytty_app_reconnect_machines(PyTTYApp *app);
+
+/**
+ * Opens `port` of the machine of `pane` on the loopback here, for the link of a server that a
+ * program started there, until `pytty_app_close_ports`. Returns the port here, which is the
+ * same when it is free; 0 when the pane is on this computer, and -1 when it cannot be opened.
+ *
+ * # Safety
+ * `app` is a live `PyTTYApp` (main thread).
+ */
+int32_t pytty_app_open_port(PyTTYApp *app, uint64_t pane, uint16_t port);
+
+/**
+ * Ends what `pytty_app_open_port` opened.
+ *
+ * # Safety
+ * `app` is a live `PyTTYApp` (main thread).
+ */
+void pytty_app_close_ports(PyTTYApp *app);
+
+/**
+ * The members of `[cluster]` (docs/cluster.md) connect through the app: with the dialer of
+ * `pytty_set_dialer`, which must reach only devices of the user, and with
+ * `pytty_app_cluster_accept`. Call it one time, before `pytty_app_restore_on_launch`.
+ *
+ * # Safety
+ * `app` is a live `PyTTYApp` (main thread).
+ */
+void pytty_app_cluster_through_app(PyTTYApp *app);
+
+/**
+ * What the app knows about the tailnet now: the name and the address of this device, and the
+ * addresses of the other devices of the user, one a line. NULL: not known.
+ *
+ * # Safety
+ * `app` is a live `PyTTYApp` (main thread); the strings are valid or NULL.
+ */
+void pytty_app_set_cluster_found(PyTTYApp *app,
+                                 const char *name,
+                                 const char *address,
+                                 const char *peers);
+
+/**
+ * Another member connected. The app has checked that the device belongs to the user. Takes
+ * the socket `fd`; `address` is the IP of the device.
+ *
+ * # Safety
+ * `app` is a live `PyTTYApp` (main thread); `fd` is a connected stream socket that nothing
+ * else uses; `address` is a valid string.
+ */
+void pytty_app_cluster_accept(PyTTYApp *app, int fd, const char *address);
+
+/**
+ * Whether the list of devices (docs/cluster.md) has this device, for a switch. `name` and `id`
+ * as in `pytty_device_allowed`.
+ *
+ * # Safety
+ * The strings are valid.
+ */
+bool pytty_device_is_listed(const char *name, const char *id);
+
+/**
+ * Puts a device into the list, or takes it out. `false`: the list could not be written, and the
+ * log has the reason.
+ *
+ * # Safety
+ * The strings are valid.
+ */
+bool pytty_device_set_listed(const char *name, const char *id, bool listed);
+
+/**
+ * Whether the device of an incoming connection is in the list of devices (docs/cluster.md): 1
+ * or 0, and the log has the reason. The app has checked the user before. `name` is the full
+ * name in the tailnet and `id` the stable id, both from Tailscale. `again` is not 0 for a
+ * connection that is open, which the app must check at least every 20 s. Any thread; it can
+ * wait for a second.
+ *
+ * # Safety
+ * The strings are valid.
+ */
+int pytty_device_allowed(const char *name, const char *id, int again);
 
 /**
  * Starts to look for a newer installed build of pytty, one time each minute, on a thread of

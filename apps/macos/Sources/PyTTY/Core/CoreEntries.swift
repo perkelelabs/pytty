@@ -9,6 +9,7 @@ enum EntryKind: UInt32, CaseIterable {
     case trigger = 0
     case linkRule = 1
     case linkOpen = 2
+    case machine = 3
 
     private func text(_ which: UInt32) -> String {
         guard let raw = pytty_entry_text(rawValue, which) else { return "" }

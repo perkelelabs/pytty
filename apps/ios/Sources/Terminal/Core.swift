@@ -1,0 +1,230 @@
+import Foundation
+import PyTTYCore
+
+/// The Rust core behind `pytty-ffi` for the iPhone: one window with the terminals of the Linux in
+/// the app and of the other machines. Main thread only.
+final class Core {
+    private(set) static var shared: Core?
+    /// The Linux in the app in `[[hosts]]`. No tailnet has this name for another machine.
+    static let machine = "this iphone"
+
+    let handle: OpaquePointer
+    var onEvent: ((Event) -> Void)?
+    var onOutput: ((Set<UInt64>) -> Void)?
+    /// After each `poll`, when its events are handled.
+    var onPolled: (() -> Void)?
+
+    struct Event {
+        var kind: PyTTYEventKind
+        var window: UInt64
+        var pane: UInt64
+        var text: String
+        var title: String
+        var code: Int32
+
+        init(_ e: PyTTYEvent) {
+            kind = e.kind
+            window = e.window
+            pane = e.pane
+            text = e.text.map { String(decoding: UnsafeRawBufferPointer(start: $0, count: e.text_len), as: UTF8.self) } ?? ""
+            title = e.title.map { String(cString: $0) } ?? ""
+            code = e.code
+        }
+    }
+
+    init() {
+        precondition(pytty_abi_version() == UInt32(PYTTY_ABI_VERSION))
+        let support = URL.applicationSupportDirectory
+        // The home directory of an app is read-only: the state goes where the app can write.
+        setenv("XDG_STATE_HOME", support.path, 1)
+        setenv("XDG_CONFIG_HOME", support.path, 1)
+        let config = support.appending(path: "pytty/config.toml")
+        if let text = try? String(contentsOf: config, encoding: .utf8) {
+            // The name that the first version gave.
+            let old = "name = \"iphone\"\ntransport = [\"unix\""
+            var new = text.replacing(old, with: "name = \"\(Self.machine)\"\ntransport = [\"unix\"")
+            if !new.contains("[cluster]") { new = Self.cluster + new }
+            if new != text { try? new.write(to: config, atomically: true, encoding: .utf8) }
+        } else {
+            let text = Self.cluster + """
+                [font]
+                size = 12
+
+                [restore]
+                enabled = false
+
+                # The Linux in the app.
+                [[hosts]]
+                name = "\(Self.machine)"
+                transport = ["unix", "\(VirtualMachine.socket)"]
+
+                """
+            try? FileManager.default.createDirectory(at: config.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? text.write(to: config, atomically: true, encoding: .utf8)
+        }
+        pytty_log_install(Self.log, false)
+        pytty_set_dialer(Self.dial)
+        handle = pytty_app_new(config.path, Self.notify, nil)
+        pytty_app_cluster_through_app(handle)
+        Self.shared = self
+        pytty_app_set_shows_spaces(handle, true)
+        setName(Preferences.deviceName)
+        pytty_app_set_shows_machines(handle, true)
+    }
+
+    /// The phone shows the same spaces and tabs as the other computers (docs/cluster.md).
+    private static let cluster = """
+        [cluster]
+        enabled = true
+
+
+        """
+
+    /// The name of the phone in the lists.
+    func setName(_ name: String) { pytty_app_set_own_machine(handle, Self.machine, name) }
+
+    /// Who this device and the others of the user are in the tailnet.
+    func setNetwork(_ status: Tailnet.Status) {
+        let address = status.address.isEmpty ? nil : status.address
+        let peers = status.devices.filter { $0.mine && $0.online }.map(\.address)
+        pytty_app_set_cluster_found(handle, Preferences.deviceName, address, peers.joined(separator: "\n"))
+    }
+
+    /// Any thread.
+    private nonisolated static let dial: @convention(c) (UnsafePointer<CChar>?, Int32) -> Int32 = { address, timeout in
+        tailnet_dial(address, timeout, nil)
+    }
+
+    /// The log of the core goes where QEMU writes its own (`VirtualMachine`). Any thread.
+    private nonisolated static let log: PyTTYLogSink = { _, target, message in
+        guard let target, let message else { return }
+        FileHandle.standardError.write(Data("\(String(cString: target)): \(String(cString: message))\n".utf8))
+    }
+
+    /// Called from any thread.
+    private nonisolated static let notify: PyTTYNotifyCallback = { _, pane in
+        NotifyRouter.shared.notify(pane: pane)
+    }
+
+    /// From `NotifyRouter`: panes with new output, and events to poll.
+    func handleNotifications(panes: Set<UInt64>) {
+        onOutput?(panes)
+        poll()
+    }
+
+    func poll() {
+        var events: [Event] = []
+        withUnsafeMutablePointer(to: &events) { sink in
+            pytty_app_poll_events(handle, { userdata, event in
+                guard let userdata, let event else { return }
+                userdata.assumingMemoryBound(to: [Event].self).pointee.append(Event(event.pointee))
+            }, sink)
+        }
+        for event in events { onEvent?(event) }
+        onPolled?()
+    }
+
+    /// A window with a terminal of `machine`. 0 when the machine does not answer.
+    func openWindow(on machine: String) -> UInt64 { pytty_app_open_window_on(handle, machine) }
+
+    @discardableResult
+    func perform(_ action: String, pane: UInt64) -> Bool { pytty_app_perform(handle, action, pane) }
+
+    struct Tab: Identifiable, Equatable {
+        var id: UInt64
+        var title: String
+        /// The phone shows one pane of a tab: the focused one.
+        var pane: UInt64
+        var panes: [UInt64]
+    }
+
+    struct Space: Identifiable, Equatable {
+        var id: UInt64
+        var name: String
+        var machine: String
+        var tabs: [Tab]
+        var activeTab: Int
+        var state: ProgramState
+    }
+
+    struct Machine: Identifiable, Equatable {
+        /// Its name for the core.
+        var id: String
+        var name: String
+        var isOwn: Bool { id == Core.machine }
+        var link: PyTTYMachineLink
+        var state: ProgramState
+    }
+
+    /// What the programs of a space or a machine need, the most urgent of them.
+    enum ProgramState { case none, blocked, error, done, working, idle }
+
+    private static func state(_ state: PyTTYProgramState) -> ProgramState {
+        switch state {
+        case PY_TTY_PROGRAM_STATE_BLOCKED: .blocked
+        case PY_TTY_PROGRAM_STATE_ERROR: .error
+        case PY_TTY_PROGRAM_STATE_DONE: .done
+        case PY_TTY_PROGRAM_STATE_WORKING: .working
+        case PY_TTY_PROGRAM_STATE_IDLE: .idle
+        default: .none
+        }
+    }
+
+    func spaces(of window: UInt64) -> (spaces: [Space], active: Int) {
+        guard window != 0, let all = pytty_app_spaces(handle, window) else { return ([], 0) }
+        defer { pytty_spaces_free(all) }
+        let w = all.pointee
+        let spaces = UnsafeBufferPointer(start: w.spaces, count: w.space_count).map { space in
+            Space(id: space.id, name: String(cString: space.name),
+                  machine: space.machine.map { String(cString: $0) } ?? Self.machine,
+                  tabs: UnsafeBufferPointer(start: space.tabs, count: space.tab_count).map(Self.tab),
+                  activeTab: Int(space.active_tab),
+                  state: Self.state(pytty_app_space_state(handle, window, space.id)))
+        }
+        return (spaces, Int(w.active_space))
+    }
+
+    private static func tab(_ tab: PyTTYTabSnapshot) -> Tab {
+        Tab(id: tab.id, title: String(cString: tab.title), pane: tab.focused_pane,
+            panes: UnsafeBufferPointer(start: tab.nodes, count: tab.node_count).map(\.pane).filter { $0 != 0 })
+    }
+
+    /// The machines, the phone first. Also with no window (0).
+    func machines(of window: UInt64) -> [Machine] {
+        var machines: [Machine] = []
+        withUnsafeMutablePointer(to: &machines) { sink in
+            pytty_app_machines(handle, window, { userdata, row in
+                guard let userdata, let row = row?.pointee, let id = row.machine else { return }
+                userdata.assumingMemoryBound(to: [Machine].self).pointee.append(
+                    Machine(id: String(cString: id), name: String(cString: row.name), link: row.link, state: Core.state(row.state)))
+            }, sink)
+        }
+        return machines
+    }
+
+    /// Types a command as from the keyboard. The shell reads it when it is ready.
+    func run(_ command: String, pane: UInt64) {
+        var event = PyTTYKeyEvent()
+        event.action = PY_TTY_KEY_ACTION_PRESS
+        command.withCString {
+            event.text = $0
+            _ = pytty_app_key(handle, pane, &event)
+        }
+        event.text = nil
+        event.keycode = Key.enter
+        _ = pytty_app_key(handle, pane, &event)
+    }
+
+    func paste(_ text: String, pane: UInt64, checked: Bool = true) -> Bool {
+        var text = text
+        return text.withUTF8 { bytes in
+            bytes.withMemoryRebound(to: CChar.self) {
+                if !checked {
+                    pytty_app_paste_unchecked(handle, pane, $0.baseAddress, $0.count)
+                    return true
+                }
+                return pytty_app_paste(handle, pane, $0.baseAddress, $0.count) == PY_TTY_PASTE_OUTCOME_PASTED
+            }
+        }
+    }
+}

@@ -293,6 +293,10 @@ final class TerminalWindows: CoreDelegate {
             _ = paneViews[event.pane]?.insert(NSPasteboard.general)
         case PYTTY_EVENT_KIND_PASTE_ESCAPED_REQUESTED:
             paneViews[event.pane]?.pasteEscaped(NSPasteboard.general)
+        case PYTTY_EVENT_KIND_FILES_READY:
+            paneViews[event.pane]?.paste(text: event.text ?? "", dropped: event.code != 0)
+        case PYTTY_EVENT_KIND_FILES_FAILED:
+            showFilesFailed(event.text ?? "", in: questionWindow(for: event.pane))
         case PYTTY_EVENT_KIND_INSERT_PATH_READY:
             insertPath?.ready(event.pane)
         case PYTTY_EVENT_KIND_FONT_SIZE_CHANGED:
@@ -391,6 +395,8 @@ final class TerminalWindows: CoreDelegate {
             smokeLog("activate window \(event.window)")
             FocusPolicy.show(window)
             FocusPolicy.activate()
+        case PYTTY_EVENT_KIND_MACHINE_UNREACHABLE:
+            showMachineUnreachable(event.text ?? "", in: groups[event.window]?.activeWindow)
         case PYTTY_EVENT_KIND_UPDATE_INSTALLED:
             updateEvents = true
         case PYTTY_EVENT_KIND_QUIT:
@@ -814,8 +820,17 @@ final class TerminalWindows: CoreDelegate {
     /// The program of a link or the editor did not start: a sheet on the window of the pane (a
     /// second one waits for the first). A smoke run also logs it, and shows no modal alert.
     private func showProgramFailed(_ program: String, _ error: String, in window: NSWindow?) {
+        showWarning("Cannot start \(program): \(error)", in: window)
+    }
+
+    /// Pasted or dropped files did not reach the machine of the pane.
+    private func showFilesFailed(_ error: String, in window: NSWindow?) {
+        showWarning("Cannot send the file: \(error)", in: window)
+    }
+
+    private func showWarning(_ text: String, in window: NSWindow?) {
         let alert = NSAlert()
-        alert.messageText = "Cannot start \(program): \(error)"
+        alert.messageText = text
         alert.alertStyle = .warning
         if FocusPolicy.isSmokeTest { attention.smokeLog.append(alert.messageText) }
         if let window {
@@ -823,6 +838,18 @@ final class TerminalWindows: CoreDelegate {
         } else if !FocusPolicy.isSmokeTest {
             alert.runModal()
         }
+    }
+
+    /// A new terminal could not start on `machine`. One sheet at a time: each press of New Tab
+    /// sends the event again.
+    private func showMachineUnreachable(_ machine: String, in window: NSWindow?) {
+        smokeLog("machine unreachable \(machine)")
+        guard let window, window.attachedSheet == nil else { return }
+        let alert = NSAlert()
+        alert.messageText = "\(machine) does not answer"
+        alert.informativeText = "No terminal opened. pytty tries to connect again until the machine answers."
+        alert.alertStyle = .warning
+        alert.beginSheetModal(for: window)
     }
 
     /// A program asks to read the clipboard (OSC 52): with `confirm`, ask first, on the window

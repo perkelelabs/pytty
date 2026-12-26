@@ -8,7 +8,8 @@
 //! through, a search worker. The UI thread only takes the terminal lock briefly: to encode
 //! input and to capture render state in [`Session::fill_frame`].
 
-use std::io::{Read, Write};
+use std::collections::{HashMap, HashSet};
+use std::io::Read;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -23,19 +24,21 @@ use parking_lot::{Condvar, Mutex, MutexGuard, RwLock};
 use pytty_frame::Frame;
 use pytty_frame::{BackgroundImage, ImageData, TIMESTAMP_COLUMNS};
 use pytty_pty::tyttyy::StatusReport;
-use pytty_pty::{Child, ExitStatus, ProcessInfo, PtyMaster, PtyReader, PtySize, PtyWriter};
+use pytty_pty::{
+    Child, ExitStatus, InputSource, ProcessInfo, PtyMaster, PtyReader, PtySize, PtyWriter,
+};
 use pytty_vt::{
     AccessibilityText, CellPoint, ClipboardTarget, CopyModeKey, CursorStyle, GridSize, KeyAction,
     KeyCode, KeyEvent, MatchPreview, Modes, Mods, MouseAction, MouseButton, MouseEvent, MouseShape,
-    OptionAsAlt, ProgramStatusReport, Progress, RenderView, ScreenPoint, Scroll, SearchCover,
-    SearchQuery, SearchStatus, SemanticMark, Stop, TermColors, Vt, VtEvent,
+    OptionAsAlt, ProgramStatusReport, Progress, RenderView, ScreenPoint, Scroll, Scrollbar,
+    SearchCover, SearchQuery, SearchStatus, SemanticMark, Stop, TermColors, Vt, VtEvent,
 };
 use pytty_vt::{BlockedKind, ProgramState};
 
 use crate::config::Osc52Read;
 use crate::frame::{self, FrameInputs, HoverSpan};
 use crate::links::{self, Hit, LinkRules, LinkTarget};
-use crate::message_jump::{MessageJump, Step};
+use crate::message_jump::{MessageJump, Step, is_message};
 use crate::predictive_echo::PredictiveEcho;
 use crate::scroll_glide::ScrollGlide;
 use crate::status::{PaneStatus, StatusTracker};
@@ -483,6 +486,8 @@ struct Shared {
     wakeup_pending: AtomicBool,
     /// Something visible changed since the last `fill_frame`.
     render_dirty: AtomicBool,
+    /// The same for [`Session::fill_watched`].
+    watch_dirty: AtomicBool,
     /// The frontend was woken for `render_dirty` since the last `fill_frame`: more output
     /// before that frame wakes nobody (one wakeup per frame, not per read).
     dirty_notified: AtomicBool,
@@ -574,6 +579,7 @@ impl Shared {
             wakeup: RwLock::new(wakeup),
             wakeup_pending: AtomicBool::new(false),
             render_dirty: AtomicBool::new(true),
+            watch_dirty: AtomicBool::new(true),
             dirty_notified: AtomicBool::new(false),
             hold_since: Mutex::new(None),
             holding: AtomicBool::new(false),
@@ -872,10 +878,16 @@ impl Shared {
     /// (`fill_frame` clears the flags in the same order before it looks: a change either makes
     /// that frame or wakes the frontend again.)
     fn mark_dirty(&self) {
-        self.render_dirty.store(true, Ordering::SeqCst);
+        self.set_dirty();
         if !self.dirty_notified.swap(true, Ordering::SeqCst) {
             self.fire_wakeup();
         }
+    }
+
+    /// Both readers of the frames have something to draw. Wakes nobody.
+    fn set_dirty(&self) {
+        self.render_dirty.store(true, Ordering::SeqCst);
+        self.watch_dirty.store(true, Ordering::SeqCst);
     }
 
     /// Queue an event that replaces one of its kind the frontend has not picked up yet
@@ -965,6 +977,114 @@ struct RenderSide {
     background_sent: Option<u64>,
     /// Last visible cursor cell, so cursor movement keeps a blinking cursor visible.
     last_cursor: Option<CellPoint>,
+    /// With a second reader of the frames ([`Session::fill_watched`]).
+    watched: Option<SharedFrame>,
+}
+
+impl RenderSide {
+    /// The next frame has everything: it goes to a renderer that has nothing.
+    fn start_again(&mut self) {
+        self.view.forget_images();
+        self.background_sent = None;
+        self.theme_dirty = true;
+    }
+}
+
+/// What one reader of a [`SharedFrame`] has: the last version, and the images.
+#[derive(Default)]
+pub struct FrameReader {
+    version: u64,
+    images: HashSet<u64>,
+}
+
+/// One frame for two readers: rendering takes the changes out of the terminal, so only one of
+/// them can do it, and each one gets here what it does not have.
+#[derive(Default)]
+struct SharedFrame {
+    frame: Frame,
+    version: u64,
+    /// The version that changed each row, and the last one that changed all.
+    rows: Vec<u64>,
+    all: u64,
+    images: HashMap<u64, ImageData>,
+    /// The reader of [`Session::fill_frame`].
+    main: FrameReader,
+}
+
+impl SharedFrame {
+    /// Takes over what the last rendering changed in `frame`.
+    fn changed(&mut self) {
+        self.version += 1;
+        if self.frame.full_redraw {
+            self.all = self.version;
+        }
+        self.rows.resize(self.frame.rows.len(), self.version);
+        for (version, row) in self.rows.iter_mut().zip(&self.frame.rows) {
+            if row.dirty {
+                *version = self.version;
+            }
+        }
+        for image in self.frame.new_images.drain(..) {
+            self.images.insert(image.id, image);
+        }
+        for id in self.frame.dropped_images.drain(..) {
+            self.images.remove(&id);
+        }
+    }
+
+    /// Brings the frame of a reader (`None`: the first one) up to date. Returns whether it
+    /// changed.
+    fn give(&mut self, to: &mut Frame, reader: Option<&mut FrameReader>) -> bool {
+        let reader = reader.unwrap_or(&mut self.main);
+        if to.rows.is_empty() {
+            *reader = FrameReader::default();
+        }
+        if reader.version == self.version {
+            to.full_redraw = false;
+            to.rows.iter_mut().for_each(|row| row.dirty = false);
+            to.new_images.clear();
+            to.dropped_images.clear();
+            return false;
+        }
+        let from = &self.frame;
+        let full = reader.version < self.all || to.rows.len() != from.rows.len();
+        let mut rows = std::mem::take(&mut to.rows);
+        rows.resize_with(from.rows.len(), Default::default);
+        for ((to, from), version) in rows.iter_mut().zip(&from.rows).zip(&self.rows) {
+            let dirty = full || *version > reader.version;
+            if dirty {
+                to.clone_from(from);
+            }
+            to.dirty = dirty;
+        }
+        *to = Frame {
+            rows,
+            cols: from.cols,
+            cursor: from.cursor,
+            background: from.background,
+            background_opacity: from.background_opacity,
+            overlays: from.overlays.clone(),
+            images: from.images.clone(),
+            new_images: (self.images.iter())
+                .filter(|(id, _)| !reader.images.contains(id))
+                .map(|(_, image)| image.clone())
+                .collect(),
+            dropped_images: (reader.images.iter())
+                .filter(|id| !self.images.contains_key(id))
+                .copied()
+                .collect(),
+            full_redraw: full,
+            preedit: from.preedit.clone(),
+            badge: from.badge.clone(),
+            flash: from.flash,
+            background_image: from.background_image,
+            broadcast: from.broadcast,
+            timestamps: from.timestamps.clone(),
+        };
+        reader.version = self.version;
+        reader.images = self.images.keys().copied().collect();
+        true
+    }
 }
 
 /// Pointer and focus state, touched by input calls.
@@ -1028,6 +1148,10 @@ pub struct Session {
     double_click: Duration,
     /// Input went to the program (typing, a paste, [`Session::write`]).
     input_sent: AtomicBool,
+    /// When that was last, in milliseconds since `epoch`.
+    last_input: AtomicU64,
+    /// The last size that [`Session::resize_pty`] gave to the PTY.
+    sent_size: Mutex<Option<GridSize>>,
     /// Predictive echo overlay tracker for `tyttyy` sessions (Phase 3).
     predictive_echo: Mutex<PredictiveEcho>,
     /// Next input sequence number for predictive echo tracking.
@@ -1335,6 +1459,7 @@ impl Session {
                 hover_drawn: None,
                 badge: None,
                 background_sent: None,
+                watched: None,
                 last_cursor: None,
             }),
             pointer: Mutex::new(InputSide {
@@ -1366,6 +1491,8 @@ impl Session {
             epoch: Instant::now(),
             double_click: config.double_click,
             input_sent: AtomicBool::new(false),
+            last_input: AtomicU64::new(0),
+            sent_size: Mutex::new(None),
             predictive_echo: Mutex::new(PredictiveEcho::new(config.predictive_echo_ms)),
             echo_seq: AtomicU64::new(1),
         })
@@ -1402,12 +1529,39 @@ impl Session {
         self.shared.mark_dirty();
     }
 
+    /// Another program can show the same tyttyy session, in its own size: the program has the
+    /// size of the one that the user uses.
+    fn take_size(&self, size: GridSize) {
+        if self.tyttyy_running_identity().is_some()
+            && let Err(err) = self.resize_pty(Some(size))
+        {
+            log::debug!("the size of the session: {err}");
+        }
+    }
+
+    /// Before input of the user goes to the program. The server does not tell when another
+    /// client changes the size. The user cannot be at two devices at once, so the first input
+    /// after a pause takes the size back; the size it has already changes nothing there.
+    fn user_input(&self) {
+        const PAUSE: u64 = 1000;
+        self.input_sent.store(true, Ordering::Release);
+        let now = self.epoch.elapsed().as_millis() as u64;
+        let last = self.last_input.swap(now, Ordering::Relaxed);
+        if now.saturating_sub(last) >= PAUSE && self.is_focused() {
+            // Not `size`: callers can hold the lock of the terminal.
+            let size = *self.sent_size.lock();
+            if let Some(size) = size {
+                self.take_size(size);
+            }
+        }
+    }
+
     /// Send raw bytes to the child. Not while it runs tmux control mode, where input is
     /// tmux commands.
     pub fn write(&self, bytes: &[u8]) {
         if !bytes.is_empty() {
-            self.input_sent.store(true, Ordering::Release);
-            self.send(bytes.to_vec());
+            self.user_input();
+            self.send(bytes.to_vec(), InputSource::User);
         }
     }
 
@@ -1417,6 +1571,10 @@ impl Session {
     pub fn send_composer(&self, text: &str, submit: bool) -> Result<()> {
         let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
         self.exit_copy_mode();
+        // Before the bytes: the program can answer them at once, and that result is new.
+        if submit || !normalized.is_empty() {
+            self.end_seen(StatusTracker::seen);
+        }
         let bracketed = { self.shared.vt.lock().bracketed_paste() };
         if !normalized.is_empty() {
             self.paste_inner(&normalized, true)?;
@@ -1440,35 +1598,33 @@ impl Session {
             if normalized.is_empty() {
                 self.scroll_glide_stop();
             }
-            self.input_sent.store(true, Ordering::Release);
+            self.user_input();
             if bracketed && !normalized.is_empty() {
                 if self.shared.tmux.lock().is_none() {
                     self.input
                         .send_after(enter_bytes, Duration::from_millis(50));
                 }
             } else {
-                self.send(enter_bytes);
+                self.send(enter_bytes, InputSource::User);
             }
             if changed || !normalized.is_empty() {
                 self.shared.mark_dirty();
             }
         }
-        if submit || !normalized.is_empty() {
-            self.end_seen(StatusTracker::seen);
-        }
         Ok(())
     }
 
     /// Bytes that answer the program (focus reports, clipboard reads): not input of the
-    /// user ([`Session::had_input`]).
+    /// user ([`Session::had_input`]), and only one of the clients of a `tyttyy` session sends it.
+    /// Not mouse reports: those are what the user does.
     fn reply(&self, bytes: &[u8]) {
         if !bytes.is_empty() {
-            self.send(bytes.to_vec());
+            self.send(bytes.to_vec(), InputSource::Terminal);
         }
     }
 
     /// [`Session::write`] without a copy.
-    fn send(&self, bytes: Vec<u8>) {
+    fn send(&self, bytes: Vec<u8>, source: InputSource) {
         if self.shared.tmux.lock().is_none() {
             if let Program::Pty { master, .. } = &self.program
                 && let Some(echo) = master.tyttyy_echo_state()
@@ -1477,9 +1633,9 @@ impl Session {
                 let mut pe = self.predictive_echo.lock();
                 pe.set_echo_enabled(echo.echo_enabled);
                 pe.on_input(seq, &bytes, Instant::now());
-                self.shared.render_dirty.store(true, Ordering::Release);
+                self.shared.set_dirty();
             }
-            self.input.send(bytes);
+            self.input.send_from(bytes, source);
         }
     }
 
@@ -1489,6 +1645,15 @@ impl Session {
             return None;
         };
         master.tyttyy_identity()
+    }
+
+    /// The connection to the `tyttyy` that has the session, and its id there: for requests about
+    /// the session, which wait and so are not for the UI thread.
+    pub fn tyttyy_connection(&self) -> Option<(Arc<pytty_pty::tyttyy::TyttyyConnection>, String)> {
+        let Program::Pty { master, .. } = &self.program else {
+            return None;
+        };
+        master.tyttyy_connection()
     }
 
     /// If backed by a live (not yet exited) `tyttyy` session, return `(host, session_id)`.
@@ -1528,7 +1693,7 @@ impl Session {
     /// Override measured RTT (in ms) for predictive echo tests.
     pub fn set_simulated_rtt_ms(&self, rtt_ms: u32) {
         self.predictive_echo.lock().set_rtt_ms(rtt_ms);
-        self.shared.render_dirty.store(true, Ordering::Release);
+        self.shared.set_dirty();
     }
 
     /// Return current predictive echo overlay text, if active.
@@ -1587,9 +1752,10 @@ impl Session {
             scrolled || deselected
         };
         self.scroll_glide_stop();
-        self.input_sent.store(true, Ordering::Release);
-        self.send(bytes.to_vec());
+        self.user_input();
+        // Before the bytes: the program can answer them at once, and that result is new.
         self.end_seen(StatusTracker::seen);
+        self.send(bytes.to_vec(), InputSource::User);
         if changed {
             self.shared.mark_dirty();
         }
@@ -1603,7 +1769,7 @@ impl Session {
         // In tmux control mode the pane takes no typing; Escape detaches, as in iTerm2.
         if let Some(gateway) = self.tmux_gateway() {
             if event.code == KeyCode::Escape && event.action == KeyAction::Press {
-                self.input_sent.store(true, Ordering::Release);
+                self.user_input();
                 gateway.send("detach-client", crate::tmux::Request::Ignore);
             }
             return Ok(true);
@@ -1628,9 +1794,10 @@ impl Session {
                 self.reset_cursor_blink();
             }
         }
-        self.input_sent.store(true, Ordering::Release);
-        self.send(bytes);
+        self.user_input();
+        // Before the bytes: the program can answer them at once, and that result is new.
         self.end_seen(StatusTracker::seen);
+        self.send(bytes, InputSource::User);
         // The echo renders when it arrives; only a moved view or an ended selection needs a
         // frame now.
         if changed {
@@ -1867,6 +2034,11 @@ impl Session {
         self.shared.vt.lock().mouse_tracking()
     }
 
+    /// The program has the whole screen (the alternate screen), as an editor or a pager.
+    pub fn is_full_screen(&self) -> bool {
+        self.shared.vt.lock().alt_screen()
+    }
+
     /// Start a glide after the fingers lifted from a touchpad, from their velocity in lines
     /// per second (negative: up). The view then slows down as in GTK. Returns whether a
     /// glide started: not below 4 lines per second. Call [`Session::scroll_glide_tick`] on
@@ -2049,19 +2221,16 @@ impl Session {
         self.shared.focused.store(focused, Ordering::Release);
         if focused {
             self.reset_cursor_blink();
-            // Another program can show the same tyttyy session, in its own size: the program
-            // has the size of the one that the user uses.
-            if self.tyttyy_running_identity().is_some() {
-                let size = self.size();
-                if let Err(err) = self.resize_pty(Some(size)) {
-                    log::debug!("the size of the session: {err}");
-                }
-            }
+            self.take_size(self.size());
         }
         let mut bytes = Vec::new();
         self.shared.vt.lock().encode_focus(focused, &mut bytes);
         self.reply(&bytes);
         self.shared.mark_dirty();
+    }
+
+    pub(crate) fn is_focused(&self) -> bool {
+        self.shared.focused.load(Ordering::Acquire)
     }
 
     /// Show the text an input method is composing at the cursor (underlined, over the
@@ -2091,7 +2260,7 @@ impl Session {
     /// [`Session::cursor_blinking`] is true.
     pub fn set_cursor_blink_on(&self, on: bool) {
         self.blink_on.store(on, Ordering::Release);
-        self.shared.render_dirty.store(true, Ordering::Release);
+        self.shared.set_dirty();
     }
 
     /// The cursor currently blinks (as of the last frame).
@@ -2244,6 +2413,7 @@ impl Session {
     /// The PTY follows a grid that [`Session::fit`] changed.
     fn resize_pty(&self, grid: Option<GridSize>) -> Result<()> {
         if let (Some(grid), Program::Pty { master, .. }) = (grid, &self.program) {
+            *self.sent_size.lock() = Some(grid);
             master.resize(pty_size(grid))?;
         }
         Ok(())
@@ -2255,11 +2425,64 @@ impl Session {
         self.shared.mark_dirty();
     }
 
+    /// Where the view is in the scrollback.
+    pub fn scrollbar(&self) -> Scrollbar {
+        self.shared.vt.lock().scrollbar()
+    }
+
+    /// [`Session::jump_to_message`] for an agent that prints its conversation as a shell does.
+    fn jump_in_scrollback(&self, up: bool) -> bool {
+        /// Enough for a long day, and the user does not wait for it.
+        const FAR: u64 = 50_000;
+        const PART: u64 = 500;
+        let vt = self.shared.vt.lock();
+        if vt.alt_screen() {
+            return false;
+        }
+        let Scrollbar { total, offset, .. } = vt.scrollbar();
+        let find = |up: bool| {
+            let mut at = if up { offset } else { offset + 1 };
+            let end = if up {
+                offset.saturating_sub(FAR)
+            } else {
+                total.min(offset + FAR)
+            };
+            while at != end {
+                let part = if up {
+                    at.saturating_sub(PART).max(end)..at
+                } else {
+                    at..(at + PART).min(end)
+                };
+                let rows = vt.row_texts(part.clone());
+                let mut found = rows.iter().enumerate().filter(|(_, row)| is_message(row));
+                let found = if up { found.next_back() } else { found.next() };
+                if let Some((index, _)) = found {
+                    return Some(part.start + index as u64);
+                }
+                at = if up { part.start } else { part.end };
+            }
+            None
+        };
+        let to = match find(up) {
+            Some(row) => Scroll::Lines(row as isize - offset as isize),
+            // After the last message: the end of the answer.
+            None if !up && find(true).is_some() => Scroll::Bottom,
+            None => return false,
+        };
+        drop(vt);
+        self.scroll(to);
+        true
+    }
+
     /// Scroll to the message of the user above the view (`up`) or below its top, in the
-    /// conversation of an agent that draws on the whole screen ([`crate::message_jump`]). It goes
-    /// on in a thread, until it is there or the user scrolls, clicks or types. Returns `false`
-    /// when the program does not take the mouse wheel.
+    /// conversation of an agent. When the agent draws on the whole screen
+    /// ([`crate::message_jump`]) it goes on in a thread, until it is there or the user scrolls,
+    /// clicks or types. Returns `false` when there is no message, or when the program does not
+    /// take the mouse wheel.
     pub(crate) fn jump_to_message(self: &Arc<Self>, up: bool) -> bool {
+        if self.jump_in_scrollback(up) {
+            return true;
+        }
         const POLL: Duration = Duration::from_millis(12);
         let screen = |session: &Self| -> Option<Vec<String>> {
             let vt = session.shared.vt.lock();
@@ -3220,13 +3443,65 @@ impl Session {
     /// one `Frame` per session at a time. The terminal lock is held only while changes are
     /// captured; building the frame happens without it, and input calls do not wait for it.
     pub fn fill_frame(&self, frame: &mut Frame) -> Result<bool> {
-        let pane = self.shared.pane_id();
-        let _phase = diagnostics::enter_ui_phase(Op::SessionFillFrame, pane);
-        let frame_start = Instant::now();
         // In this order, the same as `mark_dirty`'s (see there). `wakeup_pending` belongs to
         // queued events (`poll_events`), not frame rendering.
         self.shared.render_dirty.store(false, Ordering::SeqCst);
         self.shared.dirty_notified.store(false, Ordering::SeqCst);
+        let mut side = self.render.lock();
+        let side = &mut *side;
+        let Some(mut shared) = side.watched.take() else {
+            return self.render_into(side, frame);
+        };
+        let result = self.render_shared(side, &mut shared);
+        let changed = shared.give(frame, None);
+        side.watched = Some(shared);
+        result.map(|()| changed)
+    }
+
+    /// Something visible changed since the last [`Session::fill_watched`].
+    pub fn watched_needs_render(&self) -> bool {
+        self.shared.watch_dirty.load(Ordering::Acquire)
+    }
+
+    /// [`Session::fill_frame`] for a second reader that draws the same terminal at the same
+    /// time, such as the web page next to the window. `reader` goes with `frame`. The two
+    /// readers then share one frame, until [`Session::unwatch`].
+    pub fn fill_watched(&self, frame: &mut Frame, reader: &mut FrameReader) -> Result<bool> {
+        self.shared.watch_dirty.store(false, Ordering::SeqCst);
+        self.shared.dirty_notified.store(false, Ordering::SeqCst);
+        let mut side = self.render.lock();
+        let side = &mut *side;
+        let mut shared = side.watched.take().unwrap_or_else(|| {
+            side.start_again();
+            SharedFrame::default()
+        });
+        let result = self.render_shared(side, &mut shared);
+        let changed = shared.give(frame, Some(reader));
+        side.watched = Some(shared);
+        result.map(|()| changed)
+    }
+
+    /// Nobody calls [`Session::fill_watched`] any more.
+    pub fn unwatch(&self) {
+        let mut side = self.render.lock();
+        if side.watched.take().is_some() {
+            side.start_again();
+            drop(side);
+            self.shared.mark_dirty();
+        }
+    }
+
+    fn render_shared(&self, side: &mut RenderSide, shared: &mut SharedFrame) -> Result<()> {
+        if self.render_into(side, &mut shared.frame)? {
+            shared.changed();
+        }
+        Ok(())
+    }
+
+    fn render_into(&self, side: &mut RenderSide, frame: &mut Frame) -> Result<bool> {
+        let pane = self.shared.pane_id();
+        let _phase = diagnostics::enter_ui_phase(Op::SessionFillFrame, pane);
+        let frame_start = Instant::now();
         let (focused, hover, ime_preedit) = {
             let input = self.pointer.lock();
             let hover = input.hover.as_ref().map(|hit| (hit.start, hit.end));
@@ -3253,8 +3528,6 @@ impl Session {
             })
         });
         let mut cursor_blink_on = self.blink_on.load(Ordering::Acquire);
-        let mut side = self.render.lock();
-        let side = &mut *side;
         if frame.rows.is_empty() {
             // A new frame, so maybe a new renderer: it has none of the images.
             side.view.forget_images();
@@ -3264,7 +3537,7 @@ impl Session {
             let mut vt = self.shared.lock_vt_timed();
             if self.shared.frame_held(vt.render_held()) {
                 // Try again next refresh; the hold times out.
-                self.shared.render_dirty.store(true, Ordering::Release);
+                self.shared.set_dirty();
                 return Ok(false);
             }
             // The timestamp column comes and goes with timestamps and the alternate screen.
@@ -3318,7 +3591,7 @@ impl Session {
         )?;
         if flash > 0.0 {
             // The next frame flashes less: keep rendering until it is over.
-            self.shared.render_dirty.store(true, Ordering::Release);
+            self.shared.set_dirty();
         }
         let changed = self.fill_background(frame, &mut side.background_sent) || changed;
         side.hover_drawn = hover;
@@ -3513,7 +3786,7 @@ fn start_search_worker(shared: &Arc<Shared>) {
             if let Some(status) = update {
                 worker.push_latest(Event::SearchUpdated(status));
                 // Matches found in the history may be on screen.
-                worker.render_dirty.store(true, Ordering::Release);
+                worker.set_dirty();
             }
             if more && !worker.closed() {
                 continue;
@@ -3820,7 +4093,7 @@ fn process_output(
         if let Some(replies) = replies
             && !reply.is_empty()
         {
-            replies.send(reply);
+            replies.send_from(reply, InputSource::Terminal);
         }
         if let (Some(reporter), Some(modes)) = (reporter.as_deref_mut(), modes) {
             reporter.report(modes);
@@ -3987,6 +4260,7 @@ pub(crate) struct Input {
 
 struct WriteChunk {
     delay: Option<Duration>,
+    source: InputSource,
     bytes: Vec<u8>,
 }
 
@@ -4023,13 +4297,17 @@ impl Input {
 
     /// Write `bytes`: at once where it can, else after what is queued.
     pub(crate) fn send(&self, bytes: Vec<u8>) {
+        self.send_from(bytes, InputSource::User);
+    }
+
+    fn send_from(&self, bytes: Vec<u8>, source: InputSource) {
         let mut queue = self.queue.lock();
         let mut written = 0;
         if queue.pending == 0
             && let Some(direct) = &mut queue.direct
         {
             while written < bytes.len() {
-                match direct.try_write(&bytes[written..]) {
+                match direct.try_write(&bytes[written..], source) {
                     Ok(0) => break,
                     Ok(n) => written += n,
                     Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
@@ -4051,6 +4329,7 @@ impl Input {
             .tx
             .send(WriteChunk {
                 delay: None,
+                source,
                 bytes: rest,
             })
             .is_ok()
@@ -4070,6 +4349,7 @@ impl Input {
             .tx
             .send(WriteChunk {
                 delay: Some(delay),
+                source: InputSource::User,
                 bytes,
             })
             .is_ok()
@@ -4084,7 +4364,7 @@ fn write_loop(mut writer: PtyWriter, input: &Receiver<WriteChunk>, queue: &Mutex
         if let Some(delay) = chunk.delay {
             std::thread::sleep(delay);
         }
-        if writer.write_all(&chunk.bytes).is_err() {
+        if writer.write_all_from(&chunk.bytes, chunk.source).is_err() {
             break;
         }
         queue.lock().pending -= 1;

@@ -1,7 +1,7 @@
 //! Client for the standalone `tyttyy` daemon (local and remote over a transport command).
 //!
 //! Speaks `tyttyy` Client Protocol v1 over stdio (`tyttyy serve`, `ssh <host> tyttyy serve`,
-//! or any configured transport command). Spawns the transport with `posix_spawn` on Unix
+//! any configured transport command, or `tyttyy listen` over TCP). Spawns the transport with `posix_spawn` on Unix
 //! (ADR 0015) and with pipes and no console window on Windows, keeps zero async runtime
 //! (ADR 0019), supports reconnect with persistent `client_key` + `seq` deduplication + output `offset`, and supports multi-attach
 //! (`writer` / `viewer` roles).
@@ -17,28 +17,32 @@ use std::time::{Duration, Instant};
 
 use parking_lot::{Condvar, Mutex};
 
-use crate::{ExitStatus, ProcessInfo, Pty, PtyMaster, PtyReader, PtySize, PtyWriter};
+use crate::{ExitStatus, InputSource, ProcessInfo, Pty, PtyMaster, PtyReader, PtySize, PtyWriter};
 
 #[cfg(unix)]
 mod migrate;
+mod port_forward;
+mod put_file;
+mod streams;
 #[cfg(unix)]
 pub use migrate::{TyttyyAdoptRequest, TyttyyHandedOff, adopt_into_tyttyy, handoff_from_tyttyy};
+pub use port_forward::PortForward;
+use streams::StreamEvent;
+pub use streams::{AgentLog, LOGS_MINOR, LogCertainty, RemoteStream, STREAMS_MINOR};
 
 #[cfg_attr(unix, path = "tyttyy/transport_unix.rs")]
 #[cfg_attr(windows, path = "tyttyy/transport_windows.rs")]
 mod transport;
-#[cfg(unix)]
-use std::fs::File as ProcessInput;
-#[cfg(windows)]
-use std::process::ChildStdin as ProcessInput;
-use transport::Process;
+use transport::{Input, Process};
 
 pub const PROTOCOL_MAJOR: u16 = 1;
-pub const PROTOCOL_MINOR: u16 = 2;
+pub const PROTOCOL_MINOR: u16 = 5;
 /// First minor version supporting live session migration (`adopt` / `handoff`).
 pub const MIGRATE_MINOR: u16 = 1;
 /// First minor version supporting `ProcessInfo` and `child_pid` on `Attached`.
 pub const PROCESS_INFO_MINOR: u16 = 2;
+/// First minor version that takes [`InputSource::Terminal`] apart from the input of the user.
+pub const ANSWER_MINOR: u16 = 4;
 const MAX_FRAME: usize = 64 << 20;
 /// `SIGHUP` on every system that `tyttyy` runs on (this side can be Windows).
 const SIGHUP: i32 = 1;
@@ -97,6 +101,14 @@ pub struct SessionSummary {
     pub title: String,
     pub foreground_process: Option<String>,
     pub echo_enabled: bool,
+}
+
+impl SessionSummary {
+    /// Whether it is the short-lived session of [`TyttyyConnection::put_file`], which no
+    /// client shows.
+    pub fn receives_file(&self) -> bool {
+        self.command.get(3).is_some_and(|name| name == RECEIVER)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -431,11 +443,18 @@ enum Reply {
         echo_enabled: bool,
         size: PtySize,
     },
+    Created(Box<SessionSummary>),
     Exited {
         session: String,
         status: ExitStatus,
     },
     AttachedChanged,
+    AgentLog(AgentLog),
+    Opened {
+        window: u32,
+    },
+    Stream(u32, StreamEvent),
+    Ping,
 }
 
 fn decode_reply(tag: u8, body: &[u8]) -> io::Result<Option<Reply>> {
@@ -488,6 +507,19 @@ fn decode_reply(tag: u8, body: &[u8]) -> io::Result<Option<Reply>> {
                 cwd,
             }
         }
+        20 => Reply::Opened { window: d.u32()? },
+        22 => Reply::AgentLog(AgentLog {
+            certainty: LogCertainty::from_u8(d.u8()?),
+            agent: d.str()?,
+            conversation: d.str()?,
+            file: d.str()?,
+            size: d.u64()?,
+            status: d.str()?,
+        }),
+        110 => Reply::Stream(d.u32()?, StreamEvent::Data(d.bytes()?)),
+        111 => Reply::Stream(d.u32()?, StreamEvent::Credit(d.u32()?)),
+        112 => Reply::Stream(d.u32()?, StreamEvent::End(d.opt_str()?)),
+        113 => Reply::Ping,
         100 => Reply::Output {
             session: d.str()?,
             offset: d.u64()?,
@@ -508,6 +540,7 @@ fn decode_reply(tag: u8, body: &[u8]) -> io::Result<Option<Reply>> {
             size: d.size()?,
         },
         103 => match d.u8()? {
+            1 => Reply::Created(Box::new(d.summary()?)),
             2 => Reply::Exited {
                 session: d.str()?,
                 status: d.exit_status()?,
@@ -529,7 +562,7 @@ fn decode_reply(tag: u8, body: &[u8]) -> io::Result<Option<Reply>> {
 
 struct TransportProc {
     process: Mutex<Process>,
-    writer: Mutex<Option<BufWriter<ProcessInput>>>,
+    writer: Mutex<Option<BufWriter<Input>>>,
 }
 
 impl Drop for TransportProc {
@@ -559,7 +592,7 @@ struct SessionStreamState {
     echo_enabled: bool,
     last_input_ack: u64,
     role: Role,
-    unacked_inputs: VecDeque<(u64, Vec<u8>)>,
+    unacked_inputs: VecDeque<UnackedInput>,
     exit_status: Option<ExitStatus>,
     foreground: Option<String>,
     foreground_pid: u32,
@@ -567,6 +600,13 @@ struct SessionStreamState {
     cwd: Option<String>,
     size: PtySize,
     last_proc_refresh: Option<Instant>,
+}
+
+#[derive(Clone)]
+struct UnackedInput {
+    seq: u64,
+    source: InputSource,
+    data: Vec<u8>,
 }
 
 struct SessionBridge {
@@ -669,10 +709,14 @@ type LinkCallback = Arc<dyn Fn() + Send + Sync>;
 /// The wait between attempts when no session waits for the connection.
 const IDLE_WAIT: Duration = Duration::from_secs(60);
 
+/// The `$0` of the short-lived session that receives a pasted file for a pane
+/// (`sh -c <script> pytty-receive ...`). It is no terminal to show.
+const RECEIVER: &str = "pytty-receive";
+
 /// Shared connection to one `tyttyy serve` instance (local or remote).
 pub struct TyttyyConnection {
     host: String,
-    transport: Vec<String>,
+    transport: Mutex<Vec<String>>,
     client_key: String,
     next_req: AtomicU64,
     link: AtomicU8,
@@ -686,12 +730,22 @@ pub struct TyttyyConnection {
     always: AtomicBool,
     /// The last attempt to connect failed.
     failed: AtomicBool,
+    /// It failed because the host is there and does not take the connection.
+    refused: AtomicBool,
     /// Runs when the connection comes or goes, on a thread of the connection.
     on_link: Mutex<Option<LinkCallback>>,
+    /// [`Self::keep_ended`].
+    keeps_ended: AtomicBool,
+    /// Runs when [`Self::take_found_sessions`] has something, while somebody follows the
+    /// sessions of the host ([`Self::follow_sessions`]).
+    on_found: Mutex<Option<LinkCallback>>,
+    found: Mutex<Vec<SessionSummary>>,
     server_minor: AtomicU16,
     proc: Mutex<Option<Arc<TransportProc>>>,
     pending: Mutex<HashMap<u64, Waiter>>,
     sessions: Mutex<BTreeMap<String, Arc<SessionBridge>>>,
+    streams: Mutex<HashMap<u32, Arc<streams::Shared>>>,
+    next_stream: AtomicU32,
     attaching: AtomicU32,
     early_unsolicited: Mutex<Vec<Reply>>,
     last_summary_refresh: Mutex<Option<Instant>>,
@@ -756,7 +810,7 @@ impl TyttyyConnection {
         let client_key = make_client_key(&host);
         Ok(Arc::new(Self {
             host,
-            transport,
+            transport: Mutex::new(transport),
             client_key,
             next_req: AtomicU64::new(1),
             link: AtomicU8::new(DOWN),
@@ -765,11 +819,17 @@ impl TyttyyConnection {
             reconnect_thread: Mutex::new(None),
             always: AtomicBool::new(false),
             failed: AtomicBool::new(false),
+            refused: AtomicBool::new(false),
             on_link: Mutex::new(None),
+            keeps_ended: AtomicBool::new(false),
+            on_found: Mutex::new(None),
+            found: Mutex::new(Vec::new()),
             server_minor: AtomicU16::new(0),
             proc: Mutex::new(None),
             pending: Mutex::new(HashMap::new()),
             sessions: Mutex::new(BTreeMap::new()),
+            streams: Mutex::default(),
+            next_stream: AtomicU32::new(1),
             attaching: AtomicU32::new(0),
             early_unsolicited: Mutex::new(Vec::new()),
             last_summary_refresh: Mutex::new(None),
@@ -783,6 +843,12 @@ impl TyttyyConnection {
 
     pub fn is_connected(&self) -> bool {
         self.link.load(Ordering::Acquire) == UP
+    }
+
+    /// Another number for each connection to the host: what came between two of them is not
+    /// known here.
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
     }
 
     /// The `tyttyy` server's wire protocol version `(major, minor)` negotiated at `Hello`.
@@ -829,6 +895,29 @@ impl TyttyyConnection {
         }
     }
 
+    /// How this connection reaches its host.
+    pub fn transport(&self) -> Vec<String> {
+        self.transport.lock().clone()
+    }
+
+    /// Reach the host with `transport` from now on: at once when it does not answer, else after
+    /// the connection that works now.
+    pub fn set_transport(self: &Arc<Self>, transport: Vec<String>) {
+        if transport.is_empty() {
+            return;
+        }
+        let old = std::mem::replace(&mut *self.transport.lock(), transport.clone());
+        if old == transport || self.is_connected() {
+            return;
+        }
+        // An attempt with the old one can wait for long, such as `ssh` that asks something.
+        let attempt = self.proc.lock().take();
+        // Its handshake ends now, also when something keeps its output open.
+        self.pending.lock().clear();
+        drop(attempt);
+        self.reconnect_soon();
+    }
+
     /// From now on, try to reach the host also when no session needs it.
     pub fn keep_always(self: &Arc<Self>) {
         self.always.store(true, Ordering::Release);
@@ -845,6 +934,12 @@ impl TyttyyConnection {
         !self.is_connected() && self.failed.load(Ordering::Acquire)
     }
 
+    /// Whether the host is there, but refused the last attempt: nothing listens, or it closed
+    /// the connection at once. Only the transport "tcp" can tell.
+    pub fn refused(&self) -> bool {
+        self.failed() && self.refused.load(Ordering::Acquire)
+    }
+
     /// `callback` runs each time the connection comes, goes or fails. It must not wait.
     pub fn on_link_change(&self, callback: impl Fn() + Send + Sync + 'static) {
         *self.on_link.lock() = Some(Arc::new(callback));
@@ -852,9 +947,68 @@ impl TyttyyConnection {
         self.tell_link();
     }
 
+    /// An attach to a session that the host does not know gives a terminal that says so, as
+    /// after a reconnect, and no error. The caller then starts no program in its place.
+    pub fn keep_ended(&self, keep: bool) {
+        self.keeps_ended.store(keep, Ordering::Release);
+    }
+
     fn tell_link(&self) {
         let callback = self.on_link.lock().clone();
         if let Some(callback) = callback {
+            callback();
+        }
+    }
+
+    /// From now on, collect the running sessions of the host for
+    /// [`Self::take_found_sessions`]: those that run now, those that any client starts later,
+    /// and after a lost connection all of them again. The sessions of this client are among
+    /// them. `callback` runs when there are some, on a thread of the connection. It must not
+    /// wait. This function does not wait either.
+    pub fn follow_sessions(self: &Arc<Self>, callback: impl Fn() + Send + Sync + 'static) {
+        *self.on_found.lock() = Some(Arc::new(callback));
+        let conn = self.clone();
+        let spawned = thread::Builder::new()
+            .name("tyttyy-sessions".into())
+            .spawn(move || conn.find_sessions());
+        if let Err(err) = spawned {
+            log::warn!("tyttyy host {}: {err}", self.host);
+        }
+    }
+
+    /// Undo [`Self::follow_sessions`].
+    pub fn unfollow_sessions(&self) {
+        *self.on_found.lock() = None;
+        self.found.lock().clear();
+    }
+
+    pub fn follows_sessions(&self) -> bool {
+        self.on_found.lock().is_some()
+    }
+
+    /// The sessions found since the last call ([`Self::follow_sessions`]). One can come more
+    /// than one time, and can have ended since.
+    pub fn take_found_sessions(&self) -> Vec<SessionSummary> {
+        std::mem::take(&mut *self.found.lock())
+    }
+
+    /// Reads the list of the host. Not on the reader thread, which must bring the reply.
+    fn find_sessions(self: &Arc<Self>) {
+        if self.is_connected() && self.follows_sessions() {
+            match self.sessions() {
+                Ok(list) => self.found_sessions(list),
+                Err(err) => log::warn!("tyttyy host {}: {err}", self.host),
+            }
+        }
+    }
+
+    fn found_sessions(&self, mut list: Vec<SessionSummary>) {
+        let callback = self.on_found.lock().clone();
+        list.retain(|session| {
+            session.state == SessionLifecycle::Running && !session.receives_file()
+        });
+        if let Some(callback) = callback.filter(|_| !list.is_empty()) {
+            self.found.lock().append(&mut list);
             callback();
         }
     }
@@ -896,7 +1050,9 @@ impl TyttyyConnection {
                     }
                     Err(err) => {
                         log::debug!("tyttyy host {}: {err}", conn.host);
-                        if !conn.failed.swap(true, Ordering::AcqRel) {
+                        let refused = err.kind() == io::ErrorKind::ConnectionRefused;
+                        let changed = conn.refused.swap(refused, Ordering::AcqRel) != refused;
+                        if !conn.failed.swap(true, Ordering::AcqRel) || changed {
                             conn.tell_link();
                         }
                     }
@@ -924,7 +1080,10 @@ impl TyttyyConnection {
         let generation = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
         self.link.store(DOWN, Ordering::Release);
         self.pending.lock().clear();
-        let (process, input, output) = transport::spawn(&self.transport)?;
+        self.end_streams();
+        let command = self.transport();
+        transport::end_old(&command, || self.proc.lock().take().is_some());
+        let (process, input, output) = transport::spawn(&command)?;
         let proc = Arc::new(TransportProc {
             process: Mutex::new(process),
             writer: Mutex::new(Some(BufWriter::new(input))),
@@ -932,6 +1091,12 @@ impl TyttyyConnection {
         let old = self.proc.lock().replace(proc);
         drop(old);
         self.link.store(HANDSHAKE, Ordering::Release);
+        // Set while the old one started: `set_transport` did not see this attempt.
+        if self.transport() != command {
+            self.link.store(DOWN, Ordering::Release);
+            self.proc.lock().take();
+            return Err(io::Error::other("another transport"));
+        }
 
         let shared = self.clone();
         thread::spawn(move || {
@@ -972,6 +1137,10 @@ impl TyttyyConnection {
             // Ends the command too: the reader thread would keep it and this connection.
             let failed = self.proc.lock().take();
             let said = failed.and_then(|proc| proc.process.lock().error_output());
+            if err.kind() == io::ErrorKind::BrokenPipe && command[0] == "tcp" {
+                let why = "the host closed the connection at once";
+                return Err(io::Error::new(io::ErrorKind::ConnectionRefused, why));
+            }
             return Err(match said {
                 Some(said) => io::Error::new(err.kind(), format!("{said} ({err})")),
                 None => err,
@@ -1059,7 +1228,7 @@ impl TyttyyConnection {
                 if child_pid != 0 {
                     bridge.child_pid.store(child_pid, Ordering::Relaxed);
                 }
-                let to_replay: Vec<(u64, Vec<u8>)> = {
+                let to_replay: Vec<UnackedInput> = {
                     let mut st = bridge.state.lock();
                     st.role = eff_role;
                     st.echo_enabled = echo_enabled;
@@ -1075,14 +1244,14 @@ impl TyttyyConnection {
                     if !replay.is_empty() {
                         st.chunks.push_back(replay);
                     }
-                    st.unacked_inputs.retain(|(seq, _)| *seq > ack);
+                    st.unacked_inputs.retain(|input| input.seq > ack);
                     let replay_inputs = st.unacked_inputs.iter().cloned().collect();
                     st.size = size;
                     bridge.cv.notify_all();
                     replay_inputs
                 };
-                for (seq, data) in to_replay {
-                    let _ = self.send_input(&bridge.id, seq, &data);
+                for input in to_replay {
+                    let _ = self.send_input(&bridge.id, input.seq, input.source, &input.data);
                 }
                 if eff_role == Role::Writer && size.cols > 0 && size.rows > 0 && server_size != size
                 {
@@ -1095,6 +1264,8 @@ impl TyttyyConnection {
                 }
             }
         }
+        // What started while there was no connection.
+        self.find_sessions();
         Ok(())
     }
 
@@ -1122,7 +1293,7 @@ impl TyttyyConnection {
                 st.echo_enabled = echo_enabled;
                 if input_ack > st.last_input_ack {
                     st.last_input_ack = input_ack;
-                    st.unacked_inputs.retain(|(s, _)| *s > input_ack);
+                    st.unacked_inputs.retain(|input| input.seq > input_ack);
                 }
                 if !data.is_empty() {
                     st.chunks.push_back(data);
@@ -1141,7 +1312,7 @@ impl TyttyyConnection {
                 st.echo_enabled = echo_enabled;
                 if input_ack > st.last_input_ack {
                     st.last_input_ack = input_ack;
-                    st.unacked_inputs.retain(|(s, _)| *s > input_ack);
+                    st.unacked_inputs.retain(|input| input.seq > input_ack);
                 }
             }
             Reply::Resync {
@@ -1173,6 +1344,15 @@ impl TyttyyConnection {
     }
 
     fn handle_unsolicited(self: &Arc<Self>, msg: Reply) {
+        let msg = match msg {
+            Reply::Created(session) => return self.found_sessions(vec![*session]),
+            Reply::Stream(id, event) => return self.stream_event(id, event),
+            Reply::Ping => {
+                let _ = self.send_raw(streams::PONG, 0, &[]);
+                return;
+            }
+            msg => msg,
+        };
         let Some(session) = Self::reply_session(&msg) else {
             return;
         };
@@ -1220,6 +1400,7 @@ impl TyttyyConnection {
     /// The transport ended or does not answer. Panes that need the host get it back.
     fn lost(self: &Arc<Self>) {
         self.link.store(DOWN, Ordering::Release);
+        self.end_streams();
         let live = || self.sessions.lock().values().any(|b| b.is_live());
         self.tell_link();
         if self.reconnects() && (self.always.load(Ordering::Acquire) || live()) {
@@ -1341,12 +1522,23 @@ impl TyttyyConnection {
         self.send_raw(8, 0, &e.0)
     }
 
-    fn send_input(self: &Arc<Self>, session: &str, seq: u64, data: &[u8]) -> io::Result<()> {
+    fn send_input(
+        self: &Arc<Self>,
+        session: &str,
+        seq: u64,
+        source: InputSource,
+        data: &[u8],
+    ) -> io::Result<()> {
+        let answers = self.server_minor.load(Ordering::Relaxed) >= ANSWER_MINOR;
+        let tag = match source {
+            InputSource::Terminal if answers => 18,
+            _ => 6,
+        };
         let mut e = Enc::new();
         e.str(session);
         e.u64(seq);
         e.bytes(data);
-        self.send_raw(6, 0, &e.0)
+        self.send_raw(tag, 0, &e.0)
     }
 
     pub fn sessions(self: &Arc<Self>) -> io::Result<Vec<SessionSummary>> {
@@ -1437,6 +1629,14 @@ impl TyttyyConnection {
                     last_input_ack,
                     child_pid,
                 ),
+                // The same as when the answer comes after a reconnect.
+                Reply::Failed(msg)
+                    if self.reconnects() && self.keeps_ended.load(Ordering::Acquire) =>
+                {
+                    let bridge = self.empty_bridge(session_id, role);
+                    Self::session_is_gone(&bridge, &msg);
+                    return Ok(Self::pty(bridge));
+                }
                 Reply::Failed(msg) => return Err(io::Error::other(msg)),
                 _ => return Err(io::Error::other("unexpected attach reply")),
             };
@@ -1514,7 +1714,21 @@ impl TyttyyConnection {
     /// The terminal of a session while there is no connection: [`Self::reconnect`] attaches
     /// it. `None` when the connection came up in between.
     fn attach_later(self: &Arc<Self>, session_id: &str, role: Role) -> Option<Pty> {
-        let bridge = Arc::new(SessionBridge {
+        let bridge = self.empty_bridge(session_id, role);
+        {
+            let mut sessions = self.sessions.lock();
+            if self.is_connected() {
+                return None;
+            }
+            sessions.insert(session_id.to_owned(), bridge.clone());
+        }
+        bridge.note(&format!("Connecting to {}", self.host));
+        self.keep_connected();
+        Some(Self::pty(bridge))
+    }
+
+    fn empty_bridge(self: &Arc<Self>, session_id: &str, role: Role) -> Arc<SessionBridge> {
+        Arc::new(SessionBridge {
             id: session_id.to_owned(),
             host: self.host.clone(),
             conn: self.clone(),
@@ -1543,17 +1757,7 @@ impl TyttyyConnection {
             detached: AtomicBool::new(false),
             initial_replay_bytes: 0,
             proc_info_asked: AtomicBool::new(false),
-        });
-        {
-            let mut sessions = self.sessions.lock();
-            if self.is_connected() {
-                return None;
-            }
-            sessions.insert(session_id.to_owned(), bridge.clone());
-        }
-        bridge.note(&format!("Connecting to {}", self.host));
-        self.keep_connected();
-        Some(Self::pty(bridge))
+        })
     }
 
     fn pty(bridge: Arc<SessionBridge>) -> Pty {
@@ -1642,10 +1846,8 @@ impl TyttyyWriter {
             bridge: self.bridge.clone(),
         })
     }
-}
 
-impl Write for TyttyyWriter {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+    pub(crate) fn send(&self, buf: &[u8], source: InputSource) -> io::Result<usize> {
         if buf.is_empty() {
             return Ok(0);
         }
@@ -1655,20 +1857,24 @@ impl Write for TyttyyWriter {
             if st.role != Role::Writer {
                 return Ok(buf.len());
             }
-            st.unacked_inputs.push_back((seq, buf.to_vec()));
+            st.unacked_inputs.push_back(UnackedInput {
+                seq,
+                source,
+                data: buf.to_vec(),
+            });
             if st.unacked_inputs.len() > 512 {
                 st.unacked_inputs.pop_front();
             }
         }
-        match self.bridge.conn.send_input(&self.bridge.id, seq, buf) {
+        match self
+            .bridge
+            .conn
+            .send_input(&self.bridge.id, seq, source, buf)
+        {
             // `reconnect` sends it again: an error here would end the writer of the pane.
             Err(err) if !self.bridge.conn.reconnects() => Err(err),
             _ => Ok(buf.len()),
         }
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
     }
 }
 
@@ -1677,6 +1883,10 @@ pub(crate) struct TyttyyMaster {
 }
 
 impl TyttyyMaster {
+    pub(crate) fn connection(&self) -> (Arc<TyttyyConnection>, String) {
+        (self.bridge.conn.clone(), self.bridge.id.clone())
+    }
+
     pub(crate) fn resize(&self, size: PtySize) -> io::Result<()> {
         let seq = self.bridge.next_seq.fetch_add(1, Ordering::Relaxed);
         self.bridge.state.lock().size = size;

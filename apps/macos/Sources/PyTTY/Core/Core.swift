@@ -311,6 +311,21 @@ final class Core {
         return (String(cString: raw), confirm)
     }
 
+    /// Copies files to the machine of `pane`, when that is not this Mac: `FILES_READY` or
+    /// `FILES_FAILED` follows. False when the program in the pane can read the paths as they are.
+    func sendFiles(_ paths: [String], pane: PaneID) -> Bool {
+        var cPaths: [UnsafePointer<CChar>?] = paths.map { UnsafePointer(strdup($0)) }
+        defer { cPaths.forEach { free(UnsafeMutablePointer(mutating: $0)) } }
+        return pytty_app_send_files(handle, pane.raw, &cPaths, cPaths.count)
+    }
+
+    /// Saves `data` as a file `name` on the machine of `pane`; the events of `sendFiles` follow.
+    func sendData(_ data: Data, name: String, pane: PaneID) {
+        data.withUnsafeBytes {
+            pytty_app_send_data(handle, pane.raw, name, $0.bindMemory(to: UInt8.self).baseAddress, $0.count)
+        }
+    }
+
     /// `text` for a confirmation dialog: control characters visible, a long text cut in the middle.
     func textPreview(_ text: String) -> String {
         guard let raw = pytty_text_preview(text) else { return text }
@@ -1329,6 +1344,8 @@ struct SpaceInfo: Equatable {
     var name: String
     /// The name that the user gave; nil while the name follows the directory.
     var customName: String?
+    /// Its machine (`MachineInfo.machine`); nil for this computer.
+    var machine: String?
     /// Its tabs in order (the snapshot has only those of the space on screen).
     var tabs: [UInt64]
 }
@@ -1337,11 +1354,53 @@ struct SpaceInfo: Equatable {
 struct WindowSpaces: Equatable {
     var active: UInt64
     var spaces: [SpaceInfo]
+
+    /// The spaces of the machine on screen (ADR 0037): the rows of the spaces list. The
+    /// numbers and the places of the core count in this list.
+    var ofShownMachine: [SpaceInfo] {
+        let machine = spaces.first { $0.id == active }?.machine
+        return spaces.filter { $0.machine == machine }
+    }
+}
+
+/// A row of the machines list (`pytty_app_machines`).
+struct MachineInfo: Equatable {
+    /// The name of a `[[hosts]]` entry or an SSH host; nil for this computer.
+    var machine: String?
+    var name: String
+    var active: Bool
+    var link: PyTTYMachineLink
+    var state: PyTTYProgramState
 }
 
 extension Core {
     /// The frontend shows spaces: set once, before `restoreOnLaunch`.
     func setShowsSpaces(_ shows: Bool) { pytty_app_set_shows_spaces(handle, shows) }
+
+    /// The frontend shows the machines above the spaces: set once, after `setShowsSpaces` and
+    /// before `restoreOnLaunch`.
+    func setShowsMachines(_ shows: Bool) { pytty_app_set_shows_machines(handle, shows) }
+
+    /// The machines list of the window; empty when there is only this computer. Read it again
+    /// when `agentPanesRevision` changes.
+    func machines(_ window: UInt64) -> [MachineInfo] {
+        var rows: [MachineInfo] = []
+        withUnsafeMutablePointer(to: &rows) { sink in
+            pytty_app_machines(handle, window, { userdata, row in
+                guard let userdata, let r = row?.pointee else { return }
+                userdata.assumingMemoryBound(to: [MachineInfo].self).pointee.append(MachineInfo(
+                    machine: r.machine.map { String(cString: $0) }, name: String(cString: r.name),
+                    active: r.active, link: r.link, state: r.state))
+            }, sink)
+        }
+        return rows
+    }
+
+    /// A click on a machine (nil: this computer): shows its last space, or a new one. The core
+    /// sends `MACHINE_UNREACHABLE` when it does not answer.
+    @discardableResult func selectMachine(_ window: UInt64, _ machine: String?) -> Bool {
+        pytty_app_select_machine(handle, window, machine)
+    }
 
     func spaces(_ window: UInt64) -> WindowSpaces? {
         guard let s = pytty_app_spaces(handle, window) else { return nil }
@@ -1350,6 +1409,7 @@ extension Core {
         let spaces = UnsafeBufferPointer(start: w.spaces, count: w.space_count).map { space in
             SpaceInfo(id: space.id, name: String(cString: space.name),
                       customName: space.custom_name.map { String(cString: $0) },
+                      machine: space.machine.map { String(cString: $0) },
                       tabs: UnsafeBufferPointer(start: space.tabs, count: space.tab_count).map(\.id))
         }
         guard spaces.indices.contains(w.active_space) else { return nil }

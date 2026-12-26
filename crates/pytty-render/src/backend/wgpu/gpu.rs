@@ -214,7 +214,7 @@ impl Gpu {
 }
 
 /// Renderers in windows: Metal, Direct3D 12, Vulkan (dmabufs).
-const WINDOW_BACKENDS: wgpu::Backends = if cfg!(target_os = "macos") {
+const WINDOW_BACKENDS: wgpu::Backends = if cfg!(target_vendor = "apple") {
     wgpu::Backends::METAL
 } else if cfg!(windows) {
     wgpu::Backends::DX12

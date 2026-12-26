@@ -5,8 +5,8 @@ use std::ffi::{CString, c_char, c_void};
 use std::sync::LazyLock;
 
 use pytty_core::{
-    AgentPaneRow, AgentPaneState, AgentsHeading, AgentsListRow, AgentsSort, PaneId, SidebarItem,
-    SpaceId, TabId, Unavailable, WindowId,
+    AgentPaneRow, AgentPaneState, AgentsHeading, AgentsListRow, AgentsSort, MachineLink, PaneId,
+    SidebarItem, SpaceId, TabId, Unavailable, WindowId,
 };
 
 use crate::app::{PyTTYApp, app, pane};
@@ -24,6 +24,9 @@ pub struct PyTTYSpaceSnapshot {
     pub name: *const c_char,
     /// The name that the user gave; NULL when `name` follows the directory.
     pub custom_name: *const c_char,
+    /// Its machine (`pytty_app_machines`); NULL for this computer. The spaces list shows the
+    /// spaces with the machine of the space on screen.
+    pub machine: *const c_char,
     /// The index of its active tab in `tabs`.
     pub active_tab: usize,
     pub tabs: *const PyTTYTabSnapshot,
@@ -47,6 +50,7 @@ struct Owned {
     c: PyTTYWindowSpaces,
     spaces: Vec<PyTTYSpaceSnapshot>,
     names: Vec<(CString, Option<CString>)>,
+    machines: Vec<Option<CString>>,
     tabs: Vec<Tabs>,
 }
 
@@ -70,20 +74,29 @@ pub unsafe extern "C" fn pytty_app_spaces(
         .iter()
         .map(|s| (c_string(&s.name), s.custom_name.as_deref().map(c_string)))
         .collect();
+    let machines: Vec<Option<CString>> = all
+        .spaces
+        .iter()
+        .map(|s| s.machine.as_deref().map(c_string))
+        .collect();
     let tabs: Vec<Tabs> = all.spaces.iter().map(|s| tabs(&s.tabs)).collect();
     let spaces: Vec<PyTTYSpaceSnapshot> = all
         .spaces
         .iter()
         .zip(&names)
+        .zip(&machines)
         .zip(&tabs)
-        .map(|((space, (name, custom)), tabs)| PyTTYSpaceSnapshot {
-            id: space.id.get(),
-            name: name.as_ptr(),
-            custom_name: custom.as_ref().map_or(std::ptr::null(), |c| c.as_ptr()),
-            active_tab: space.active_tab,
-            tabs: tabs.c.as_ptr(),
-            tab_count: tabs.c.len(),
-        })
+        .map(
+            |(((space, (name, custom)), machine), tabs)| PyTTYSpaceSnapshot {
+                id: space.id.get(),
+                name: name.as_ptr(),
+                custom_name: custom.as_ref().map_or(std::ptr::null(), |c| c.as_ptr()),
+                machine: machine.as_ref().map_or(std::ptr::null(), |c| c.as_ptr()),
+                active_tab: space.active_tab,
+                tabs: tabs.c.as_ptr(),
+                tab_count: tabs.c.len(),
+            },
+        )
         .collect();
     let owned = Box::new(Owned {
         c: PyTTYWindowSpaces {
@@ -94,6 +107,7 @@ pub unsafe extern "C" fn pytty_app_spaces(
         },
         spaces,
         names,
+        machines,
         tabs,
     });
     Box::into_raw(owned).cast()
@@ -133,6 +147,95 @@ pub unsafe extern "C" fn pytty_app_sidebar_shown(app: *mut PyTTYApp, window: u64
     unsafe { self::app(app) }
         .ws
         .sidebar_shown(WindowId::from_raw(window))
+}
+
+/// The connection to a machine (`PyTTYMachineRow`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PyTTYMachineLink {
+    /// This computer: no connection.
+    Here,
+    Connected,
+    /// The first attempt did not end yet.
+    Connecting,
+    /// The machine does not answer. The core tries again until it does.
+    Offline,
+    /// The machine is there, but refuses the connection. The core tries again.
+    Refused,
+}
+
+/// A row of the machines list (`pytty_app_machines`). Strings valid during the callback.
+#[repr(C)]
+pub struct PyTTYMachineRow {
+    /// The name for `pytty_app_select_machine`; NULL for this computer.
+    pub machine: *const c_char,
+    /// The name for people: for this computer its host name.
+    pub name: *const c_char,
+    /// The space on screen is a space of this machine.
+    pub active: bool,
+    pub link: PyTTYMachineLink,
+    /// The most urgent state of its spaces in the window.
+    pub state: PyTTYProgramState,
+}
+
+pub type PyTTYMachineCallback =
+    Option<unsafe extern "C" fn(userdata: *mut c_void, row: *const PyTTYMachineRow)>;
+
+/// Calls `callback` for each row of the machines list of `window` (`Workspace::machines`,
+/// ADR 0037): this computer first. No row when there is only this computer, in the hotkey
+/// window and before `pytty_app_set_shows_machines`: hide the list then. Read it again when
+/// `pytty_app_agent_panes_revision` changes.
+///
+/// # Safety
+/// `app` is a live `PyTTYApp` (main thread); `callback` is valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pytty_app_machines(
+    app: *mut PyTTYApp,
+    window: u64,
+    callback: PyTTYMachineCallback,
+    userdata: *mut c_void,
+) {
+    let app = unsafe { self::app(app) };
+    let Some(callback) = callback else { return };
+    for row in app.ws.machines(WindowId::from_raw(window)) {
+        let machine = row.machine.as_deref().map(c_string);
+        let name = c_string(&row.name);
+        let raw = PyTTYMachineRow {
+            machine: machine.as_ref().map_or(std::ptr::null(), |m| m.as_ptr()),
+            name: name.as_ptr(),
+            active: row.active,
+            link: match row.link {
+                MachineLink::Here => PyTTYMachineLink::Here,
+                MachineLink::Connected => PyTTYMachineLink::Connected,
+                MachineLink::Connecting => PyTTYMachineLink::Connecting,
+                MachineLink::Offline => PyTTYMachineLink::Offline,
+                MachineLink::Refused => PyTTYMachineLink::Refused,
+            },
+            state: program_state(row.state),
+        };
+        // SAFETY: guaranteed by the caller; the strings live until the callback returns.
+        unsafe { callback(userdata, &raw) };
+    }
+}
+
+/// A click on a row of the machines list (`Workspace::select_machine`): `window` shows the
+/// space of `machine` (NULL: this computer) that it showed last, or a new one. Call
+/// `pytty_app_end_sidebar_navigation` first. False when it showed already, and when the
+/// machine needs a new tab and does not answer (`PYTTY_EVENT_KIND_MACHINE_UNREACHABLE`).
+///
+/// # Safety
+/// `app` is a live `PyTTYApp` (main thread); `machine` is NULL or a valid string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pytty_app_select_machine(
+    app: *mut PyTTYApp,
+    window: u64,
+    machine: *const c_char,
+) -> bool {
+    let app = unsafe { self::app(app) };
+    let machine = unsafe { read_str(machine) };
+    app.ws
+        .select_machine(WindowId::from_raw(window), machine)
+        .unwrap_or(false)
 }
 
 fn program_state(state: Option<AgentPaneState>) -> PyTTYProgramState {
@@ -605,6 +708,8 @@ pub enum PyTTYSidebarItemKind {
     Space,
     /// A row of the agents list: `id` is a pane.
     AgentPane,
+    /// A row of the machines list: `id` is its index in the rows of `pytty_app_machines`.
+    Machine,
 }
 
 /// The selection of navigation mode in a window (`pytty_app_sidebar_navigation`).
@@ -614,7 +719,7 @@ pub struct PyTTYSidebarNavigation {
     /// The mode is on in the window; the other fields are 0 when it is off.
     pub on: bool,
     pub kind: PyTTYSidebarItemKind,
-    /// The space or the pane of the selected row.
+    /// The space or the pane of the selected row, or the index of the machine.
     pub id: u64,
     /// The index of the selected row in its list: in the spaces of `pytty_app_spaces`, or
     /// in the rows of `pytty_app_agents_list` (heading rows included).
@@ -642,8 +747,7 @@ pub unsafe extern "C" fn pytty_app_sidebar_navigation(
         return off;
     };
     let (kind, id) = match navigation.item {
-        // Only a frontend that shows machines gets it (`Workspace::set_shows_machines`).
-        SidebarItem::Machine(_) => return off,
+        SidebarItem::Machine(row) => (PyTTYSidebarItemKind::Machine, row as u64),
         SidebarItem::Space(space) => (PyTTYSidebarItemKind::Space, space.get()),
         SidebarItem::AgentPane(pane) => (PyTTYSidebarItemKind::AgentPane, pane.get()),
     };
@@ -819,6 +923,100 @@ mod tests {
     ) {
         let out = unsafe { &mut *userdata.cast::<Option<crate::PyTTYCloseAction>>() };
         *out = Some(unsafe { &*request }.action);
+    }
+
+    /// A machine as the test reads it: machine, name, active, link.
+    type Machine = (Option<String>, String, bool, PyTTYMachineLink);
+
+    unsafe extern "C" fn collect_machine(userdata: *mut c_void, row: *const PyTTYMachineRow) {
+        let out = unsafe { &mut *userdata.cast::<Vec<Machine>>() };
+        let row = unsafe { &*row };
+        out.push((
+            text(row.machine),
+            text(row.name).unwrap(),
+            row.active,
+            row.link,
+        ));
+    }
+
+    fn machines(app: *mut PyTTYApp, window: u64) -> Vec<Machine> {
+        let mut out: Vec<Machine> = Vec::new();
+        unsafe { pytty_app_machines(app, window, Some(collect_machine), (&raw mut out).cast()) };
+        out
+    }
+
+    unsafe extern "C" fn collect_unreachable(userdata: *mut c_void, event: *const PyTTYEvent) {
+        let out = unsafe { &mut *userdata.cast::<Vec<(u64, String)>>() };
+        let e = unsafe { &*event };
+        if e.kind == PyTTYEventKind::MachineUnreachable {
+            out.push((e.window, text(e.text).unwrap()));
+        }
+    }
+
+    /// The machines list of a frontend that shows machines, and a machine that does not answer.
+    #[test]
+    fn the_machines_list_shows_the_hosts_and_a_click_on_one_with_no_answer_tells_the_user() {
+        let dir = std::env::temp_dir().join(format!("pytty-ffi-machines-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        let config = "[terminal]\ncommand = [\"/bin/sh\", \"-c\", \"read x\"]\n\
+                      [restore]\nenabled = false\n\
+                      [[hosts]]\nname = \"gone\"\ntransport = [\"/usr/bin/false\"]\n";
+        std::fs::write(&path, config).unwrap();
+        let c_path = CString::new(path.to_str().unwrap()).unwrap();
+        let app = unsafe { crate::pytty_app_new(c_path.as_ptr(), None, std::ptr::null_mut()) };
+        unsafe { crate::pytty_app_set_shows_spaces(app, true) };
+        let window = unsafe { crate::pytty_app_open_window(app) };
+        assert!(machines(app, window).is_empty(), "no machines yet");
+
+        unsafe { crate::pytty_app_set_shows_machines(app, true) };
+        let rows = machines(app, window);
+        assert_eq!(rows.len(), 2);
+        assert_eq!((&rows[0].0, rows[0].2), (&None, true));
+        assert_eq!(rows[0].3, PyTTYMachineLink::Here);
+        assert_eq!(rows[1].0.as_deref(), Some("gone"));
+        assert_eq!((rows[1].1.as_str(), rows[1].2), ("gone", false));
+        assert!(unsafe { pytty_app_sidebar_shown(app, window) });
+
+        // No terminal of this computer opens in its place.
+        assert!(!unsafe { pytty_app_select_machine(app, window, c"gone".as_ptr()) });
+        let mut told: Vec<(u64, String)> = Vec::new();
+        unsafe {
+            crate::pytty_app_poll_events(app, Some(collect_unreachable), (&raw mut told).cast())
+        };
+        assert_eq!(told, [(window, "gone".to_owned())]);
+        assert_eq!(spaces(app, window).0.len(), 1);
+        assert!(!unsafe { pytty_app_select_machine(app, window, std::ptr::null()) });
+        unsafe { crate::pytty_app_free(app) };
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    unsafe extern "C" fn collect_notification(userdata: *mut c_void, event: *const PyTTYEvent) {
+        let out = unsafe { &mut *userdata.cast::<Vec<(String, String)>>() };
+        let e = unsafe { &*event };
+        if e.kind == PyTTYEventKind::AppNotification {
+            out.push((text(e.title).unwrap(), text(e.text).unwrap()));
+        }
+    }
+
+    /// `pytty_app_poll_events` runs the web page. Beside a test there are no files for it.
+    #[test]
+    fn a_web_page_that_cannot_start_tells_the_user_one_time() {
+        let dir = std::env::temp_dir().join(format!("pytty-ffi-web-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(&path, "[web]\nenabled = true\n[restore]\nenabled = false\n").unwrap();
+        let c_path = CString::new(path.to_str().unwrap()).unwrap();
+        let app = unsafe { crate::pytty_app_new(c_path.as_ptr(), None, std::ptr::null_mut()) };
+        let mut told: Vec<(String, String)> = Vec::new();
+        for _ in 0..3 {
+            let told = (&raw mut told).cast();
+            unsafe { crate::pytty_app_poll_events(app, Some(collect_notification), told) };
+        }
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert_eq!(told[0].0, "The web page is off");
+        unsafe { crate::pytty_app_free(app) };
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// The reads and calls of the sidebar rows, from a frontend that shows spaces.

@@ -482,7 +482,8 @@ not changed. With it:
 
 It never changes how your prompt looks (powerlevel10k, starship and similar keep working).
 Programs you run directly and shells started with a script or `-c` are left alone, and so
-is macOS's built-in bash 3.2 (install a newer bash, or use zsh). Turn it off with
+is macOS's built-in bash 3.2 (install a newer bash, or use zsh). Shells on
+[other machines](#machines) do not get it: its files are on this computer. Turn it off with
 `shell_integration.enabled = false`, or pick parts with `shell_integration.features`.
 
 ## Links and semantic history
@@ -1131,7 +1132,7 @@ pytty shows spaces there.
 
 ### Machines
 
-On Linux, pytty can show the terminals of other computers that run
+On Linux and macOS, pytty can show the terminals of other computers that run
 `tyttyy`. Add them on the Machines page of the settings
 (`[[hosts]]`, see [config.md](config.md#other-machines)). The sidebar then has a list of the
 machines above the spaces: this computer first, then the others.
@@ -1142,7 +1143,7 @@ Each machine has its own spaces, and the spaces list shows those of the selected
   one, with a terminal in your home folder on that machine.
 - New tabs, splits, spaces and windows start on the selected machine. `Ctrl+1` to `Ctrl+9`,
   Next Space and Move Space count its spaces only.
-- To move a tab to another machine, drag it onto the machine. A row of the agents list moves its
+- On Linux, to move a tab to another machine, drag it onto the machine. A row of the agents list moves its
   tab in the same way. The tab goes to the space with the same name, and pytty makes the space when
   the machine has none. A tab of a space that you gave no name goes to the space that you used last
   there. "Move to Space" in the menu of the tab lists the spaces of all machines, to choose one.
@@ -1155,7 +1156,9 @@ Each machine has its own spaces, and the spaces list shows those of the selected
 - The symbol of a machine is the most urgent state of its spaces. The agents list shows the
   agents of the selected space. With **Agents of** set to all windows it shows those of all
   machines, with the name of the machine: `main: website`.
-- A machine that does not answer shows `offline`. No terminal opens there, and pytty tries
+- When you update from a version with no machines list, a space with tabs of several machines
+  becomes one space for each machine.
+- A machine that does not answer shows `offline`, and `refused` when it is there but does not let pytty in. No terminal opens there, and pytty tries
   again until it answers. Its open terminals wait, and then continue where they were.
 - **Next Machine** (Ctrl+F, then M) and **Previous Machine** (Ctrl+F, then Shift+M) go
   through the list.
@@ -1295,6 +1298,13 @@ pytty get-text --scrollback > log.txt
 
 See [scripting.md](scripting.md) for every command and the JSON protocol underneath.
 
+## Web page
+
+With **Settings > Web Page** on, pytty is also a page in the browser, for a phone or another computer
+of yours: the same machines, spaces, tabs and agents, at the same time as the windows. It answers
+only on this computer, and Tailscale brings it to your devices. [web.md](web.md) has the set-up, who gets
+in, the touches of the phone, and `pytty-headless` for a computer without a screen.
+
 ## Migrating from iTerm2
 
 ```sh
@@ -1405,6 +1415,49 @@ palette) to quit and end everything; to always end programs with the app, set
 `restore.processes = false`. Restarting the computer ends them, and so does logging out
 on macOS. On Linux (the Flatpak included) they survive a logout when your user's systemd
 manager keeps running: run `loginctl enable-linger` once if you want that.
+
+### Terminals opened elsewhere
+
+With **Show terminals opened elsewhere** (`restore.show_new_sessions`, off by default) a terminal
+that starts in pytty on another computer, or on its [web page](web.md), gets a tab here too. This
+is for the `tyttyy` sessions of this computer and of the `[[hosts]]`, also for those that run when
+pytty starts. The tab opens in the background, with the other terminals of its machine.
+
+- Both places show one terminal. To close the tab, or to select **Quit and End Programs**, ends
+  its program in both. A normal quit does not.
+- A terminal has one size: that of the place where it was used last.
+- It works only when programs keep running after a quit (`restore.processes`).
+
+### The same tabs on each computer
+
+With **Share tabs between computers** (`[cluster]`, off by default) pytty shows the same machines, spaces, tabs
+and splits on all your computers. Open a tab on one and go on with it on another. A computer can be off:
+its tabs stay in the list, and what you change meanwhile gets there when it is back.
+
+1. Install [Tailscale](https://tailscale.com) and `tyttyy` on each computer, with the same Tailscale user.
+2. On each one, bring the two ports to your tailnet, and start `tyttyy listen`:
+
+   ```sh
+   tailscale serve --bg --tcp=9091 --proxy-protocol=2 tcp://127.0.0.1:9091
+   tailscale serve --bg --tcp=9092 --proxy-protocol=2 tcp://127.0.0.1:9092
+   ```
+3. On each one, list the devices that can use its terminals, one name in each line of
+   `~/.config/tyttyy/devices` ([the list](cluster.md#the-list-of-devices)). **Without the list no device can
+   connect.** The names are those of `tailscale status`:
+
+   ```
+   laptop
+   phone
+   ```
+4. Turn it on in Settings > Shared Tabs, and write the name of one other computer in **Connect with**. The
+   computers tell each other about the rest.
+
+- A device in the list has your shell on that computer, so do not list what does not need it, such as your servers.
+  Another user of Tailscale never gets in. When a device is refused, the log of pytty has the line to add.
+- Each computer has its own tab on the screen. A new tab from another one opens in the background.
+- To close a tab ends its programs for all. Quitting pytty ends nothing.
+- The hotkey window, pinned panes and tmux tabs stay on their own computer.
+- All windows of pytty show the same tabs then, and one of them comes back at the next launch.
 
 ### Relaunch to Update
 

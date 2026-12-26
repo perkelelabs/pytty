@@ -107,7 +107,7 @@ pub(crate) struct DrawList<'a> {
 }
 
 /// Called with the host time (seconds) at which a frame reached the display.
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 pub(crate) type PresentTrace = Box<dyn FnOnce(f64) + Send>;
 
 pub(crate) use self::wgpu::ErrorScope;
@@ -170,7 +170,7 @@ pub(crate) trait Backend: Send {
     }
 
     /// Reports when the next presented frame reaches the display.
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     fn trace_next_present(&mut self, trace: PresentTrace);
 
     /// Makes the next frame fail GPU validation.
@@ -262,7 +262,7 @@ impl Backend for Unavailable {
         true
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     fn trace_next_present(&mut self, _: PresentTrace) {}
 
     #[cfg(test)]

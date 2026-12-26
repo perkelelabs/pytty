@@ -60,8 +60,8 @@ Rules:
 | `snapshot(window) -> WindowSnapshot` | The window as plain data (below): the tabs that it shows, which are the tabs of its active space. |
 | `spaces(window) -> WindowSpaces` | All spaces of the window with their tabs as plain data (below), also the tabs that the window does not show. The palette, the activity list and scripting read it. Each window has one space until `new_space` makes a second one (ADR 0030). |
 | `set_shows_spaces(shows)`, `shows_spaces() -> bool` | The frontend shows the spaces of a window: it has a control that selects a space. Call it one time at start, before a restore. Without it, each window has one space, because the tabs of a space that is not on screen would have no tab button: the space actions are not available (`Unavailable::NoSpaces`), `lookup_key` finds no shortcut of a space action (the key goes to the program), `palette_items`, `shortcuts` and `search_shortcuts` do not list the space actions, and a restore puts all tabs of a window into one space. The C ABI has `pytty_app_set_shows_spaces`. The Linux and macOS frontends call it; Windows does not yet. |
-| `set_shows_machines(shows)`, `shows_machines() -> bool` | The frontend shows the machines above the spaces (ADR 0037). Call it one time at start, after `set_shows_spaces` and before a restore. It connects to the `[[hosts]]` and keeps the connections. Without it all spaces are spaces of this computer, `machines` is empty, and the machine actions are not in the lists of actions. |
-| `machines(window) -> Vec<MachineRow { machine, name, active, link, state }>` | The machines list: this computer (`machine` is `None`, `name` its host name), the `[[hosts]]` in their order, then other machines that have a space. `link` is `Here`, `Connected`, `Connecting` or `Offline`; `state` is the most urgent `space_state`. Empty with no other machine and in the hotkey window. Read it again when `agent_panes_revision` changes. |
+| `set_shows_machines(shows)`, `shows_machines() -> bool` | The frontend shows the machines above the spaces (ADR 0037). Call it one time at start, after `set_shows_spaces` and before a restore. It connects to the `[[hosts]]` and keeps the connections. A restore then gives each tab a space of its machine, also from a file of a frontend that showed no machines: a space with tabs of several machines becomes one space for each. Without it all spaces are spaces of this computer, `machines` is empty, and the machine actions are not in the lists of actions. |
+| `machines(window) -> Vec<MachineRow { machine, name, active, link, state }>` | The machines list: this computer (`machine` is `None`, `name` its host name), the `[[hosts]]` in their order, then other machines that have a space. `link` is `Here`, `Connected`, `Connecting`, `Offline` (no answer) or `Refused` (the machine is there, but nothing listens or it closed the connection at once; only the transport `tcp` can tell); `state` is the most urgent `space_state`. Empty with no other machine and in the hotkey window. Read it again when `agent_panes_revision` changes. |
 | `select_machine(window, Option<&str>) -> Result<bool>` | A click on a machine: shows the space of it that the window showed last, or makes one. An error, with the event `MachineUnreachable { window, machine }`, when it needs a new tab and the machine does not answer. |
 | `new_space(pane, &SpawnOptions, name) -> Result<Option<OpenedTab { space, tab, pane }>>` | The `new_space` action with a result: a new space after the other spaces of the window of `pane`, on screen. Its one tab is the tab that `new_tab` makes (profile, `window.new_tab_split`), in the directory of `pane` when the options have none. From a pane of tmux it is a tab of pytty. `name` is the name of the user; `None` or an empty name follows the directory. `None` when the frontend does not show spaces, in the hotkey window, and when `pane` is gone. |
 | `new_tab(pane, space: Option<SpaceId>, &SpawnOptions) -> Result<Option<OpenedTab>>` | A new tab at the end of `space` (default: the space of `pane`), in the directory of `pane` when the options have none. The tab becomes the active tab of its space, and the window shows the same space as before. `None` when `pane` or `space` is gone, and when `pane` shows tmux and no `space` is given (tmux makes the tab later). With a `space`, the tab is always a tab of pytty. |
@@ -140,6 +140,11 @@ be a pinned pane); it is the zoom root when `zoomed_split` is `None`. `zoomed_sp
 split that is the zoom root. The C form (`PyTTYTabSnapshot`) has the same fields, with 0
 for none.
 
+The C ABI gives the machines as `pytty_app_set_shows_machines`, `pytty_app_machines(app, window,
+callback, userdata)`, `pytty_app_select_machine(app, window, machine)` (NULL: this computer) and
+the event `PYTTY_EVENT_KIND_MACHINE_UNREACHABLE` (`text` is the machine). It has no call yet that
+moves a tab to another machine.
+
 The C ABI (`crates/pytty-ffi/src/spaces.rs`) gives the spaces as `pytty_app_spaces(app,
 window)` (a `PyTTYWindowSpaces`, free with `pytty_spaces_free`; each `PyTTYSpaceSnapshot`
 has its tabs as `PyTTYTabSnapshot`s, `custom_name` is NULL for a name that follows the
@@ -178,6 +183,44 @@ strip (a horizontal bar or a rotated vertical strip) that expands into zoom when
 While dragging, the pane under the pointer highlights the half the pane would take
 (`PaneRect::drop_side`); the drop calls `move_pane`. A change of the option emits
 `LayoutChanged`.
+
+### Views and shared spaces
+
+By default each window has its own spaces. From the first `open_view` on, or with `[cluster]`, all windows
+except the hotkey window show one set of spaces. Each keeps its own active space, tab, focus and zoom,
+and gets `LayoutChanged` when the set changes. The ids of panes, tabs, spaces and splits are the same in all.
+
+| Call | Does |
+|---|---|
+| `open_view() -> Result<WindowId>` | A view for a browser. All calls with a `WindowId` work with it. It is not in `windows()`, is not saved and has no `WindowOpened`. It starts a terminal only when there is no tab at all. |
+| `close_view(view)`, `is_view(window) -> bool` | The browser went away. No program ends. When the last tab closes, a view gets `WindowClosed` like a window. |
+| `use_view(view)` | The user types or clicks there: call it before the input. What is said of a pane, tab or space alone acts there now, and its terminals get its sizes. `set_window_focused(view, true)` does the same. |
+| `current_view() -> Option<WindowId>` | The one that the user used last. `None` when the windows have spaces of their own. |
+| `set_view_size(view, pane, size)` | The room for `pane` in `view`. The session gets it while `view` is the last used one that shows the pane, else when it becomes that. A native window can go on to call `Session::resize`. |
+| `set_windows_unseen()` | For a frontend without a screen (`pytty-headless`): its window keeps the tabs but gives no terminal a size. |
+
+### Several pyttys
+
+With `[cluster]` the shared set is that of all pyttys of the user ([cluster.md](cluster.md)). It starts at the end
+of `restore_on_launch`, or when the setting changes, and then needs only `poll_events`. Tabs come and go
+with `LayoutChanged` and never take the focus.
+
+| Call | Does |
+|---|---|
+| `cluster_members() -> Vec<ClusterMember { name, address, connected }>` | The others. |
+| `cluster_problem() -> Option<String>` | Why it does not work here, for people. |
+| `cluster::owner(&Config) -> io::Result<String>` | Whose devices can connect. It asks Tailscale, so not on the UI thread. |
+| `cluster::Tailscale::admit_address(ip, owner)` | Whether the device with this address can use this computer. |
+
+An app that is a device of the tailnet itself (iPhone) also has these. Without a window at launch it gets
+`WindowOpened` when the first tabs come. After the user closed the last window, `open_window` shows the
+shared tabs again.
+
+| Call | Does |
+|---|---|
+| `set_cluster_setup(ClusterSetup { listen, gate, dial, dir })` | How it reaches the others; before the restore. `Gate` says who gets in. |
+| `set_cluster_found(name, address, peers)` | What it finds out later. |
+| `cluster_accept(stream, address)` | A connection that it accepted and checked. |
 
 ### Pinned pane
 
@@ -516,6 +559,7 @@ Windows uses `WINDOWS_DEFAULTS`, then `PC_DEFAULTS`; Linux uses `LINUX_DEFAULTS`
 | `Pane { pane, event }` | Session events: `OpenUrl(url)` and `OpenFile { path, line, column, directory }` (open them with the default application of the system), `ShowInFileManager { path, directory }` (see [Links](#links-and-smart-selection)), `ProgramFailed { program, error }` (a program for this pane did not start: tell the user), `CommandFinished { exit_code, duration, command_line }`, `StatusChanged(PaneStatus)` (see [Shell integration](#shell-integration-and-program-status)), `TitleChanged`, `CwdChanged(Cwd { path, host })`, `Bell`, `Notification { title, body }` (OSC 9/777), `Progress` (OSC 9;4), `ClipboardWrite { target, text }` (OSC 52 write), `ClipboardReadRequest { target, confirm }` (OSC 52 read, see the Sessions table), `BadgeFormat(format)` (OSC 1337 SetBadgeFormat, decoded; empty removes the badge), `RemoteHostChanged(Option<RemoteHost { user, host }>)` (the machine the shell runs on changed), `Semantic(SemanticMark)` (OSC 133 A/B/C/D), `ITerm2 { key, value }` (OSC 1337 pass-through), `Download { name, data }` (a file the program sent with OSC 1337 File `inline=0`; ask before saving; none with `[images] downloads = "deny"`), `ChildExited(ExitStatus)`. |
 | `CopyToClipboard { text, target }` | Write the clipboard (`Standard`) or primary selection (`Primary`). |
 | `PasteRequested { pane, target }` | Read that clipboard, call `paste(pane, text)`. |
+| `FilesReady { pane, text, confirm }`, `FilesFailed { pane, error }` | The answer to `send_files` (see [Quoting of dropped paths](#quoting-of-dropped-paths)). |
 | `PasteEscapedRequested { pane }` | Read the clipboard (`Standard`), call `paste_escaped(pane, text)` (see [Quoting of dropped paths](#quoting-of-dropped-paths)). |
 | `ShowFind { pane }`, `SearchUpdated { pane, status }` | Show / update the find bar (`status.total_matches`, `status.selected`, `status.complete`); for Find Globally re-read `search_results()`. |
 | `ActivateWindow(window)` | Bring the window to the front and focus it (`reveal_match` jumped there). |
@@ -1039,7 +1083,7 @@ ws.end_sidebar_navigation()
   announcement ([macos.md](macos.md)). Windows
   shows no sidebar yet, so the mode cannot start there. The C ABI has the event `PYTTY_EVENT_KIND_SIDEBAR_NAVIGATION`,
   `pytty_app_sidebar_navigation(app, window)` (a `PyTTYSidebarNavigation`: `on`, the
-  `kind` of the row, the `id` of its space or pane, and `row`) and
+  `kind` of the row, the `id` of its space or pane or the index of its machine, and `row`) and
   `pytty_app_end_sidebar_navigation`.
 
 ## Quoting of dropped paths
@@ -1061,6 +1105,23 @@ when a path has a control character (in any mode: Ctrl-A, Ctrl-K and CR in a fil
 a shell line). On Windows it is also set for `$`, a backtick, `%`, `!`, `&`, `^`, `'`, `"`,
 `|`, `<`, `>` and U+2018 to U+201F in a path, whatever shell was detected: the detection
 can be wrong, and cmd reads `|`, `<` and `>` in the single quotes of the other shells.
+
+```rust
+ws.send_files(pane, files) -> bool   // FileToSend::Path(path) | Data { name, data }
+```
+
+A path of this computer means nothing to a program on another machine. For a pane of a remote
+`tyttyy` host, `send_files` copies the files there, at most 100 MB each and no folders. `Data`
+is for bytes that are in no file, such as an image on the clipboard, and also works in a pane
+of this computer. The files go to `pasted/` in the state directory of pytty on the machine
+of the pane, readable only by the user, and those older than 30 days are removed at the next
+one. The copy goes through a short-lived session of the `tyttyy` connection
+(`TyttyyConnection::put_file`, or `put_file_from` for data in parts), so it needs no other login, but `sh`, `head`, `mktemp` and
+`base64` on the machine. The answer is an event: `FilesReady { pane, text, confirm }` has the
+quoted paths with a space at the end, to paste as `DroppedPaths`, and `FilesFailed { pane,
+error }` typed nothing. `false` means that there is nothing to copy: use `dropped_paths`. The C
+ABI is `pytty_app_send_files` and `pytty_app_send_data`. Only the macOS app calls it now. A
+program behind an `ssh` that runs in a pane is not found: such a pane is on this computer.
 
 ```rust
 ws.paste_escaped(pane, text) -> Result<QuotedPaste>   // Pasted | NeedsConfirmation(quoted)
@@ -1357,7 +1418,8 @@ scripts send) the core knows where prompts, commands and their output are:
   The marks and the jumps use only the prompts of the active screen (normal or alternate).
   In an agent pane that draws on the whole screen, the jumps go to the messages of the user:
   the core turns the mouse wheel for the program and reads its screen (`message_jump.rs`),
-  until a message is at the top, or the user scrolls, clicks or types.
+  until a message is at the top, or the user scrolls, clicks or types. When the agent prints
+  its conversation on the normal screen, the core finds the messages in the scrollback.
   The workspace hides prompt mark overlays while a pane is an agent pane (some agent
   programs draw their interface on the normal screen), and restores them when it ends.
 - `Event::Semantic(mark)` passes every mark on.
@@ -2112,6 +2174,7 @@ off until the next one.
 | `scroll(Scroll::Lines/Pages/Top/Bottom/Prompt(n))` | Viewport scrolling. |
 | `scroll_lines(f64)` | Precise scrolling with wheel routing (what `Workspace::scroll` calls). |
 | `wheel_reported()` | The program gets the wheel as mouse reports (it enabled mouse reporting): it chooses its own scroll speed, so a frontend does not scale touchpad motion for it. |
+| `is_full_screen()` | The program is on the alternate screen, as an editor or a pager. |
 | `scroll_glide_start(f64)`, `scroll_glide_tick(Duration)`, `scroll_glide_stop()` | The glide after the fingers lift from a touchpad (what the `Workspace` glide functions call). |
 | `needs_render()` | Something visible changed since the last `fill_frame`. |
 | `close()` | Hang up and stop notifying while other handles live on (dropping the last handle does the same). |
@@ -2429,8 +2492,8 @@ ws.move_entry(kind, from, to)?      // the entries between move by one
   that the file writes as `triggers = [{ ... }]` is edited as such.
 
 The C ABI gives the same to Swift (`crates/pytty-ffi/src/entries.rs`; `kind` is
-`PYTTY_ENTRY_TRIGGER`, `PYTTY_ENTRY_LINK_RULE` or `PYTTY_ENTRY_LINK_OPEN`; an entry is an array
-of `count` strings with NULL for a value that is not set): `pytty_entry_text(kind, which)`
+`PYTTY_ENTRY_TRIGGER`, `PYTTY_ENTRY_LINK_RULE`, `PYTTY_ENTRY_LINK_OPEN` or
+`PYTTY_ENTRY_MACHINE`; an entry is an array of `count` strings with NULL for a value that is not set): `pytty_entry_text(kind, which)`
 (0 title, 1 description, 2 add label, 3 noun, 4 empty text; owned), `pytty_entry_fields` (one
 `PyTTYEntryField` for each field), `pytty_app_entries` (a `PyTTYEntry` for each entry: the
 values, the title and subtitle, and its first problem or NULL), `pytty_app_entry_summary`

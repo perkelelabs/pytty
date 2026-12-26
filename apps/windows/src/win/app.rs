@@ -92,6 +92,8 @@ pub struct App {
     settings: RefCell<Option<Rc<Settings>>>,
     /// Scripting server (`pytty-ipc`), polled on every notification.
     ipc: RefCell<Option<pytty_ipc::Server>>,
+    /// The web page of `[web]` (docs/web.md).
+    web: RefCell<pytty_web::Web>,
     /// Windows asked to close in the last `CLOSE_REQUESTS_MS` (`request_close`).
     closing: RefCell<Vec<WindowId>>,
     /// The config problem banner of each window (`ProblemBanner::of` the config problems),
@@ -128,6 +130,7 @@ impl App {
             hotkey_problem: RefCell::new(None),
             settings: RefCell::new(None),
             ipc: RefCell::new(None),
+            web: RefCell::new(pytty_web::Web::new(pytty_web::Options::default())),
             closing: RefCell::new(Vec::new()),
             config_banner: RefCell::new(None),
             activity_revision: Cell::new(0),
@@ -528,7 +531,12 @@ impl App {
         for request in requests {
             self.app_request(request);
         }
-        let events = self.ws().poll_events();
+        let events = self.web.borrow_mut().poll(&mut self.ws());
+        let problem = self.web.borrow_mut().take_problem();
+        if let Some(body) = problem {
+            let title = "The web page is off".into();
+            self.app_request(pytty_ipc::AppRequest::Notify { title, body });
+        }
         for event in events {
             self.apply(event);
         }
@@ -644,6 +652,8 @@ impl App {
                     self.paste_quoted(pane, outcome);
                 }
             }
+            // Nothing here calls `send_files` yet.
+            WorkspaceEvent::FilesReady { .. } | WorkspaceEvent::FilesFailed { .. } => {}
             WorkspaceEvent::InsertPathReady { pane } => {
                 if let Some(window) = self.window_of_pane(pane) {
                     window.insert_path_ready(pane);

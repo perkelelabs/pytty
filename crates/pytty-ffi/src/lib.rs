@@ -12,9 +12,9 @@
 //!   only thing called from other threads.
 //! - A panic in an `extern "C"` function aborts instead of unwinding into Swift.
 //!
-//! macOS only: on other platforms the crate is empty, so `cargo check --workspace` works
+//! macOS and iOS only: on other platforms the crate is empty, so `cargo check --workspace` works
 //! everywhere (the Windows and Linux apps use pytty-core directly).
-#![cfg(target_os = "macos")]
+#![cfg(target_vendor = "apple")]
 
 mod app;
 mod config;
@@ -30,11 +30,13 @@ mod lists;
 mod logging;
 mod problems;
 mod profiles;
+mod read;
 mod search;
 mod shortcuts;
 mod snapshot;
 mod spaces;
 mod surface;
+mod tailnet;
 mod update;
 
 use std::ffi::{CStr, CString, c_char};
@@ -60,7 +62,7 @@ pub use surface::*;
 pub use update::*;
 
 /// Bumped on every breaking change to `pytty.h`; Swift checks it at startup.
-pub const PYTTY_ABI_VERSION: u32 = 16;
+pub const PYTTY_ABI_VERSION: u32 = 17;
 
 /// The ABI version this library was built with, see `PYTTY_ABI_VERSION`.
 #[unsafe(no_mangle)]

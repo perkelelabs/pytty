@@ -206,10 +206,20 @@ config. The Swift side mirrors it and does platform work only:
   start from the frontmost terminal window. Settings > Sidebar has Agents of, Order of
   agents, Agent programs (Add Program) and Show the selection while navigating, made from the
   schema.
+- **Machines** (ADR 0037). `AppDelegate` calls `pytty_app_set_shows_machines` after
+  `pytty_app_set_shows_spaces`. With a `[[hosts]]` entry, the sidebar has the list `machines`
+  (`pytty_app_machines`) above the spaces, at the height of its rows
+  (`SidebarSplitLayout.machines`: a short window takes height from it first); the divider shares
+  the height below it. A row has the state symbol, the name and, with a dim name, `...` while
+  the machine connects or `offline`. A click shows the machine (`pytty_app_select_machine`). The
+  spaces list has only the spaces of the machine on screen (`WindowSpaces.ofShownMachine`).
+  `MACHINE_UNREACHABLE` shows a sheet, "main does not answer". The Window menu has Previous
+  Machine and Next Machine, and the Settings window the page Machines. A tab does not move to
+  another machine yet (ADR 0038): the C ABI has no call for it.
 - **Navigation mode** (`navigate_sidebar`, ADR 0032) is in the core; the keys of the mode go
   past the input method (see Key sequences). At `SIDEBAR_NAVIGATION` the window reads
   `pytty_app_sidebar_navigation` and `pytty_app_sidebar_shown`, shows or hides the sidebar,
-  draws a 2 pt square frame in the accent colour on the selected row, a space row or an agent
+  draws a 2 pt square frame in the accent colour on the selected row, a machine, a space or an agent
   row (heading rows are skipped), and scrolls a newly selected row into view in its scroll
   view. While the mode is on, the terminal of the focused pane gets the keyboard back (from
   the find field), because the core needs each key and its release. VoiceOver does not read
@@ -452,7 +462,11 @@ config. The Swift side mirrors it and does platform work only:
   `pytty_app_paste`; `NEEDS_CONFIRMATION` shows a sheet, then `paste_unchecked`. Dropped
   files become paths quoted by the core (`pytty_app_dropped_paths`: POSIX, single quotes,
   the same text as on Linux) plus a trailing space, with a confirmation sheet when the
-  core asks for one. Edit > Paste Escaped (`paste_escaped`, cmd+ctrl+v; the core sends
+  core asks for one. For a pane on another machine, the core first copies pasted and dropped
+  files there (`pytty_app_send_files`). A pasteboard with an image and no text, such as a
+  screenshot, becomes a new file `image.png` on the machine of the pane
+  (`pytty_app_send_data`). `FILES_READY` then has the text to paste, and `FILES_FAILED` the
+  reason for a warning sheet. Edit > Paste Escaped (`paste_escaped`, cmd+ctrl+v; the core sends
   `PASTE_ESCAPED_REQUESTED`) reads the pasteboard's text as Paste reads text (files that
   Finder copied are their names there, not paths) and gives it to
   `pytty_app_paste_escaped`, which types it as one argument quoted for the shell. Text it

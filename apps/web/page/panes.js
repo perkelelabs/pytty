@@ -1,6 +1,6 @@
 // The panes: canvases that pytty's own renderer draws, their title bars, dividers and links.
 
-import init, { add_font, Font, Pane, Screen, take_missing_text } from "./client/pytty_web_client.js";
+import init, { add_font, Font, Pane, Screen, take_missing_text } from "../client/pytty_web_client.js";
 import { $, el, icon, iconButton } from "./dom.js";
 import { send } from "./link.js";
 
@@ -21,17 +21,55 @@ let blinkOn = true;
 let blinkTimer = 0;
 export let layout = { panes: [], dividers: [] };
 
-async function load(name, url) {
-  const answer = await fetch(url);
+/** The sidebar and the title bars use the font of the terminal too. */
+const FACES = { "AdwaitaMono-First": "400", "AdwaitaMono-Regular": "400", "AdwaitaMono-Bold": "700" };
+
+function add(name, data) {
+  add_font(name, new Uint8Array(data));
+  if (FACES[name]) document.fonts.add(new FontFace("Adwaita Mono", data, { weight: FACES[name] }));
+}
+
+async function load(name, request) {
+  const answer = await request;
   if (!answer.ok) return false;
-  add_font(name, new Uint8Array(await answer.arrayBuffer()));
+  add(name, await answer.arrayBuffer());
   return true;
 }
 
+/** A font file of the page. */
+const own = (name) => fetch(new URL(`../fonts/${name}.ttf`, import.meta.url));
+
+/** The renderer and the most used characters of the regular font are there. */
+export let ready = false;
+/** What came from the server before that. */
+let waiting = [];
+
 export async function start() {
-  await init({ module_or_path: "client/pytty_web_client_bg.wasm" });
+  // index.html asked for them first, before this script was there.
+  const [wasm, first] = globalThis.early;
+  await init({ module_or_path: wasm });
+  add("AdwaitaMono-First", await (await first).arrayBuffer());
+  ready = true;
+  waiting.splice(0).forEach(frame);
+}
+
+let rest = "away";
+let restCame;
+/** The whole font is there, or it takes long. */
+export const styled = new Promise((resolve) => { restCame = resolve; setTimeout(resolve, 10000); });
+/** After the first picture, which has the other styles made from the regular one. */
+async function loadRest() {
+  rest = "comes";
   await Promise.all(["Regular", "Bold", "Italic", "BoldItalic"].map((style) =>
-    load(`AdwaitaMono-${style}`, `fonts/AdwaitaMono-${style}.ttf`)));
+    load(`AdwaitaMono-${style}`, own(`AdwaitaMono-${style}`)).catch(() => false)));
+  rest = "there";
+  restCame();
+  refont();
+}
+
+function refont() {
+  for (const slot of [...slots.values(), ...spare]) slot.screen?.set_font(font);
+  redraw();
 }
 
 const asked = new Set();
@@ -41,7 +79,7 @@ async function loadFamilies(families) {
   wanted.forEach((name) => asked.add(name));
   const styles = ["Regular", "Bold", "Italic", "Bold Italic"];
   const found = await Promise.all(wanted.flatMap((name) => styles.map((style) =>
-    load(`${name} ${style}`, `font?family=${encodeURIComponent(name)}&style=${encodeURIComponent(style)}`))));
+    load(`${name} ${style}`, fetch(`font?family=${encodeURIComponent(name)}&style=${encodeURIComponent(style)}`)))));
   if (found.some(Boolean)) { fontKey = ""; useLook(look); measured(); }
 }
 
@@ -50,6 +88,7 @@ export function onMeasured(run) { measured = run; }
 
 export function useLook(now) {
   look = now;
+  if (!ready) return false;
   const f = look.font;
   const key = JSON.stringify([f, look.padding, devicePixelRatio]);
   if (key === fontKey) return false;
@@ -75,19 +114,28 @@ function redraw() {
   schedule();
 }
 
+/** Nerd Font icons: the page has a font for them. */
+const ICONS = /[\ue000-\uf8ff\u{f0000}-\u{10ffff}]/u;
+
 /** Text that no font of the page has: the server finds a font on its computer. */
 async function loadMissing() {
+  // The rest of the font can have it.
+  if (rest !== "there") return;
   const texts = take_missing_text().filter((text) => !asked.has(text));
   if (!texts.length) return;
   texts.forEach((text) => asked.add(text));
-  const found = await Promise.all(texts.slice(0, 40).map((text) =>
-    load(`missing ${text.codePointAt(0).toString(16)}`, `font?char=${encodeURIComponent([...text][0])}`)));
-  if (!found.some(Boolean)) return;
-  for (const slot of [...slots.values(), ...spare]) slot.screen?.set_font(font);
-  redraw();
+  const others = texts.filter((text) => !ICONS.test(text));
+  const found = await Promise.all(others.slice(0, 40).map((text) =>
+    load(`missing ${text.codePointAt(0).toString(16)}`, fetch(`font?char=${encodeURIComponent([...text][0])}`))));
+  if (others.length < texts.length && !asked.has("icons")) {
+    asked.add("icons");
+    found.push(await load("SymbolsNerdFont-Regular", own("SymbolsNerdFont-Regular")));
+  }
+  if (found.some(Boolean)) refont();
 }
 
 export function frame(data) {
+  if (!ready) { waiting.push(data); return; }
   const id = Number(new DataView(data).getBigUint64(0, true));
   let pane = contents.get(id);
   if (!pane) contents.set(id, pane = new Pane());
@@ -98,6 +146,10 @@ export function frame(data) {
   schedule();
 }
 
+/** WebKit can show the picture before the last one until the next draw: an empty terminal after a
+ * change of its size. So a pane that gets nothing new is drawn once more. */
+const LATE = /AppleWebKit/.test(navigator.userAgent) && !/Chrom/.test(navigator.userAgent);
+const repeated = new Set();
 let scheduled = false;
 function schedule() {
   if (scheduled) return;
@@ -107,7 +159,10 @@ function schedule() {
 
 function draw() {
   if (!font) return;
-  for (const id of dirty) {
+  const repeats = new Set([...repeated].filter((id) => !dirty.has(id)));
+  repeated.clear();
+  if (LATE) dirty.forEach((id) => repeated.add(id));
+  for (const id of [...dirty, ...repeats]) {
     const slot = slots.get(id);
     const pane = contents.get(id);
     if (!slot || !pane || slot.strip) continue;
@@ -130,9 +185,11 @@ function draw() {
     }
   }
   dirty.clear();
+  if (repeated.size) schedule();
   // The server sends no more frames than the browser draws.
   for (; owed > 0; owed -= 1) send("ack");
   loadMissing();
+  if (slots.size && rest === "away") loadRest();
 }
 
 function blink() {
@@ -148,6 +205,7 @@ blinkTimer = setInterval(blink, 600);
 export function forget() {
   for (const pane of contents.values()) pane.free();
   contents.clear();
+  waiting = [];
   owed = 0;
 }
 
@@ -159,29 +217,70 @@ function newSlot() {
   return { box, canvas, veil, links, bar: null, screen: null, size: "" };
 }
 
-/** The address that opens a link of the server: its own computer is another one for the browser. */
-export function address(url) {
-  const local = /^http:\/\/(localhost|[^/:]*\.localhost|127(\.\d+){3}|0\.0\.0\.0|\[::1?\])([:/?#]|$)/i.test(url);
-  return local ? `/open?url=${encodeURIComponent(url)}` : url;
+/** The first picture takes long, because the browser makes the shaders for it. So it is an empty
+ * one, drawn while the page waits for the server. */
+export function warm() {
+  if (!font || slots.size || spare.length) return;
+  const slot = newSlot();
+  const nothing = new Pane();
+  try {
+    [slot.canvas.width, slot.canvas.height] = [64, 64];
+    slot.screen = new Screen(slot.canvas, font, scale, Array(4).fill(look.padding));
+    slot.screen.draw(nothing);
+    spare.push(slot);
+  } catch (error) {
+    console.error("draw", error);
+  }
+  nothing.free();
 }
 
-function showLinks(slot, links) {
-  const key = JSON.stringify([links, slot.top, look.padding, cell, scale]);
+/** The machine that a pane is on; `null` for the computer of the server. */
+export const machine = (pane) => layout.panes.find((each) => each.id === pane)?.machine ?? null;
+
+/** The address that opens a link in `pane`: its 127.0.0.1 is another computer for the browser. */
+export function address(url, pane) {
+  const local = /^http:\/\/(localhost|[^/:]*\.localhost|127(\.\d+){3}|0\.0\.0\.0|\[::1?\])([:/?#]|$)/i.test(url);
+  return local ? `/open?url=${encodeURIComponent(url)}&machine=${encodeURIComponent(machine(pane) ?? "")}` : url;
+}
+
+function showLinks(slot, links, pane) {
+  const key = JSON.stringify([links, slot.top, look.padding, cell, scale, slot.fit]);
   if (slot.linkKey === key) return;
   slot.linkKey = key;
-  const [cw, ch] = cellSize();
+  const [cw, ch] = cellSize().map((v) => v * slot.fit);
+  const pad = look.padding * slot.fit;
   slot.links.replaceChildren(...(links ?? []).flatMap(({ url, cells }) =>
     cells.map(([row, first, last]) => {
-      const link = el("a.link", { href: address(url), target: "_blank", rel: "noopener", ariaLabel: url, draggable: false });
+      const link = el("a.link", { href: address(url, pane), target: "_blank", rel: "noopener", ariaLabel: url, draggable: false });
       Object.assign(link.style, {
-        left: `${look.padding + first * cw}px`, top: `${slot.top + look.padding + row * ch}px`,
+        left: `${pad + first * cw}px`, top: `${slot.top + pad + row * ch}px`,
         width: `${(last - first + 1) * cw}px`, height: `${ch}px`,
       });
       return link;
     })));
 }
 
+let again = 0;
+/** A terminal has one size, the one of the window that was used last. In another window it can be
+ * too large for its place, and then shows smaller. The answer is the size in device pixels, or
+ * `null` when it fits. For a moment after a change of this window it is the old size: no jump. */
+function misfit(slot, pane, room) {
+  const size = pane.grid?.map((cells, i) => Math.ceil(cells * cell[i] + 2 * Math.round(look.padding * scale)));
+  if (!ready || !size || pane.strip || size.every((length, i) => length <= room[i])) {
+    slot.since = 0;
+    return null;
+  }
+  slot.since ||= performance.now();
+  const wait = 300 - (performance.now() - slot.since);
+  if (wait <= 0) return size;
+  clearTimeout(again);
+  again = setTimeout(() => arrange(...arranged), wait + 5);
+  return null;
+}
+
+let arranged = null;
 export function arrange(now, focus, actions) {
+  arranged = [now, focus, actions];
   layout = now;
   const box = $("panes");
   const shown = new Set(now.panes.map((pane) => pane.id));
@@ -191,11 +290,6 @@ export function arrange(now, focus, actions) {
     slot.box.remove();
     spare.push(slot);
   }
-  // A window of another size than the last used one shows the same picture, smaller.
-  const [width, height] = now.size ?? [box.clientWidth, box.clientHeight];
-  const fit = Math.min(1, box.clientWidth / width, box.clientHeight / height);
-  box.style.transform = fit < 0.999 ? `scale(${fit})` : "";
-  box.style.transformOrigin = "0 0";
   const near = now.one ? now.order : null;
   const many = !now.one && now.panes.filter((pane) => !pane.strip).length > 1;
   for (const pane of now.panes) {
@@ -221,10 +315,12 @@ export function arrange(now, focus, actions) {
     slot.box.className = `pane${pane.strip ? ` strip ${pane.strip}` : ""}`;
     slot.canvas.hidden = !!pane.strip;
     slot.canvas.style.top = `${slot.top}px`;
-    slot.canvas.style.width = `${w}px`;
-    slot.canvas.style.height = `${h - slot.top}px`;
     slot.canvas.style.cursor = pane.pointer ?? "text";
-    const size = [Math.round(w * scale), Math.round((h - slot.top) * scale)].map((v) => Math.max(1, v));
+    const room = [Math.round(w * scale), Math.round((h - slot.top) * scale)].map((v) => Math.max(1, v));
+    const size = misfit(slot, pane, room) ?? room;
+    slot.fit = Math.min(1, room[0] / size[0], room[1] / size[1]);
+    slot.canvas.style.width = `${(size[0] / scale) * slot.fit}px`;
+    slot.canvas.style.height = `${(size[1] / scale) * slot.fit}px`;
     if (slot.width !== size[0] || slot.height !== size[1]) {
       [slot.width, slot.height] = size;
       dirty.add(pane.id);
@@ -235,7 +331,7 @@ export function arrange(now, focus, actions) {
     slot.veil.hidden = !many || slot.focused || !!pane.strip;
     slot.veil.style.top = `${slot.top}px`;
     slot.veil.style.opacity = look?.inactive ?? 0;
-    showLinks(slot, pane.links);
+    showLinks(slot, pane.links, pane.id);
     bar(slot, pane, now.bars || !!pane.strip, actions);
   }
   dividers(now.dividers);
@@ -310,6 +406,7 @@ export function cursorPlace(id) {
   const at = contents.get(id)?.cursor();
   if (!slot || !at?.length) return null;
   const area = slot.canvas.getBoundingClientRect();
-  const [cw, ch] = cellSize();
-  return { x: area.left + look.padding + at[0] * cw, y: area.top + look.padding + at[1] * ch, height: ch };
+  const [cw, ch] = cellSize().map((v) => v * slot.fit);
+  const pad = look.padding * slot.fit;
+  return { x: area.left + pad + at[0] * cw, y: area.top + pad + at[1] * ch, height: ch };
 }

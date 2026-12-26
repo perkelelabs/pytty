@@ -187,8 +187,8 @@ impl Workspace {
 
     /// The window that has `space`.
     pub fn window_of_space(&self, space: SpaceId) -> Option<WindowId> {
-        let has = |w: &&super::Window| w.layout.space_index(space).is_some();
-        self.windows.iter().find(has).map(|w| w.id)
+        let has = |w: &super::Window| w.layout.space_index(space).is_some();
+        self.windows_by_use().find(|w| has(w)).map(|w| w.id)
     }
 
     /// The space of the tab that shows `pane`. For a pinned pane, it is the space on

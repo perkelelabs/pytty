@@ -1143,6 +1143,32 @@ impl Tab {
         &self.root
     }
 
+    /// Take the focus and the zoom of `other`, the same tab in another window, when its
+    /// panes are here.
+    fn look_like(&mut self, other: &Tab) {
+        if !self.root.contains(other.focused) {
+            self.zoom = None;
+            return;
+        }
+        self.focused = other.focused;
+        self.zoom = (other.zoom).filter(|&zoom| {
+            self.root.contains_zoom_root(zoom)
+                && self.root.zoom_levels(self.focused, zoom).is_some()
+        });
+    }
+
+    /// This tab with another tree. The focus and the zoom stay when their panes do.
+    pub(crate) fn with_root(&self, root: Node) -> Self {
+        let mut tab = Self {
+            focused: root.first_pane(),
+            zoom: None,
+            root,
+            ..self.clone()
+        };
+        tab.look_like(self);
+        tab
+    }
+
     pub fn focused(&self) -> PaneId {
         self.focused
     }
@@ -1712,7 +1738,7 @@ impl Space {
         Self::with_id(SpaceId::new(), tabs, active)
     }
 
-    fn with_id(id: SpaceId, mut tabs: Vec<Tab>, active: usize) -> Option<Self> {
+    pub(crate) fn with_id(id: SpaceId, mut tabs: Vec<Tab>, active: usize) -> Option<Self> {
         for (index, tab) in tabs.iter_mut().enumerate() {
             tab.manual_index = index;
         }
@@ -1957,6 +1983,56 @@ impl WindowLayout {
         } else if self.active_space > index {
             self.active_space -= 1;
         }
+    }
+
+    /// Take the spaces, the tabs and the pinned group of `source`, a window that shows the
+    /// same set, or of a new state of this one. What the window has of its own stays while
+    /// it can: the space on screen, the active tab of each space, and the focus and the
+    /// zoom of each tab. `false` when nothing changes.
+    pub(crate) fn follow(&mut self, source: &WindowLayout) -> bool {
+        if source.is_empty() {
+            return false;
+        }
+        let mut new = source.clone();
+        if !self.is_empty() {
+            for space in &mut new.spaces {
+                let old = self.spaces.iter().find(|old| old.id == space.id);
+                if let Some(old) = old.filter(|old| !old.tabs.is_empty()) {
+                    let same = space.tab_index(old.active_tab().id);
+                    space.active = same.unwrap_or(old.active).min(space.tabs.len() - 1);
+                }
+                for tab in &mut space.tabs {
+                    if let Some(old) = self.all_tabs().find(|old| old.id == tab.id) {
+                        tab.look_like(old);
+                    }
+                }
+            }
+            if let (Some(new), Some(old)) = (&mut new.pinned, &self.pinned) {
+                new.focused = old.focused;
+                if new.root.contains(old.selected) {
+                    new.selected = old.selected;
+                }
+            }
+            let shown = self.active_tab().id;
+            let old = self.active_space();
+            new.active_space = new.space_index(old.id).unwrap_or_else(|| {
+                // The tab on screen is in another space now, or its space is gone: the next
+                // one of its machine.
+                let moved = |space: &Space| space.tab_index(shown).is_some();
+                let near = new.spaces_of_machine(old.machine());
+                let place = self.place_on_machine(self.active_space);
+                let last = near.len().saturating_sub(1);
+                let near = near.get(place.min(last)).copied();
+                (new.spaces.iter().position(moved)).or(near).unwrap_or(0)
+            });
+            if let Some(tab) = new.spaces[new.active_space].tab_index(shown) {
+                new.spaces[new.active_space].active = tab;
+            }
+            new.focus_new_tab(shown);
+        }
+        let changed = *self != new;
+        *self = new;
+        changed
     }
 
     /// Add a space with one tab after the other spaces, on the machine of the space on

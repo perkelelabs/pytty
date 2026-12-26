@@ -45,18 +45,44 @@ unmodified from Microsoft's `Microsoft.Windows.Console.ConPTY` NuGet package (bu
 https://github.com/microsoft/terminal; version pinned in `apps/windows/scripts/fetch-conpty.sh`).
 MIT License, Copyright (c) Microsoft Corporation.
 
-## Fonts and icons of the web version
+## Fonts and icons of the web page
 
-The page of `pytty-web` ([web.md](web.md)) has these files, unmodified:
+The web page ([web.md](web.md)) has these files, unmodified but for `AdwaitaMono-First.ttf`, which
+is Adwaita Mono with fewer characters (`apps/web/fonts/subset.sh`):
 
-- `fonts/`: Adwaita Mono and Adwaita Sans of GNOME
+- `fonts/`: Symbols Nerd Font (above), and Adwaita Mono of GNOME
   (https://gitlab.gnome.org/GNOME/adwaita-fonts), SIL OFL 1.1 (the text below), Copyright (c)
   2016 The Inter Project Authors (https://github.com/rsms/inter); 2015-2025 Renzhi Li (aka.
   Belleve Invis, belleve@typeof.net); 2025 Jamie Gravendeel (https://jamie.garden); 2025 Florian
   Müllner.
 - `icons/`: symbolic icons of the Adwaita icon theme of the GNOME Project
   (https://gitlab.gnome.org/GNOME/adwaita-icon-theme), used under CC BY-SA 3.0
-  (https://creativecommons.org/licenses/by-sa/3.0/).
+  (https://creativecommons.org/licenses/by-sa/3.0/). `chat.svg` is a part of pytty.
+
+## QEMU and Linux in the iPhone app
+
+The iPhone app ([ios.md](ios.md)) has these programs as separate files:
+
+- QEMU (GPL 2.0) and the libraries it needs, among them GLib, libslirp, pixman and GnuTLS (LGPL,
+  BSD and MIT licenses), as built by UTM (https://github.com/utmapp/UTM, Apache License 2.0; version
+  pinned in `apps/ios/scripts/fetch-qemu.sh`). Sources: the release of UTM and its
+  `scripts/build_dependencies.sh`.
+- The Linux kernel (GPL 2.0) and BusyBox (GPL 2.0) from Debian. Sources: https://sources.debian.org.
+  The rest of the Linux is not in the app: the user makes and downloads it.
+- Tailscale, Copyright (c) Tailscale Inc & contributors, BSD 3-Clause License. Source:
+  https://github.com/tailscale/tailscale
+
+The program of the app also has these Go modules in it (versions in `apps/ios/tailnet/go.mod`):
+
+- Tailscale and its modules, Copyright (c) 2020 Tailscale Inc & contributors, BSD 3-Clause License
+- Go and `golang.org/x`, Copyright 2009 The Go Authors, BSD 3-Clause License
+- `wireguard-go`, Copyright (C) 2017-2023 WireGuard LLC, MIT License
+- gVisor, `google/btree`, `groupcache`, `go4.org/mem`, `go-proxyproto`: Apache License 2.0
+- `fxamacker/cbor`, `x448/float16`, `gaissmai/bart`: MIT License
+- `edwards25519`, `ed25519consensus`, `go-json-experiment/json`, `go4.org/netipx`, `klauspost/compress`,
+  `creachadair/msync`, `huin/goupnp`: BSD licenses
+
+The app is for the user who builds it. Do not give it to others without the sources of the GPL parts.
 
 ## Not shipped
 

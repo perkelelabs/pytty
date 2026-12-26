@@ -1922,6 +1922,12 @@ impl Vt {
         )
     }
 
+    /// The text of each row in `rows` (screen coordinates, the scrollback too).
+    pub fn row_texts(&self, rows: std::ops::Range<u64>) -> Vec<String> {
+        let text = text::rows_text(&self.term, rows).unwrap_or_default();
+        text.split('\n').map(str::to_owned).collect()
+    }
+
     /// The selection's ends in screen coordinates, in reading order (a block: its top-left
     /// and bottom-right corners), and whether it is a block.
     pub fn selection_range(&self) -> Option<(ScreenPoint, ScreenPoint, bool)> {

@@ -46,6 +46,20 @@ import Testing
     #expect(SidebarSplitLayout.share(at: 10, height: 501, top: top, bottom: bottom) == 120)
 }
 
+@Test func theMachinesSectionLeavesTheListsTheirRows() {
+    let top = SidebarSectionExtent(row: 18, heading: 24, least: 60, natural: 60)
+    let bottom = SidebarSectionExtent(row: 36, heading: 24, least: 96, natural: 132)
+    func height(_ total: Double, _ rows: [Double]) -> Double {
+        SidebarSplitLayout.machines(height: total, heading: 24, rows: rows, top: top, bottom: bottom)
+    }
+    // Only this computer: no section.
+    #expect(height(500, []) == 0)
+    #expect(height(500, [18, 18, 18]) == 78)
+    // A short window: the lists below keep their least heights (157 with the line).
+    #expect(height(200, [18, 18, 18]) == 43)
+    #expect(height(120, [18, 18, 18]) == 0)
+}
+
 @Test func aSelectedRowThatArrivesInALaterRefreshIsAnnounced() {
     var announcer = SidebarAnnouncer<String>()
     // Initial selection is not in the rows yet (label nil): nothing spoken and not marked told.

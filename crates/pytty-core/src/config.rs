@@ -107,6 +107,8 @@ pub struct Config {
     pub images: ImagesConfig,
     pub keys: KeysConfig,
     pub sidebar: SidebarConfig,
+    pub cluster: ClusterConfig,
+    pub web: WebConfig,
     pub profiles: BTreeMap<String, Profile>,
     /// `"shortcut" = "action"`, layered over the platform defaults. `"unbind"` removes one.
     pub keybindings: BTreeMap<String, String>,
@@ -678,6 +680,8 @@ section! {
         contents: bool = false, "Restore terminal contents";
         /// Keep the programs in the panes running when the app quits, crashes or is updated, and show them again at the next launch (macOS and Linux, on Windows only the terminals on a server; needs `enabled`). Uses the standalone `tyttyy` backend when installed and falls back to the bundled `pytty-ptyd` daemon; while no app runs it keeps the end of each program's output (4 MiB) and the terminal's screen and scrollback. Closing a pane, tab or window ends its programs as always, except the close button (or Alt+F4) of the last window on Linux and Windows, which quits as Quit does when programs run on; `quit_and_end_programs` quits and ends them all. Off: programs end with the app.
         processes: bool = true, "Keep programs running";
+        /// Show a terminal that starts somewhere else, for example in the web version or in pytty on another computer, as a new tab here too: each running `tyttyy` session of this computer and of the `[[hosts]]` that no pane shows gets a tab, without a change of what is on screen. pytty connects to all `[[hosts]]` at launch. The tab shows the same terminal, so closing it ends the program for all. Needs `enabled` and `processes`: without them, quitting would end the terminals of the others. It is always on with `[cluster]`.
+        show_new_sessions: bool = false, "Show terminals opened elsewhere";
         /// Omit panes running these foreground program names at save time, including their scrollback. Names match exactly (on Windows, case and a final `.exe` are optional). On macOS a program has two names, and either one matches: the name of the file that runs (`2.1.345` for the `claude` of the installer, `node` for `pi`) and the name that started it (`argv[0]`: `claude`, or the title that `pi` sets). An unknown foreground program is kept.
         skip: Vec<String> = Vec::new(), "Skip foreground programs";
         /// Restart each pane's command and environment when its process is no longer running (for example after a restart of the computer). Both panes started with a custom command or environment and foreground programs running inside a shell are saved unencrypted in the private state directory (0700 directory and 0600 files on macOS and Linux, your per-user folder on Windows) with their non-ephemeral environment changes. Turn this off if you do not want command lines or per-pane environment variables saved to disk. Commands listed in `skip_commands` are not restarted, and neither are the programs that `quit_and_end_programs` ended.
@@ -725,6 +729,34 @@ section! {
     pub struct KeysConfig {
         /// A key that starts key sequences, as in tmux and herdr: `prefix+a` in `[keybindings]` means this key, then `a`. pytty waits for the second key with no time limit; Esc cancels. The prefix key does not go to the program: `prefix+f` types it there. Empty: no prefix, the `prefix+` sequences are off, and the key goes to the program.
         prefix: String = DEFAULT_PREFIX.to_owned(), "Prefix key", OptionKind::Shortcut;
+    }
+}
+
+section! {
+    /// `[cluster]`: pyttys that show the same spaces and tabs (ADR 0041).
+    pub struct ClusterConfig {
+        /// Show the same machines, spaces and tabs as pytty on your other computers and your phone. They connect through Tailscale. Each one keeps its own tab on screen. A terminal that runs with no tab gets one, quitting pytty ends no program, and closing a tab ends its programs for all. Only the devices in `~/.config/tyttyy/devices` can connect to this computer: without that list, none. Needs `tyttyy` on each computer. How to set it up: docs/cluster.md.
+        enabled: bool = false, "Share tabs between computers";
+        /// The name of this computer on the others. Give each one its own name, and keep it: the terminals are known by it. Empty: the host name.
+        name: String = String::new(), "Name of this computer";
+        /// The Tailscale login of the only user who can connect. Empty: the login of this computer.
+        owner: String = String::new(), "Owner";
+        /// Tailscale names of your other computers. One is enough: pytty learns about all others from it.
+        peers: Vec<String> = Vec::new(), "Connect with";
+    }
+}
+
+section! {
+    /// `[web]`: this pytty in a browser (ADR 0041).
+    pub struct WebConfig {
+        /// Show this pytty as a web page, for a phone or another computer. It answers only on this computer, at `127.0.0.1`; `tailscale serve` brings it to your other devices. Only your devices in the file `~/.config/tyttyy/devices` get in, because the page is a shell on this computer: docs/web.md.
+        enabled: bool = false, "Web page";
+        /// The port of the web page.
+        port: u16 = 9090, "Port", int(1, 65_535);
+        /// Ports for links to servers on this computer and on the other machines, such as `9001-9008`: a link to `http://127.0.0.1:3000` in a terminal then opens in the browser through one of them. `tailscale serve` must bring out each one with the same number. Empty: such links do not open.
+        link_ports: String = String::new(), "Ports for links";
+        /// The command of the New Agent button of the page, such as `claude`. It runs in your shell on the machine that the page shows. Empty: no button.
+        agent: String = String::new(), "New Agent command";
     }
 }
 
@@ -1162,6 +1194,8 @@ impl Config {
             images,
             keys,
             sidebar,
+            cluster,
+            web,
             profiles: _,
             keybindings: _,
             triggers: _,
@@ -1243,6 +1277,12 @@ impl Config {
         images.collect_options(&defaults.images, section("images", "Images"), &mut out);
         keys.collect_options(&defaults.keys, section("keys", "Keys"), &mut out);
         sidebar.collect_options(&defaults.sidebar, section("sidebar", "Sidebar"), &mut out);
+        cluster.collect_options(
+            &defaults.cluster,
+            section("cluster", "Shared Tabs"),
+            &mut out,
+        );
+        web.collect_options(&defaults.web, section("web", "Web Page"), &mut out);
         out
     }
 

@@ -1,7 +1,5 @@
 /* The page looks like the Linux app: the values are those of libadwaita and of its load_css. */
-@font-face { font-family: "Adwaita Sans"; src: local("Adwaita Sans"), url(fonts/AdwaitaSans-Regular.ttf); font-weight: 100 900; }
-@font-face { font-family: "Adwaita Mono"; src: local("Adwaita Mono"), url(fonts/AdwaitaMono-Regular.ttf); }
-@font-face { font-family: "Adwaita Mono"; font-weight: 700; src: local("Adwaita Mono Bold"), url(fonts/AdwaitaMono-Bold.ttf); }
+@font-face { font-family: "Adwaita Sans"; src: local("Adwaita Sans"); font-weight: 100 900; }
 
 :root {
   color-scheme: light dark;
@@ -14,8 +12,15 @@
   --accent: #3584e4;
   --accent-text: light-dark(#0461be, #81d0ff);
   --danger: light-dark(#c30000, #ff938c);
-  --term-bg: #16191f; --term-text: #d0d0d0; --term-dim: #808080;
-  --row: #b0d5ff; --row-text: #000; --term-font: "Adwaita Mono"; --term-size: 14.67px;
+  --term-bg: light-dark(#fafafa, #16191f); --term-text: light-dark(#303030, #d0d0d0); --term-dim: #808080;
+  --screen: 100dvh; --row: #b0d5ff; --row-text: #000; --term-font: "Adwaita Mono"; --term-size: 14.67px;
+}
+/* On the home screen of an iPhone 100dvh is the height without the status bar, although the page is
+ * under that, and what is `fixed` ends there too. A document with the height of the screen does not. */
+@media (display-mode: standalone) {
+  :root { --screen: 100vh; --fixed: absolute; }
+  html:root, :root body { height: 100vh; }
+  .hand #body { position: static; }
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 [hidden] { display: none !important; }
@@ -26,7 +31,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 button { border: 0; background: none; padding: 0; }
 :focus-visible { outline: 2px solid color-mix(in srgb, var(--accent) 60%, transparent); outline-offset: -2px; }
 
-#app { position: fixed; inset: 0 0 auto; height: var(--height, 100dvh); display: flex; flex-direction: column; }
+#app { position: var(--fixed, fixed); inset: var(--top, 0px) 0 auto; height: var(--height, var(--screen)); display: flex; flex-direction: column; }
 #body { flex: 1; min-height: 0; display: flex; position: relative; }
 #area { flex: 1; min-width: 0; position: relative; overflow: hidden; background: var(--term-bg); }
 #panes { position: absolute; inset: 0; }
@@ -41,20 +46,21 @@ button { border: 0; background: none; padding: 0; }
 #top { display: flex; align-items: center; gap: 2px; height: 30px; padding: 3px 6px; flex: none; }
 .flat { min-width: 22px; height: 24px; padding: 0 3px; border-radius: 9px; display: inline-flex; align-items: center;
   justify-content: center; flex: none; }
-.flat:hover { background: color-mix(in srgb, currentColor 7%, transparent); }
+@media (hover: hover) { .flat:hover { background: color-mix(in srgb, currentColor 7%, transparent); } }
 .flat:active, .flat.on { background: color-mix(in srgb, currentColor 16%, transparent); }
 #tabs { flex: 1; min-width: 0; display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; margin: 0 4px; }
 #tabs::-webkit-scrollbar { display: none; }
 .tab { flex: 1 1 0; min-width: 118px; height: 24px; border-radius: 9px; display: flex; align-items: center;
   position: relative; padding: 0 26px; }
-.tab:hover { background: color-mix(in srgb, currentColor 7%, transparent); }
+@media (hover: hover) { .tab:hover { background: color-mix(in srgb, currentColor 7%, transparent); } }
 .tab.active { background: color-mix(in srgb, currentColor 10%, transparent); }
-.tab.active:hover { background: color-mix(in srgb, currentColor 13%, transparent); }
+@media (hover: hover) { .tab.active:hover { background: color-mix(in srgb, currentColor 13%, transparent); } }
 .tab .title { flex: 1; text-align: center; overflow: hidden; white-space: nowrap;
   mask: linear-gradient(to left, transparent, #000 16px); -webkit-mask: linear-gradient(to left, transparent, #000 16px); }
 .tab .mark { position: absolute; left: 6px; top: 4px; }
 .tab .close { position: absolute; right: 2px; top: 2px; width: 20px; height: 20px; min-width: 20px; padding: 0; opacity: 0; }
-.tab:hover .close, .tab.active .close { opacity: 1; }
+.tab.active .close { opacity: 1; }
+@media (hover: hover) { .tab:hover .close { opacity: 1; } }
 .tab.urgent::after { content: ""; position: absolute; left: 24px; right: 24px; bottom: 0; height: 2px; border-radius: 2px;
   background: var(--accent); }
 .tab.drop, .row.drop { box-shadow: inset 0 0 0 2px var(--accent); }
@@ -75,8 +81,10 @@ button { border: 0; background: none; padding: 0; }
 .list.machines { flex: none; max-height: 30%; padding-bottom: 6px; }
 .rule { height: 1px; flex: none; background: color-mix(in srgb, currentColor 20%, transparent); }
 .heading { display: flex; justify-content: space-between; padding: 6px 6px 2px; font-weight: 700; color: var(--term-dim); flex: none; }
+.problem { padding: 6px; font-size: 12px; overflow-wrap: anywhere; color: var(--term-dim); flex: none; }
+.hand .problem { padding: 12px 12px 4px; font-size: 14px; }
 .heading button { font-weight: 400; padding: 0 5px; margin: 0 -5px 0 0; border-radius: 6px; }
-.heading button:hover { background: color-mix(in srgb, currentColor 12%, transparent); }
+@media (hover: hover) { .heading button:hover { background: color-mix(in srgb, currentColor 12%, transparent); } }
 .row { display: flex; padding: 0 6px; }
 .row > .symbol { width: 2ch; flex: none; }
 .row > .texts { flex: 1; min-width: 0; }
@@ -92,7 +100,7 @@ button { border: 0; background: none; padding: 0; }
 .agents.priority .row.urgent .name { font-weight: 700; }
 .tier { height: 1px; margin: 3px 6px 5px; background: color-mix(in srgb, currentColor 14%, transparent); }
 .row.active, .row.active .dim, .row.active .about { background: var(--row); color: var(--row-text); }
-.row:not(.active):not(.none):hover { background: color-mix(in srgb, currentColor 6%, transparent); }
+@media (hover: hover) { .row:not(.active):not(.none):hover { background: color-mix(in srgb, currentColor 6%, transparent); } }
 
 /* Panes. */
 .pane { position: absolute; overflow: hidden; background: var(--term-bg); }
@@ -107,6 +115,7 @@ button { border: 0; background: none; padding: 0; }
 .pane.strip.x .bar { height: 100%; width: 25px; border: 0; }
 .pane a.link { position: absolute; border-bottom: 1px solid color-mix(in srgb, var(--accent-text) 80%, transparent);
   -webkit-touch-callout: default; }
+#panes.apart a.link { pointer-events: none; }
 .divider { position: absolute; background: color-mix(in srgb, var(--term-text) 20%, transparent); }
 .divider i { position: absolute; z-index: 2; }
 .divider.x i { inset: 0 -3px; cursor: col-resize; }
@@ -124,7 +133,8 @@ button { border: 0; background: none; padding: 0; }
 .menu { position: fixed; z-index: 40; min-width: 210px; max-height: calc(100dvh - 16px); overflow-y: auto; padding: 6px; border-radius: 15px;
   background: var(--popup); box-shadow: 0 1px 5px 1px rgb(0 0 0 / .2), 0 2px 14px 3px rgb(0 0 0 / .2), 0 0 0 1px rgb(0 0 0 / .15); }
 .menu button { display: flex; width: 100%; min-height: 32px; align-items: center; gap: 8px; padding: 0 12px; border-radius: 6px; text-align: left; }
-.menu button:hover:not(:disabled), .menu button:focus-visible { background: color-mix(in srgb, currentColor 8%, transparent); }
+.menu button:focus-visible { background: color-mix(in srgb, currentColor 8%, transparent); }
+@media (hover: hover) { .menu button:hover:not(:disabled) { background: color-mix(in srgb, currentColor 8%, transparent); } }
 .menu button:disabled { opacity: .5; }
 .menu button .keys { margin-left: auto; padding-left: 24px; opacity: .55; }
 .menu .check { width: 16px; height: 16px; border-radius: 5px; box-shadow: inset 0 0 0 2px color-mix(in srgb, currentColor 30%, transparent); }
@@ -141,7 +151,7 @@ dialog.alert h2 { margin: 0 0 10px; font-size: 1.36em; }
 dialog.alert p { margin: 0 0 20px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 40dvh; overflow: auto; user-select: text; }
 dialog .buttons { display: flex; gap: 12px; }
 .pill { flex: 1; min-height: 34px; padding: 5px 17px; border-radius: 9px; font-weight: 700; background: color-mix(in srgb, currentColor 10%, transparent); }
-.pill:hover { background: color-mix(in srgb, currentColor 15%, transparent); }
+@media (hover: hover) { .pill:hover { background: color-mix(in srgb, currentColor 15%, transparent); } }
 .pill.suggested { background: var(--accent); color: #fff; }
 .pill.danger { background: color-mix(in srgb, var(--danger) 20%, transparent); color: var(--danger); }
 .entry { width: 100%; min-height: 34px; padding: 6px 9px; border: 0; border-radius: 9px; background: color-mix(in srgb, currentColor 10%, transparent);
@@ -200,15 +210,16 @@ dialog.wide[open] { display: flex; flex-direction: column; }
 .hand #place { flex: 1; min-width: 0; text-align: center; line-height: 1.2; }
 .hand #place b, .hand #place small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hand #place small { opacity: .6; font-size: 12px; }
-.hand #sidebar { position: fixed; z-index: 30; left: 0; top: 0; bottom: 0; width: min(84vw, 340px); font-size: 16px; line-height: 1.35;
-  padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); transform: translateX(-102%); transition: transform .22s ease-out; }
-.hand #sidebar.open { transform: none; }
+.hand #sidebar { position: var(--fixed, fixed); z-index: 30; left: 0; top: 0; height: var(--screen); width: min(84vw, 340px); font-size: 16px; line-height: 1.35;
+  padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); transform: translateX(-102%); transition: transform .22s ease-out, visibility .22s;
+  /* Safari takes the colour of its bars from what is fixed at an edge. */ visibility: hidden; }
+.hand #sidebar.open { transform: none; visibility: visible; }
 .hand #sidebar .row, .hand #sidebar .agents .row { padding: 11px 12px; }
 .hand #sidebar .heading { padding: 12px 12px 4px; }
 .hand #sidebar .heading button { min-height: 32px; margin-top: -6px; }
 .hand #sidebar .list.spaces { max-height: 40%; padding-bottom: 8px; }
 .hand #sidebar-grip { display: none; }
-#shade { position: fixed; inset: 0; z-index: 25; background: rgb(0 0 0 / .5); }
+#shade { position: var(--fixed, fixed); inset: 0 0 auto; height: var(--screen); z-index: 25; background: rgb(0 0 0 / .5); }
 .hand #area { touch-action: none; }
 .hand .menu button { min-height: 44px; }
 .hand .entry { font-size: 16px; min-height: 40px; }
@@ -220,9 +231,25 @@ dialog.wide[open] { display: flex; flex-direction: column; }
 #keys button:active, #keys button.on { background: color-mix(in srgb, currentColor 28%, transparent); }
 #keys button.message { background: color-mix(in srgb, var(--accent) 35%, transparent); }
 #write { display: flex; gap: 8px; align-items: flex-end; padding: 0 8px; }
+#write .field { flex: 1; min-width: 0; position: relative; display: flex; }
+#hint { position: absolute; left: 13px; right: 12px; top: 10px; line-height: 22px; font-size: 16px; opacity: .5; pointer-events: none;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #write textarea { flex: 1; min-height: 40px; max-height: 132px; padding: 9px 12px; border-radius: 12px; resize: none; line-height: 22px; }
 #write button { width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; flex: none; }
+#write button.attach { background: color-mix(in srgb, currentColor 10%, transparent); }
 #write button.send { background: var(--accent); color: #fff; }
-.bubble { position: absolute; z-index: 8; transform: translateX(-50%); display: flex; gap: 2px; }
-.bubble button { min-height: 36px; padding: 0 10px; font-weight: 700; }
+/* The keyboard of a phone on its side leaves room for the field and a line or two. The bar that Safari
+   has above its keyboard covers the page there. */
+.hand.tight :is(#top, #keys) { display: none; }
+@supports (-webkit-touch-callout: none) { .hand.tight #hand { padding-bottom: 54px; } }
+.bubble { position: absolute; left: 50%; top: 10px; z-index: 8; transform: translateX(-50%); display: flex; gap: 2px; }
+.bubble button { white-space: nowrap; min-height: 36px; padding: 0 10px; font-weight: 700; }
 body.on-link .pane canvas { cursor: pointer !important; }
+
+/* A long output: where the view is, and the way to the end. A conversation has its own. */
+.reading :is(.thumb, .to-end) { display: none; }
+.thumb { position: absolute; right: 0; z-index: 7; width: 28px; touch-action: none; }
+.thumb i { position: absolute; right: 3px; top: 3px; bottom: 3px; width: 5px; border-radius: 3px;
+  background: color-mix(in srgb, var(--term-text) 45%, transparent); }
+.to-end { position: absolute; right: 16px; bottom: 14px; z-index: 8; width: 44px; height: 44px; border-radius: 50%; padding: 0;
+  display: flex; align-items: center; justify-content: center; }

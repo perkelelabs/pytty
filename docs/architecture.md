@@ -38,6 +38,10 @@ crates/
                  `wire` has frames as bytes, for the browser
   pytty-ipc      Scripting socket (Unix socket / named pipe), versioned JSON lines: server and client
   pytty-cli      The `pytty` command line over pytty-ipc; the Windows and Linux binaries embed it
+  pytty-web      The web page (web.md): HTTP and WebSocket on std threads, a view for each browser.
+                 A frontend calls `Web::poll` in the place of `Workspace::poll_events`
+  pytty-read     The conversation of a coding agent from its log and its screen, as messages for a
+                 view (read.md); no UI and no web server
   pytty-version  The version that pytty shows to people (docs/building.md#version)
   pytty-ffi      C ABI over pytty-core + pytty-render for Swift (cbindgen -> include/pytty.h)
   pytty-ptyd     The pty daemon (macOS, Linux): owns the terminals and their programs so they
@@ -47,10 +51,12 @@ third_party/
   libghostty-vt-sys  Vendored fork of the libghostty-rs -sys crate: Ghostty pin, MSVC cross-build patch
 apps/
   macos          Swift 6 + AppKit, links PyTTYCore.xcframework built from pytty-ffi
+  ios            Swift 6 + SwiftUI and UIKit, the same xcframework, and a Linux in QEMU (ios.md)
   windows        Rust + windows-rs: Win32, DWM Mica, custom tab strip, DirectComposition surface
   linux          Rust + gtk4-rs + libadwaita: AdwTabView, dmabuf texture + GtkGraphicsOffload
-  web            pytty in a browser (web.md): `server` (std threads, HTTP and WebSocket) runs the core,
-                 `client` is the renderer as WebAssembly, `page` is everything around the panes
+  headless       `pytty-headless`: the core and its web page without a window, for a server
+  web            The page of pytty-web: `client` is the renderer as WebAssembly, `page` is
+                 everything around the panes, `bindgen` a build tool
   windows-installer  `pytty-setup`: the Windows installer and uninstaller, one exe, per user
 docs/            this documentation
 ```
@@ -85,7 +91,8 @@ Per terminal session:
   and input get the lock in between. It ends after 10 s without a flood.
 - **Writer thread**: drains an mpsc channel to the PTY so the UI never blocks on a full PTY
   buffer. On Unix, input is first written at once with a non-blocking `try_write` when
-  nothing is queued; only what does not fit goes to the writer thread.
+  nothing is queued; only what does not fit goes to the writer thread. Each write says whether
+  the user or the terminal made it (`InputSource`), for `tyttyy` sessions with several clients.
 - After parsing, the reader sets a coalesced dirty flag and fires the frontend's `wakeup`
   callback (at most once until the frontend acknowledges).
 - **Rendering** happens on the frontend's vsync (CVDisplayLink / CADisplayLink, DComp,

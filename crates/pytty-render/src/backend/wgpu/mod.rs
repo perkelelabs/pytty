@@ -6,7 +6,7 @@ mod dmabuf;
 mod frame;
 mod gpu;
 mod images;
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 mod metal;
 mod mipmap;
 mod output;
@@ -32,13 +32,15 @@ impl ErrorScope {
 
     /// Closes the scope; the first error raised while it was open.
     pub fn finish(self) -> Option<String> {
-        // Innermost first.
-        self.0?
-            .into_iter()
-            .rev()
-            .filter_map(|scope| ready(scope.pop()))
-            .map(|error| error.to_string())
-            .next()
+        let mut first = None;
+        // Innermost first, and all of them also after an error: wgpu panics when a scope is
+        // dropped before a scope inside it.
+        for scope in self.0?.into_iter().rev() {
+            if let Some(error) = ready(scope.pop()) {
+                first.get_or_insert_with(|| error.to_string());
+            }
+        }
+        first
     }
 }
 
@@ -141,7 +143,7 @@ pub(crate) struct WgpuBackend {
     image_rects_scratch: Vec<[f32; 8]>,
     #[cfg(test)]
     break_next_frame: bool,
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     present_trace: Option<super::PresentTrace>,
 }
 
@@ -211,7 +213,7 @@ impl WgpuBackend {
             image_rects_scratch: Vec::new(),
             #[cfg(test)]
             break_next_frame: false,
-            #[cfg(target_os = "macos")]
+            #[cfg(target_vendor = "apple")]
             present_trace: None,
         })
     }
@@ -290,7 +292,7 @@ impl Backend for WgpuBackend {
         self.output.occluded()
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     fn trace_next_present(&mut self, trace: super::PresentTrace) {
         self.present_trace = Some(trace);
     }
@@ -447,7 +449,7 @@ impl Backend for WgpuBackend {
             encoder.copy_buffer_to_buffer(&self.uniforms, 0, &self.rows, 0, 4);
         }
         #[cfg_attr(
-            not(target_os = "macos"),
+            not(target_vendor = "apple"),
             allow(unused_mut, reason = "a presentation trace goes with drawables")
         )]
         let Some(mut target) = self
@@ -476,7 +478,7 @@ impl Backend for WgpuBackend {
             });
             self.record(&mut pass, list, badge);
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         if let Some(Present::Drawable(_, trace)) = &mut target.present {
             *trace = self.present_trace.take();
         }

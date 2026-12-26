@@ -1,10 +1,14 @@
 // pytty in a browser: the state of the server's window, and everything around the panes.
 
 import { $, ask, closeMenu, dialog, el, icon, iconButton, menu, onDialogClosed, toast } from "./dom.js";
-import { connect, get, send } from "./link.js";
+import { connect, connected, get, send } from "./link.js";
 import * as panes from "./panes.js";
 import { focusInput, startInput } from "./input.js";
-import { showHand, startHand } from "./hand.js";
+import { keepDraft, paintTitle, showHand, startHand } from "./hand.js";
+import { showScroll } from "./scroll.js";
+import { update } from "./keep.js";
+import { copy, copyNext, paste, readClipboard } from "./clipboard.js";
+import { agentOf, readAgain, readNews, reads, showReading, toggleReading } from "./reading.js";
 
 /** The state of the server's window. */
 export const S = {};
@@ -12,17 +16,45 @@ export const S = {};
 const phone = matchMedia("(pointer: coarse) and (max-width: 760px), (pointer: coarse) and (max-height: 500px)");
 export const isHand = () => phone.matches;
 
-export const run = (id, pane = S.focus) => send("do", { id, pane });
+/** Paste stays here, and Copy starts here: after a way to the server the browser would not give the
+ * clipboard. */
+export function run(id, pane = S.focus) {
+  if (id === "paste") return paste(pane);
+  if (id.startsWith("copy")) copyNext();
+  send("do", { id, pane });
+}
 export const go = (pane) => { send("go", { pane }); closeDrawer(); focusInput(); };
 
+/** What the next visit can start with, before the server says anything. */
+function keep(key, value) {
+  try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* A private window has no room. */ }
+}
+function lastVisit(key) {
+  try { return JSON.parse(localStorage.getItem(key)); } catch { return null; }
+}
+
+const light = matchMedia("(prefers-color-scheme: light)");
+const lookKey = () => (light.matches ? "look-light" : "look-dark");
+
+let sentView = "";
 function sendView() {
   const area = $("area");
-  if (!S.look || !area.clientWidth) return;
+  if (!panes.ready || !S.look || !area.clientWidth) return;
+  const screen = `${innerWidth}x${visualViewport.height}`;
+  let size = { width: area.clientWidth, height: area.clientHeight };
+  if (S.layout) {
+    keep("view", { screen, size });
+  } else {
+    // The bars are not there yet: the terminals would get one size now and another one soon.
+    const last = lastVisit("view");
+    if (last?.screen !== screen) return;
+    ({ size } = last);
+  }
   const { cell, scale } = panes.view();
-  send("view", {
-    width: area.clientWidth, height: area.clientHeight, cell, scale, one: isHand(),
-    dark: matchMedia("(prefers-color-scheme: dark)").matches,
-  });
+  const view = { ...size, cell, scale, one: isHand(), dark: !light.matches };
+  if (!connected() || JSON.stringify(view) === sentView) return;
+  sentView = JSON.stringify(view);
+  send("view", view);
 }
 
 // Menus
@@ -39,6 +71,14 @@ async function actionItems(ids, pane = S.focus) {
       checked: toggles ? action.checked : undefined, run: () => { run(id, pane); focusInput(); },
     };
   });
+}
+
+/** Changes between the terminal of an agent and its conversation. */
+function readButton() {
+  const pane = focusedPane();
+  if (!agentOf(pane)) return [];
+  const now = reads(pane);
+  return [iconButton("chat", now ? "Show the Terminal" : "Show the Conversation", () => { toggleReading(); drawTop(); focusInput(); }, now ? ".on" : "")];
 }
 
 const newAgent = () => { send("new_agent", { pane: S.focus }); closeDrawer(); focusInput(); };
@@ -162,6 +202,7 @@ function drawTop() {
     iconButton("sidebar-show", S.sidebar.shown ? "Hide Spaces" : "Show Spaces", () => run("toggle_sidebar"), S.sidebar.shown ? ".on" : ""),
     iconButton("folder-new", "New Space", () => { run("new_space"); focusInput(); }),
     iconButton("tab-new", "New Tab", () => { run("new_tab"); focusInput(); }),
+    ...readButton(),
     ...(S.new_agent ? [iconButton("list-add", "New Agent", newAgent)] : []),
     tabs,
     el("button.flat", { title: "Activity", ariaLabel: "Activity", tabIndex: -1, onclick: () => palette("activity") },
@@ -173,18 +214,25 @@ function drawTop() {
   if (active && S.scrolledTo !== S.focus) { active.scrollIntoView({ block: "nearest", inline: "nearest" }); S.scrolledTo = S.focus; }
 }
 
-function drawHandTop(top) {
-  const here = S.row.findIndex((place) => place.pane === S.focus);
-  const place = S.row[here];
+/** The two lines of the title of a phone, for a place in the row of the panes. */
+export function placeText(at) {
+  const place = S.row[at];
   const machine = S.machines.find((machine) => machine.active)?.name;
+  return [place?.title ?? "pytty",
+    [machine, place?.space, S.row.length > 1 ? `${at + 1}/${S.row.length}` : null].filter(Boolean).join(" · ")];
+}
+
+function drawHandTop(top) {
+  const [title, about] = placeText(S.row.findIndex((place) => place.pane === S.focus));
   const waits = S.agents.some((agent) => agent.urgent && agent.pane !== S.focus);
   const lists = iconButton("sidebar-show", "Machines, spaces and agents", openDrawer, waits ? ".on" : "");
   top.replaceChildren(lists,
-    el("div", { id: "place", onclick: openDrawer }, el("b", {}, place?.title ?? "pytty"),
-      el("small", {}, [machine, place?.space, S.row.length > 1 ? `${here + 1}/${S.row.length}` : null].filter(Boolean).join(" · "))),
-    S.new_agent ? iconButton("list-add", "New Agent", newAgent) : null,
+    el("div", { id: "place", onclick: openDrawer }, el("b", {}, title), el("small", {}, about)),
+    ...readButton(),
+    ...(S.new_agent ? [iconButton("list-add", "New Agent", newAgent)] : []),
     iconButton("tab-new", "New Terminal", () => run("new_tab")),
     iconButton("open-menu", "Main Menu", mainMenu));
+  paintTitle();
 }
 
 // The sidebar
@@ -210,6 +258,7 @@ function drawSidebar() {
   if (bar.hidden) return;
   const scrolled = Object.fromEntries([...bar.querySelectorAll(".list")].map((list) => [list.dataset.list, list.scrollTop]));
   const parts = [];
+  if (S.cluster_problem) parts.push(el("div.problem", { role: "status" }, `Tabs are not shared: ${S.cluster_problem}`));
   if (S.machines.length) {
     const rows = S.machines.map((machine) => {
       const there = machine.link === "here" || machine.link === "connected";
@@ -232,7 +281,7 @@ function drawSidebar() {
       (d.tab ? send("tab_to_space", { tab: d.tab, space: space.id }) : send("move_space", { space: d.space, index })));
     return row;
   });
-  parts.push(heading("spaces", isHand() ? el("button", { onclick: () => run("new_space") }, "+ new") : null),
+  parts.push(heading("spaces", isHand() ? el("button", { onclick: () => { run("new_space"); closeDrawer(); } }, "+ new") : null),
     el("div.list.spaces", { "data-list": "spaces" }, spaces), el("div.rule"));
   const priority = S.sort === "priority";
   const agents = [];
@@ -401,39 +450,16 @@ function found({ status }) {
   else count.textContent = `${(status.selected ?? 0) + 1} of ${status.total}${status.complete ? "" : "+"}`;
 }
 
-// The clipboard
-
-let copied = null;
-async function copy(text) {
-  try {
-    await navigator.clipboard.writeText(text);
-  } catch {
-    // A browser lets a page write only soon after a click or a key.
-    copied = text;
-    toast("The program copied text", { title: "Copy", run: () => navigator.clipboard.writeText(copied) });
-  }
-}
-
-export async function paste(pane = S.focus) {
-  try {
-    const text = await navigator.clipboard.readText();
-    if (text) send("paste", { pane, text });
-  } catch {
-    toast(isHand() ? "The browser did not give the clipboard" : "Paste with Ctrl+Shift+V");
-  }
-}
-
-async function readClipboard({ pane, confirm }) {
-  const yes = !confirm || await ask({ title: "Let the Program Read the Clipboard?", text: "The program in this terminal asks for its text.", confirm: "Allow" });
-  const text = yes ? await navigator.clipboard.readText().catch(() => null) : null;
-  send("answer", { pane, text });
-}
-
 // Messages of the server
 
 let moving = null;
 const messages = {
   state({ state }) {
+    if (S.server && state.server && state.server !== S.server) {
+      // pytty started again, perhaps as another version with another page.
+      renew();
+      return;
+    }
     Object.assign(S, state);
     draw(state);
   },
@@ -448,7 +474,7 @@ const messages = {
   paste: ({ pane }) => paste(pane),
   read_clipboard: readClipboard,
   async ask_paste({ pane, text }) {
-    const lines = text.split("\n").length;
+    const lines = text.trimEnd().split("\n").length;
     if (await ask({ title: "Paste This Text?", text: `${lines} lines can run as commands:\n\n${text.slice(0, 400)}`, confirm: "Paste" })) {
       send("paste", { pane, text, sure: true });
     }
@@ -465,13 +491,15 @@ const messages = {
     else if (ui === "rename_space") renameSpace(space);
     else settings();
   },
+  read: readNews,
+  read_older: readNews,
+  read_status: readNews,
+  read_text: readNews,
   show_find: ({ pane }) => find(pane),
   found,
   composer() { document.querySelector("#write textarea")?.focus(); },
   hover({ link }) { document.body.classList.toggle("on-link", link); },
-  open({ url }) {
-    if (!window.open(panes.address(url), "_blank", "noopener")) return;
-  },
+  open: ({ url, pane }) => { window.open(panes.address(url, pane), "_blank", "noopener"); },
   fullscreen() {
     if (document.fullscreenElement) { document.exitFullscreen(); return; }
     document.documentElement.requestFullscreen?.().then(() => navigator.keyboard?.lock?.()).catch(() => {});
@@ -487,6 +515,9 @@ const messages = {
 function colours() {
   const { look } = S;
   const root = document.documentElement.style;
+  // The bars go with the colours of the terminal, which can follow another screen than this one.
+  const [r, g, b] = [1, 3, 5].map((at) => parseInt(look.background.slice(at, at + 2), 16));
+  root.colorScheme = 0.3 * r + 0.59 * g + 0.11 * b < 128 ? "dark" : "light";
   root.setProperty("--term-bg", look.background);
   root.setProperty("--term-text", look.foreground);
   root.setProperty("--term-dim", look.dim);
@@ -499,13 +530,13 @@ function colours() {
 function draw(changes) {
   if (!S.look || !S.layout) return;
   if (changes.look) {
+    keep(lookKey(), S.look);
     colours();
-    if (panes.useLook(S.look)) sendView();
+    panes.useLook(S.look);
   }
   const has = (...keys) => keys.some((key) => key in changes);
-  if (has("tabs", "row", "sidebar", "focus", "machines", "agents", "new_agent")) drawTop();
+  if (has("tabs", "row", "sidebar", "focus", "machines", "agents", "new_agent", "layout")) drawTop();
   if (has("machines", "spaces", "agents", "sort", "sidebar", "focus", "look")) drawSidebar();
-  if (has("sidebar")) sendView();
   if (has("layout", "focus", "row", "look")) {
     const alive = new Set(S.row.map((place) => place.pane));
     panes.arrange({ ...S.layout, order: S.row.map((place) => place.pane) }, S.focus, {
@@ -516,7 +547,15 @@ function draw(changes) {
       gone: (id) => !alive.has(id) && !S.layout.panes.some((pane) => pane.id === id),
     });
     showHand();
+    showReading();
   }
+  // At the end: the bars above take room from the terminals.
+  sendView();
+  if (has("focus", "server")) {
+    sessionStorage.setItem("server", S.server);
+    sessionStorage.setItem("pane", S.focus);
+  }
+  if (has("scroll")) showScroll();
   if (has("sequence")) {
     $("sequence").hidden = !S.sequence;
     $("sequence").textContent = `${S.sequence} …`;
@@ -538,13 +577,38 @@ function shape() {
   sendView();
 }
 
+/** The largest height of the page, by its width: the one without a keyboard. */
+const tallest = {};
 function fitKeyboard() {
   // The keyboard of an iPhone covers the page; the part above it is the visual viewport.
+  // `innerHeight` can shrink with it, and a field can have the focus without a keyboard.
   const view = visualViewport;
-  const covered = innerHeight - view.height > 80;
-  document.documentElement.style.setProperty("--height", covered ? `${view.height}px` : "100dvh");
-  document.documentElement.style.setProperty("--bottom", covered ? "0px" : "env(safe-area-inset-bottom)");
+  tallest[innerWidth] = Math.max(tallest[innerWidth] ?? 0, innerHeight, view.height);
+  const covered = tallest[innerWidth] - view.height > 120;
   scrollTo(0, 0);
+  document.body.classList.toggle("tight", covered && view.height < 260);
+  const root = document.documentElement.style;
+  if (covered) root.setProperty("--height", `${view.height}px`); else root.removeProperty("--height");
+  root.setProperty("--bottom", covered ? "0px" : "env(safe-area-inset-bottom)");
+  // The phone can also move the visual viewport down to show the field.
+  root.setProperty("--top", covered ? `${view.offsetTop}px` : "0px");
+}
+
+/** The phone does not always tell when its keyboard is in place. */
+function fitSoon() {
+  fitKeyboard();
+  for (const time of [100, 350, 700]) setTimeout(fitKeyboard, time);
+}
+
+function reload() {
+  keepDraft();
+  location.reload();
+}
+
+/** Loads the page again, with the files that the server has now. */
+async function renew() {
+  await update().catch(() => {});
+  reload();
 }
 
 async function start() {
@@ -552,13 +616,22 @@ async function start() {
   panes.onMeasured(sendView);
   startInput();
   startHand();
+  S.look = lastVisit(lookKey());
+  if (S.look) colours();
   shape();
-  await panes.start();
+  const drawn = panes.start();
   connect({
+    // After a sleep of the phone the page comes back to its pane, also when it was loaded again.
+    place() {
+      const [server, pane] = [S.server, S.focus].map((now, i) => now ?? sessionStorage.getItem(["server", "pane"][i]));
+      return `?${server && pane ? `server=${server}&pane=${pane}` : ""}${light.matches ? "&light=1" : ""}`;
+    },
     open() {
       $("lost").hidden = true;
       panes.forget();
-      if (S.look) sendView();
+      sentView = "";
+      sendView();
+      readAgain();
       if (document.hasFocus()) send("focus");
     },
     lost() { $("lost").hidden = false; },
@@ -567,15 +640,23 @@ async function start() {
   });
   new ResizeObserver(sendView).observe($("area"));
   phone.addEventListener("change", shape);
-  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", sendView);
+  light.addEventListener("change", sendView);
   addEventListener("resize", () => { if (S.look && panes.useLook(S.look)) sendView(); });
   addEventListener("focus", () => { send("focus"); focusInput(); });
   addEventListener("blur", () => send("blur"));
   visualViewport.addEventListener("resize", fitKeyboard);
   visualViewport.addEventListener("scroll", fitKeyboard);
+  document.addEventListener("focusin", fitSoon);
+  document.addEventListener("focusout", fitSoon);
+  $("text").addEventListener("input", fitKeyboard);
   addEventListener("pointerdown", () => {
     if (globalThis.Notification?.permission === "default") Notification.requestPermission();
   }, { once: true });
+  await drawn;
+  if (S.look) { panes.useLook(S.look); draw(S); sendView(); panes.warm(); }
+  // Not at the same time: the browser would load the fonts two times.
+  await panes.styled;
+  if (await update().catch((error) => console.warn("no copy of the page:", error))) reload();
 }
 
 start().catch((error) => {

@@ -8,7 +8,7 @@ use crate::{RenderError, SurfaceTarget};
 pub(super) const OFFSCREEN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
 pub(super) enum Output {
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     Metal(super::metal::MetalOutput),
     #[cfg(any(windows, target_family = "wasm"))]
     Surface(SurfaceOutput),
@@ -27,7 +27,7 @@ pub(super) enum Present {
     #[cfg(any(windows, target_family = "wasm"))]
     Surface(wgpu::SurfaceTexture),
     /// With what to tell once it reaches the display.
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     Drawable(super::metal::Drawable, Option<crate::backend::PresentTrace>),
 }
 
@@ -102,7 +102,7 @@ impl Output {
         );
         match target {
             // SAFETY: `MetalLayer::new` made the caller guarantee a live CAMetalLayer.
-            #[cfg(target_os = "macos")]
+            #[cfg(target_vendor = "apple")]
             SurfaceTarget::MetalLayer(layer) => Ok(Output::Metal(unsafe {
                 super::metal::MetalOutput::new(layer.0, gpu, width, height)?
             })),
@@ -126,7 +126,7 @@ impl Output {
     pub fn bytes(&self, width: u32, height: u32) -> u64 {
         let frame = u64::from(width) * u64::from(height) * 4;
         match self {
-            #[cfg(target_os = "macos")]
+            #[cfg(target_vendor = "apple")]
             Output::Metal(_) => frame * super::metal::DRAWABLES as u64,
             #[cfg(any(windows, target_family = "wasm"))]
             Output::Surface(_) => frame * 2,
@@ -139,7 +139,7 @@ impl Output {
     /// The format pipelines render to.
     pub fn view_format(&self) -> wgpu::TextureFormat {
         match self {
-            #[cfg(target_os = "macos")]
+            #[cfg(target_vendor = "apple")]
             Output::Metal(_) => super::metal::VIEW_FORMAT,
             #[cfg(any(windows, target_family = "wasm"))]
             Output::Surface(s) => s.view_format,
@@ -151,7 +151,7 @@ impl Output {
 
     pub fn resize(&mut self, gpu: &Gpu, width: u32, height: u32) {
         match self {
-            #[cfg(target_os = "macos")]
+            #[cfg(target_vendor = "apple")]
             Output::Metal(metal) => metal.resize(width, height),
             #[cfg(any(windows, target_family = "wasm"))]
             Output::Surface(s) => {
@@ -175,13 +175,13 @@ impl Output {
         )]
         gpu: &Gpu,
         #[cfg_attr(
-            not(target_os = "macos"),
+            not(target_vendor = "apple"),
             allow(unused_variables, reason = "the layer's backdrop")
         )]
         background: [f32; 4],
     ) -> Result<Option<FrameTarget>, RenderError> {
         match self {
-            #[cfg(target_os = "macos")]
+            #[cfg(target_vendor = "apple")]
             Output::Metal(metal) => metal.acquire(gpu, background),
             #[cfg(any(windows, target_family = "wasm"))]
             Output::Surface(s) => s.acquire(gpu),
@@ -198,7 +198,7 @@ impl Output {
     /// drawable freed up in time. A frame skipped for an occluded window is not owed.
     pub fn starved(&self) -> bool {
         match self {
-            #[cfg(target_os = "macos")]
+            #[cfg(target_vendor = "apple")]
             Output::Metal(metal) => metal.starved(),
             _ => false,
         }
@@ -207,7 +207,7 @@ impl Output {
     /// Whether the last [`acquire`](Self::acquire) skipped its frame for an occluded window.
     pub fn occluded(&self) -> bool {
         match self {
-            #[cfg(target_os = "macos")]
+            #[cfg(target_vendor = "apple")]
             Output::Metal(metal) => metal.occluded(),
             _ => false,
         }
@@ -224,7 +224,7 @@ impl Output {
         present: Present,
     ) {
         match present {
-            #[cfg(target_os = "macos")]
+            #[cfg(target_vendor = "apple")]
             Present::Drawable(drawable, trace) => match self {
                 Output::Metal(metal) => metal.present(drawable, trace),
                 _ => unreachable!("drawables come from Metal outputs"),

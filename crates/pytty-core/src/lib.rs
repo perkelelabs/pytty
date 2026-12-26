@@ -7,6 +7,7 @@
 pub mod action;
 mod background;
 mod badge;
+pub mod cluster;
 pub mod config;
 pub mod diagnostics;
 pub mod editors;
@@ -67,7 +68,7 @@ pub use pytty_vt::{
     Scrollbar, SearchCase, SearchCover, SearchQuery, SearchStatus, SemanticMark, TermColors,
 };
 pub use session::{
-    Cwd, Error, Event, MouseOutcome, PasteOutcome, RemoteHost, Result,
+    Cwd, Error, Event, FrameReader, MouseOutcome, PasteOutcome, RemoteHost, Result,
     SELECTION_AUTOSCROLL_INTERVAL, SelectionRange, Session, SessionConfig, Wakeup,
 };
 pub use shortcuts::{
@@ -79,10 +80,11 @@ pub use theme::{Theme, ThemePreview};
 pub use workspace::{
     ActionInfo, ActivityEntry, ActivityGroup, AgentPane, AgentPaneRow, AgentPaneState,
     AgentsHeading, AgentsListRow, AppUi, Broadcast, ChordUse, ClosePrompt, CloseRequest,
-    CloseRequestId, InsertPath, MachineLink, MachineRow, MigrationReport, NotificationId, Notifier,
-    Notify, OpenedTab, PaneMatches, PaneScope, PathCompletion, PathItem, PathItemKind, PathList,
-    SIDEBAR_SPLIT_MAX, SIDEBAR_SPLIT_MIN, SIDEBAR_WIDTH, SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN,
-    STATE_CONTRAST, SavedSession, SessionBackend, SidebarItem, SidebarLook, SidebarNavigation,
-    SpaceSnapshot, SpawnOptions, TabMoveState, TmuxCells, Unavailable, WindowFrame, WindowSnapshot,
-    WindowSpaces, Workspace, WorkspaceEvent, default_state_dir,
+    CloseRequestId, FileToSend, InsertPath, MachineLink, MachineRow, MigrationReport,
+    NotificationId, Notifier, Notify, OpenedTab, OwnMachine, PaneMatches, PaneScope,
+    PathCompletion, PathItem, PathItemKind, PathList, SIDEBAR_SPLIT_MAX, SIDEBAR_SPLIT_MIN,
+    SIDEBAR_WIDTH, SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN, STATE_CONTRAST, SavedSession,
+    SessionBackend, SidebarItem, SidebarLook, SidebarNavigation, SpaceSnapshot, SpawnOptions,
+    TabMoveState, TmuxCells, Unavailable, WindowFrame, WindowSnapshot, WindowSpaces, Workspace,
+    WorkspaceEvent, default_state_dir,
 };

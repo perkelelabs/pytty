@@ -1,0 +1,314 @@
+import PyTTYCore
+import SwiftUI
+
+@main
+struct PyTTYApp: App {
+    @Environment(\.scenePhase) private var phase
+    @State private var asleepSince: Date?
+
+    #if DEBUG
+    init() {
+        if let address = ProcessInfo.processInfo.environment["PYTTY_TAILNET_PROBE"] { Tailnet.probe(address) }
+    }
+    #endif
+
+    var body: some Scene {
+        WindowGroup {
+            MainView()
+        }
+        .onChange(of: phase, initial: true) { _, phase in
+            switch phase {
+            case .active:
+                SystemImage.shared.proxy = { Tailnet.shared.proxy }
+                AppModel.shared.start()
+                Tailnet.shared.resume()
+                if let asleepSince { Tailnet.shared.wake(after: Date().timeIntervalSince(asleepSince)) }
+                asleepSince = nil
+                if !Preferences.background { Ports.shared.reopen() }
+            case .background:
+                asleepSince = Date()
+            default: break
+            }
+            AppModel.shared.activeChanged(phase == .active)
+        }
+        .onChange(of: VirtualMachine.shared.state == .running) { _, _ in KeepAlive.shared.updateForLinux() }
+    }
+}
+
+struct MainView: View {
+    @Environment(\.colorScheme) private var scheme
+    private let machine = VirtualMachine.shared
+    @Bindable private var model = AppModel.shared
+
+    var body: some View {
+        screen
+            .background(Color(uiColor: .systemBackground))
+            .onChange(of: scheme) { _, scheme in model.appearanceChanged(dark: scheme == .dark) }
+            .sheet(isPresented: $model.showsMachines) { MachinesView(model: model, isSheet: true) }
+            .sheet(item: $model.page) { PageView(page: $0).interactiveDismissDisabled() }
+            .sheet(isPresented: $model.showsSettings) { SettingsView() }
+            .modifier(Attachments(model: model))
+            .alert("Paste this text?", isPresented: .init { model.unsafePaste != nil } set: { if !$0 { model.unsafePaste = nil } },
+                   presenting: model.unsafePaste) { paste in
+                Button("Paste") { model.pasteUnchecked(paste) }
+                Button("Cancel", role: .cancel) {}
+            } message: { paste in
+                Text("It can run commands:\n\(paste.text.prefix(300))")
+            }
+            .modifier(PathMenu(model: model))
+            .alert("PyTTY", isPresented: .constant(model.problem != nil), presenting: model.problem) { _ in
+                Button("OK") { model.problem = nil }
+            } message: { Text($0) }
+    }
+
+    @ViewBuilder private var screen: some View {
+        if model.isWaitingForLinux {
+            StartView(machine: machine)
+        } else if model.activeTab != nil, let space = model.activeSpace {
+            VStack(spacing: 0) {
+                TabBar(model: model, space: space)
+                if space.machine == Core.machine, machine.state != .running {
+                    StartView(machine: machine)
+                } else {
+                    TerminalPager(space: space)
+                        .overlay(alignment: .top) { OfflineNote(machine: model.activeMachine) }
+                }
+            }
+            // The host of the terminal follows the keyboard itself.
+            .ignoresSafeArea(.keyboard)
+        } else if machine.hasFailed {
+            StartView(machine: machine)
+        } else {
+            MachinesView(model: model, isSheet: false)
+        }
+    }
+}
+
+/// For a path in a conversation.
+private struct PathMenu: ViewModifier {
+    let model: AppModel
+
+    func body(content: Content) -> some View {
+        content.confirmationDialog(model.path ?? "", isPresented: .init { model.path != nil } set: { if !$0 { model.path = nil } },
+                                   titleVisibility: .visible, presenting: model.path) { path in
+            Button("Copy Path") { UIPasteboard.general.string = path }
+            Button("Add to the Message") { if let tab = model.activeTab { model.paste(path + " ", pane: tab.pane) } }
+        }
+    }
+}
+
+/// The machine of the terminal does not answer. The core connects again by itself, but with long
+/// waits: somebody looks at this one.
+private struct OfflineNote: View {
+    let machine: Core.Machine?
+
+    var body: some View {
+        if let machine, machine.isUnreachable {
+            let refuses = machine.link == PY_TTY_MACHINE_LINK_REFUSED
+            Label(
+                refuses ? "\(machine.name) refused the connection" : "\(machine.name) is offline",
+                systemImage: refuses ? "xmark.circle" : "wifi.slash"
+            )
+                .task {
+                    while (try? await Task.sleep(for: .seconds(5))) != nil { AppModel.shared.reconnect() }
+                }
+                .font(.footnote.weight(.medium))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(.regularMaterial, in: .capsule)
+                .padding(.top, 8)
+        }
+    }
+}
+
+/// The servers in the Linux, to open in the browser.
+private struct PortsMenu: View {
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        Menu {
+            ForEach(Ports.shared.open, id: \.self) { port in
+                Button("localhost:\(String(port))") {
+                    if let url = URL(string: "http://localhost:\(port)") { openURL(url) }
+                }
+            }
+        } label: { Image(systemName: "globe").frame(width: 40, height: 36) }
+            .accessibilityLabel("Servers")
+    }
+}
+
+/// The machine and space on the screen, their tabs, and what makes a new one.
+private struct TabBar: View {
+    let model: AppModel
+    let space: Core.Space
+    @State private var closing: Core.Tab?
+    @State private var frames: [UInt64: CGRect] = [:]
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Button { model.showsMachines = true } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "sidebar.left").font(.body)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(model.activeMachine?.name ?? space.machine).font(.footnote.weight(.semibold))
+                        Text(space.name).font(.caption2).foregroundStyle(.secondary)
+                    }
+                    .lineLimit(1)
+                    .frame(maxWidth: 84, alignment: .leading)
+                }
+                .padding(.horizontal, 8)
+                .frame(height: 36)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .fixedSize()
+            .accessibilityLabel("Machines and Spaces")
+            .accessibilityValue("\(model.activeMachine?.name ?? space.machine), \(space.name)")
+            Divider().frame(height: 22)
+            tabs
+            if let isReading = model.isReading {
+                Button { model.toggleReading() } label: {
+                    Image(systemName: isReading ? "text.bubble.fill" : "text.bubble")
+                        .foregroundStyle(isReading ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
+                        .frame(width: 36, height: 36)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(isReading ? "Show the Terminal" : "Show the Conversation")
+            }
+            NewMenu(model: model, machine: space.machine, space: space) {
+                Image(systemName: "plus").frame(width: 40, height: 36)
+            }
+            if space.machine == Core.machine, !Ports.shared.open.isEmpty { PortsMenu() }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        // A bar does not grow without a limit, as those of iOS.
+        .dynamicTypeSize(...DynamicTypeSize.xLarge)
+        .closesTab($closing, model: model)
+    }
+
+    private var tabs: some View {
+        ScrollViewReader { reader in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 4) {
+                    ForEach(Array(space.tabs.enumerated()), id: \.element.id) { index, tab in
+                        let isActive = index == PagerPosition.shared.nearest
+                        Button { model.select(tab, in: space) } label: {
+                            // One weight: another width would move the highlight.
+                            Text(tab.title.isEmpty ? "Terminal" : tab.title)
+                                .font(.subheadline.weight(.medium))
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .frame(maxWidth: 160)
+                                .padding(.horizontal, 12)
+                                .frame(height: 32)
+                                .contentShape(.rect)
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(isActive ? .primary : .secondary)
+                        .accessibilityAddTraits(isActive ? .isSelected : [])
+                        .contextMenu {
+                            Button("Close Tab", systemImage: "xmark", role: .destructive) { closing = tab }
+                        }
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("tabs")) } action: { frames[tab.id] = $0 }
+                        .id(tab.id)
+                    }
+                }
+                .background(alignment: .topLeading) { TabHighlight(frames: space.tabs.map { frames[$0.id] ?? .zero }) }
+                .coordinateSpace(.named("tabs"))
+            }
+            .onChange(of: nearestTab, initial: true) { _, id in withAnimation { reader.scrollTo(id) } }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { _ in reader.scrollTo(nearestTab) }
+            // A new title can move the tab out of the bar.
+            .onChange(of: nearestTab.flatMap { frames[$0] }) { withAnimation { reader.scrollTo(nearestTab) } }
+        }
+    }
+
+    private var nearestTab: UInt64? {
+        let nearest = PagerPosition.shared.nearest
+        return space.tabs.indices.contains(nearest) ? space.tabs[nearest].id : nil
+    }
+}
+
+/// Moves with the finger between two tabs.
+private struct TabHighlight: View {
+    let frames: [CGRect]
+
+    var body: some View {
+        let at = max(0, min(PagerPosition.shared.page, Double(frames.count - 1)))
+        if let from = frames.indices.contains(Int(at)) ? frames[Int(at)] : nil {
+            let to = frames.indices.contains(Int(at) + 1) ? frames[Int(at) + 1] : from
+            let part = at - at.rounded(.down)
+            RoundedRectangle(cornerRadius: 8)
+                .fill(Color(uiColor: .secondarySystemFill))
+                .frame(width: from.width + (to.width - from.width) * part, height: from.height)
+                .offset(x: from.minX + (to.minX - from.minX) * part, y: from.minY)
+        }
+    }
+}
+
+/// What the screen shows until Linux answers, and when it stops.
+private struct StartView: View {
+    let machine: VirtualMachine
+
+    var body: some View {
+        if machine.state == .needsSystem {
+            VStack(spacing: 0) {
+                SystemImageView()
+                    .onChange(of: SystemImage.shared.next) { _, next in if next != nil { machine.start() } }
+                buttons.padding(16)
+            }
+            .frame(maxWidth: .infinity)
+            .background(Color(uiColor: .systemGroupedBackground))
+        } else {
+            progress
+        }
+    }
+
+    private var buttons: some View {
+        HStack(spacing: 32) {
+            Button("Machines") { AppModel.shared.showsMachines = true }
+            Button("Settings") { AppModel.shared.showsSettings = true }
+        }
+    }
+
+    private var progress: some View {
+        VStack(spacing: 20) {
+            Spacer()
+            switch machine.state {
+            case .off:
+                Image(systemName: "power").font(.largeTitle).foregroundStyle(.secondary)
+                Text("Linux Is Off").font(.headline)
+                // The terminals of the last time ended with it.
+                Button("Start Linux") { AppModel.shared.newTab(on: Core.machine) }.buttonStyle(.borderedProminent)
+            case .stopped(let reason):
+                Image(systemName: "power").font(.largeTitle).foregroundStyle(.secondary)
+                Text(reason).font(.headline)
+                Text("Close PyTTY in the app switcher and open it again to start Linux.")
+                    .foregroundStyle(.secondary).multilineTextAlignment(.center)
+                ScrollView {
+                    Text(machine.console).font(.caption.monospaced()).textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 260)
+            case .waitingForJIT:
+                ProgressView()
+                Text("Waiting for StikDebug").font(.headline)
+                Text("It lets Linux run fast. StikDebug needs its VPN and a pairing file.")
+                    .foregroundStyle(.secondary).multilineTextAlignment(.center)
+                Button("Start Without It") { machine.startWithoutJIT() }.buttonStyle(.bordered)
+            case .stopping:
+                ProgressView()
+                Text("Stopping Linux").font(.headline)
+            case .needsSystem, .booting, .running:
+                ProgressView()
+                Text("Starting Linux").font(.headline)
+            }
+            Spacer()
+            buttons
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity)
+    }
+}

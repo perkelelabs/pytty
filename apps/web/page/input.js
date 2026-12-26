@@ -1,14 +1,17 @@
 // The keyboard and the mouse of a computer, and text from an input method.
 
 import { $, menuKey } from "./dom.js";
+import { sendFiles, startDrop } from "./files.js";
+import { eventContents } from "./clipboard.js";
 import { send } from "./link.js";
 import * as panes from "./panes.js";
-import { focusedPane, isHand, paneMenu, S } from "./main.js";
+import { focusedPane, isHand, paneMenu, run, S } from "./main.js";
+import { focusReading } from "./reading.js";
 
 const input = $("input");
 
 export function focusInput() {
-  if (isHand() || document.querySelector("dialog[open]")) return;
+  if (isHand() || document.querySelector("dialog[open]") || focusReading()) return;
   input.focus({ preventScroll: true });
 }
 
@@ -55,13 +58,13 @@ function pastes(event) {
 
 function onKeyDown(event) {
   if (menuKey(event)) { event.preventDefault(); return; }
-  if (event.isComposing || ["Dead", "Process", "Compose"].includes(event.key) || pastes(event)) return;
-  if (event.metaKey && event.code === "KeyC") { send("do", { id: "copy", pane: S.focus }); event.preventDefault(); return; }
+  if (event.isComposing || ["Dead", "Process", "Compose"].includes(event.key) || pastes(event) || byField(event)) return;
+  if (event.metaKey && event.code === "KeyC") { run("copy"); event.preventDefault(); return; }
   event.preventDefault();
   send("key", keyMessage(event, event.repeat ? "repeat" : "press"));
 }
 
-function typed(text) {
+export function typed(text) {
   if (!text) return;
   if (/[\r\n]/.test(text)) send("paste", { pane: S.focus, text });
   else send("key", { pane: S.focus, action: "press", code: "Unidentified", mods: 0, consumed: 0, text, plain: "" });
@@ -71,10 +74,31 @@ export const press = (code, mods = 0, text = null) => {
   for (const action of ["press", "release"]) send("key", { pane: S.focus, action, code, mods, consumed: 0, text, plain: text ?? "" });
 };
 
+/** What a deletion of the keyboard of a phone is in a terminal: held, it goes over to words. */
+export function erase(type) {
+  if (type.startsWith("deleteWord")) press("KeyW", 2, "w");
+  else if (/^delete(Soft|Hard)Line/.test(type)) press("KeyU", 2, "u");
+  else if (type.startsWith("deleteContent")) press("Backspace");
+}
+
+// iOS repeats a held Backspace only while there is text before the caret and the page does not
+// stop its keydown. So the field has a text that no deletion takes away.
+const touch = matchMedia("(pointer: coarse)");
+const FILLER = "aaaa ".repeat(20).trimEnd();
+const byField = (event) => touch.matches && event.key === "Backspace" && !modifiers(event);
+
+function refill() {
+  input.value = touch.matches ? FILLER : "";
+  input.setSelectionRange(input.value.length, input.value.length);
+}
+
 function startKeyboard() {
+  refill();
+  touch.addEventListener("change", refill);
+  input.addEventListener("focus", refill);
   input.addEventListener("keydown", onKeyDown);
   input.addEventListener("keyup", (event) => {
-    if (!event.isComposing) send("key", keyMessage(event, "release"));
+    if (!event.isComposing && !byField(event)) send("key", keyMessage(event, "release"));
   });
   // What no key event has: an input method, a dead key, the keyboard of a phone.
   input.addEventListener("beforeinput", (event) => {
@@ -83,8 +107,7 @@ function startKeyboard() {
     const { inputType: type, data } = event;
     if (type === "insertText" || type === "insertReplacementText") typed(data ?? event.dataTransfer?.getData("text/plain"));
     else if (type === "insertLineBreak" || type === "insertParagraph") press("Enter");
-    else if (type.startsWith("deleteWord")) press("KeyW", 2, "w");
-    else if (type.startsWith("deleteContent")) press("Backspace");
+    else erase(type);
   });
   input.addEventListener("compositionstart", () => {
     const place = panes.cursorPlace(S.focus);
@@ -94,12 +117,13 @@ function startKeyboard() {
   input.addEventListener("compositionend", (event) => {
     send("preedit", { pane: S.focus, text: "" });
     typed(event.data);
-    input.value = "";
+    refill();
   });
   input.addEventListener("paste", (event) => {
     event.preventDefault();
-    const text = event.clipboardData.getData("text/plain");
-    if (text) send("paste", { pane: S.focus, text });
+    const { text, files } = eventContents(event.clipboardData);
+    if (!text && files.length) sendFiles(files);
+    else if (text) send("paste", { pane: S.focus, text });
     else press("KeyV", 2, "v");
   });
 }
@@ -113,7 +137,7 @@ function startMouse() {
     return at;
   };
   area.addEventListener("pointerdown", (event) => {
-    if (event.pointerType === "touch" || event.target.closest(".bar, .divider, a")) return;
+    if (event.pointerType === "touch" || event.target.closest(".bar, .divider, a, .read")) return;
     const at = panes.at(event);
     if (!at) return;
     event.preventDefault();
@@ -130,7 +154,7 @@ function startMouse() {
   });
   let last = "";
   area.addEventListener("pointermove", (event) => {
-    if (event.pointerType === "touch") return;
+    if (event.pointerType === "touch" || (!held && event.target.closest(".read"))) return;
     const at = panes.at(event, held?.pane);
     if (!at) return;
     const cell = `${at.pane} ${at.col} ${at.row} ${event.ctrlKey}`;
@@ -149,7 +173,7 @@ function startMouse() {
   area.addEventListener("pointerup", release);
   area.addEventListener("pointercancel", release);
   area.addEventListener("contextmenu", (event) => {
-    if (event.target.closest(".bar, a")) return;
+    if (event.target.closest(".bar, a, .read")) return;
     event.preventDefault();
     const at = panes.at(event);
     if (!at || isHand()) return;
@@ -157,6 +181,7 @@ function startMouse() {
     if (!takes) paneMenu(event, at.pane);
   });
   area.addEventListener("wheel", (event) => {
+    if (event.target.closest(".read")) return;
     const at = panes.at(event);
     event.preventDefault();
     if (!at) return;
@@ -174,8 +199,12 @@ function startMouse() {
 export function startInput() {
   startKeyboard();
   startMouse();
+  startDrop();
   // A key while nothing has the focus is for the terminal.
   addEventListener("keydown", (event) => {
-    if (document.activeElement === document.body && !isHand()) { focusInput(); onKeyDown(event); }
+    if (document.activeElement !== document.body || isHand()) return;
+    focusInput();
+    if (document.activeElement !== input) return;
+    onKeyDown(event);
   });
 }

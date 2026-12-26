@@ -1,58 +1,142 @@
-# Web version
+# Web page
 
-`pytty-web` is pytty in a browser. It runs on the computer that has the terminals and shows them on
-a desktop, where it looks and works like the Linux app, and on a phone, where it has a view for touch.
-ADR 0039 has the reasons for the design. The computer has Linux or macOS; the browser can be anywhere.
+Each pytty can show itself as a web page: on a computer the page looks and works like the Linux app,
+and on a phone it has a view for touch. The page is a part of pytty (ADR 0039, ADR 0041): it shows the
+terminals, spaces, machines and settings of the pytty that serves it, at the same time as its windows.
 
-## Build and run
+## Turn it on
+
+**Settings > Web Page**, or in `config.toml`:
+
+```toml
+[web]
+enabled = true
+port = 9090
+link_ports = "9001-9008"   # for links to servers (below); optional
+agent = "claude"           # the command of the New Agent button; optional
+```
+
+A change works at once. The page answers only on this computer (`127.0.0.1`), and `tailscale serve`
+brings it to your other devices, with HTTPS:
 
 ```sh
-just web build    # -> build/web/bin/pytty-web and build/web/share/pytty-web (the page)
-just web run      # for this computer only: http://127.0.0.1:8790
+tailscale serve --bg --https=443 http://127.0.0.1:9090
+for port in $(seq 9001 9008); do tailscale serve --bg --https=$port http://127.0.0.1:$port; done
+```
+
+**The page is a shell on the computer.** Only one Tailscale login gets in: `owner` of `[cluster]`, or
+the login of this device ([cluster.md](cluster.md)). On Linux, a connection of another user of the same
+computer is refused too, because that user could write the login header himself. In the Flatpak pytty
+cannot tell the other users from `tailscaled`: do not turn the page on there when others have an
+account on the computer. Never put the page behind Tailscale Funnel or
+another public address: the login header can be trusted only from `tailscale serve`.
+
+List the devices that can open the page, one in each line, in `~/.config/tyttyy/devices`
+([The list of devices](cluster.md#the-list-of-devices)):
+
+```
+phone
+laptop
+```
+
+**Without the list nobody gets in.** When a device is refused, the log of pytty has the line to add. A
+change works at once, and a device that leaves the list loses its open pages after some seconds. The
+Flatpak sees the folder of a first list only after pytty starts again.
+
+When the page cannot start, for example because another program has the port, pytty says so and tries
+again each 5 seconds.
+
+## On a server
+
+`pytty-headless` is pytty without a window, for a computer without a screen. It has the same config,
+the same state directory and the same scripting commands as the apps, and shows its terminals only on
+the page and to your other pyttys ([cluster.md](cluster.md)). It is a program of its own, because the
+apps need the libraries of a desktop.
+
+```sh
+just web build    # -> build/headless/{bin,libexec,share} and pytty.service
+just web run      # for this computer only, without a login: http://127.0.0.1:8790
+```
+
+The build is for Ubuntu 26.04 and newer systems, and needs the package `fontconfig`. Keep the folders
+together, for example in `/usr/local/lib/pytty`, and copy `pytty.service` to
+`~/.config/systemd/user/`:
+
+```sh
+systemctl --user enable --now pytty
+loginctl enable-linger    # it runs also when you are not logged in
 ```
 
 | Option | |
 |---|---|
-| `--owner <login>` | Only this Tailscale login gets in. The page needs `tailscale serve` in front of it |
+| `--port <port>` | The port of the page, in the place of `port` |
+| `--page <folder>` | The files of the page, in the place of `../share/pytty/web` next to the program |
 | `--anyone` | No login: for tests on this computer. Who opens the page has your shell |
-| `--port <port>` | Default 8790, always on 127.0.0.1 |
-| `--agent <command>` | The command of the New Agent button. A shell stays in the tab when it ends |
-| `--links <first>-<last>` | Ports for links to servers on the computer (below) |
-| `--page <folder>` | The page, default `../share/pytty-web` next to the program |
 
-On the tailnet:
+Each option turns on the page. Any other command controls the pytty that runs, as `pytty` does
+([scripting.md](scripting.md)): `pytty-headless list`. Do not run it and an app with one state directory
+at the same time: the second one does not start.
 
-```sh
-pytty-web --owner you@example.com --agent claude --links 9001-9008
-tailscale serve --bg --https=443 http://127.0.0.1:8790
-for port in $(seq 9001 9008); do tailscale serve --bg --https=$port http://127.0.0.1:$port; done
-```
+## Several browsers and windows
 
-**The page is a shell on the computer.** Never put it behind Tailscale Funnel or another public
-address: the login header can be trusted only from `tailscale serve`.
+Each browser has its own space, tab, focus and zoom, over the spaces and tabs that all windows and
+browsers share. When a phone sleeps or loads the page again, it comes back to its pane.
 
-The settings, spaces and tabs are those of pytty on that computer (`config.toml` and the state
-directory). Do not run the Linux app and `pytty-web` with one state directory at the same time.
+A terminal has one size: that of the window or browser where you used it last. In another one it
+shows smaller when it does not fit.
 
 ## Sessions of other programs
 
-While a browser is connected, each running `tyttyy` session of the computer gets a tab: those that a
-pytty on another computer opened there (`[[hosts]]`), and those of `tyttyy spawn`. The tab is in the
-space with the name of its directory. A session has one size: that of the program that the user used
-last. When the last browser goes, the sessions of others get back the size that they had.
+The terminals of `tyttyy spawn`, and those that a pytty on another computer opened here, get a tab with
+[Show terminals opened elsewhere](user-guide.md#terminals-opened-elsewhere) or with
+[shared tabs](user-guide.md#the-same-tabs-on-each-computer).
 
 ## Phone
 
 Add the page to the home screen: it then opens without the bars of the browser.
 
-- Swipe left or right: the next pane. All panes of all spaces of the machine are in one row.
+- Swipe left or right: the next pane, which moves along with the finger. All panes of all spaces of the machine are in one row.
 - The button at the top left or the title: machines, spaces and agents. It has a colour when an agent
   waits for you.
-- `+`: a new agent (`--agent`); the box with a plus: a new terminal.
+- `+`: a new agent (`agent` of `[web]`) on the machine that shows; the box with a plus: a new terminal.
 - The field at the bottom sends its text and Enter. Each pane keeps its own text that is not sent.
 - With an agent, the keys are: the previous and the next message of yours, Esc, arrows, Enter,
-  Ctrl+Enter, Shift+Tab, Tab, Ctrl+C, Ctrl+O and paste. With a shell, those of a shell.
-- A tap opens a link. A long press selects a word, and then a drag selects more; Copy is above.
+  paste, Backspace, Ctrl+Enter, Shift+Tab, Tab, Ctrl+C and Ctrl+O. With a shell, those of a shell.
+  The arrows and Backspace repeat while you hold them.
+- In a program with the whole screen, as vim or less, each character goes to the program at once.
+- Backspace of the keyboard of the phone deletes in the terminal when the field is empty, also held.
+- A tap opens a link. A long press selects a word, and then a drag selects more; Copy, Paste and
+  Select All are above.
+- Paste takes text, links and images; an image goes as a file. Safari shows a small "Paste" of its own
+  after the tap: tap that too. A page without https gets no clipboard.
+
+## The conversation of an agent
+
+In a terminal with Claude Code, Codex or Antigravity the page can show the conversation as text to read, in
+the place of the terminal. The agent runs on as before; the speech bubble at the top changes between the two.
+A phone shows the conversation first, a computer the terminal, and the choice stays for each terminal.
+
+- It opens at the newest message, follows what is new, and stays where you are when you scroll up. The
+  round button goes to the newest, the blue keys to your messages. Older messages load when you scroll up.
+- What the agent does is one line for each step: tap it for the command and its result.
+- When the agent asks something, its answers are buttons. A screen that the page does not know shows below
+  the text as it is, so that you see what you answer.
+- A tap on a path offers to copy it or to add it to your message.
+- The machine of the terminal needs `tyttyy` 1.5. Without it, or when it is not certain which conversation
+  the terminal has, the page says so and shows the text of the terminal, with its broken lines joined. For
+  Codex, `thread-id` in its status line (`/statusline`) makes it certain.
+
+How it works is in [read.md](read.md).
+
+## Files and photos
+
+The button left of the text field on the phone sends photos and files to the machine of the pane. In a desktop
+browser, drop them on a pane, or paste a picture. The page then types their paths in the pane, as the
+apps do for a dropped file, so an agent can read them. Nothing is sent to the program before you press
+Enter.
+
+A file can have 100 MB. The files are in `web-files` in the state directory of pytty, or on another
+machine in `pytty/pasted` in the state directory of the user, and are removed after 30 days.
 
 ## Your own messages
 
@@ -60,12 +144,12 @@ Add the page to the home screen: it then opens without the bars of the browser.
 your previous and next message in the conversation of an agent. All frontends have this
 ([core-api.md](core-api.md)).
 
-## Links to servers on the computer
+## Links to servers on a machine
 
 An agent often prints a link to a server that it started, such as `http://127.0.0.1:8094/`. On another
-computer or a phone that address is the wrong machine. With `--links`, the page opens
-`https://<name>:9001/` instead, and the server passes everything on that port to port 8094 of the
-computer, also WebSockets, for the owner only. The last 8 addresses (of `9001-9008`) work at the same
+computer or a phone that address is the wrong machine. With `link_ports`, the page opens
+`https://<name>:9001/` instead, and pytty passes everything on that port to port 8094 of the machine of
+the pane, also WebSockets, for you only. The last 8 addresses (of `9001-9008`) work at the same
 time; a new one takes the port that was not used for the longest time.
 
 ## Keys that a browser keeps
@@ -73,3 +157,35 @@ time; a new one takes the port that was not used for the longest time.
 A browser does not give a page Ctrl+T, Ctrl+N and Ctrl+W. In a window of its own (install the page as
 an app) or in full screen in Chrome it gives them. Ctrl+Shift+V, Shift+Insert and Super+V paste, and
 in an agent also Ctrl+V.
+
+## How the page loads
+
+On a mobile network (80 ms for a round trip, 1.5 MB/s) a first visit shows a terminal after about 2 s,
+and a later one after about 0.6 s. What keeps it that way:
+
+- `apps/web/build.sh` ends with `pytty-web-bindgen pack`: the folders `client`, `fonts` and `page` get
+  a hash of their contents in their name, and a browser keeps their files forever. A file of `page` names
+  the others relative to itself (`../fonts/`, `import.meta.url`), and a module can `import()` another one
+  later. Each file has a Brotli copy and, for a browser without HTTPS, a gzip copy.
+- `index.html` asks for the renderer and `AdwaitaMono-First.ttf` (the most used characters) before any
+  module runs, and names all modules that `main.js` imports. Add a new one there.
+- The connection starts at the same time, so the tabs show before the renderer is there. The whole
+  font comes after the first picture, and Symbols Nerd Font when a text needs it.
+- `keep.js` keeps the files of the page in the browser, and `sw.js` shows them. A later visit starts
+  from there, with the look and the size of the last one, and only then connects. After the first
+  picture the page asks for `files.json`, the list of the files. When the server has another version,
+  the page gets its files and loads itself again.
+- A phone that changes its network gets no end of its connection. After 10 s of silence, or 1 s after
+  something that the user did and nothing answered, `link.js` sends `ping`. Without any message in 8 s
+  it shows "Connecting…" and connects again.
+
+## Tests
+
+`just web test` opens the page of a real pytty in a browser in Docker, as a phone and as a computer,
+does what a user does, and keeps screenshots in `build/web-test/`. `just web test webkit` takes the
+engine of Safari. `PYTTY_TEST_TYTTYY=<a static tyttyy>` adds other machines, one of them offline.
+With that, `just web test webkit read` checks the conversations with false agents
+(`apps/web/test/agents.py`).
+
+`apps/web/test/safari/run.sh` on a Mac uses the page in the Safari of an iOS simulator, with touches,
+the keyboard and the clipboard of iOS; `serve.sh` next to it starts the server on a machine with Docker.
