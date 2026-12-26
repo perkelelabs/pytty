@@ -313,6 +313,7 @@ export class View {
 
   statusNews({ work, limits, question, tail, waits }) {
     this.work = work;
+    this.waits = waits;
     if (limits.length) this.limits = limits;
     this.drawStatus();
     this.drawWaiting();
@@ -325,6 +326,9 @@ export class View {
     ] : []));
     if (question) this.toEnd(false); else this.settle();
   }
+
+  /** The agent shows something that takes the next Enter as its answer. */
+  get isAsking() { return !!this.waits || this.live.childElementCount > 0; }
 
   showsLog() { return this.state === "log" || this.state === "empty"; }
 

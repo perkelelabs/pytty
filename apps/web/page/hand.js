@@ -7,7 +7,7 @@ import * as panes from "./panes.js";
 import { closeDrawer, focusedPane, isHand, placeText, run, S } from "./main.js";
 import { eventContents, paste } from "./clipboard.js";
 import { erase, press, typed } from "./input.js";
-import { agentOf, attachReading, readsNow, readSent, renderAttachments, takeAttachments } from "./reading.js";
+import { agentOf, attachReading, commandMenu, readsNow, readSent, renderAttachments, takeAttachments } from "./reading.js";
 
 // [text, name, what it does]
 const KEYS = [
@@ -81,6 +81,7 @@ export function showHand() {
   field.setAttribute("autocorrect", reading ? "on" : "off");
   field.spellcheck = reading;
   $("hint").textContent = reading ? `Message to ${agentOf(focusedPane())}` : isDirect ? "Keys for the program" : "Command";
+  $("commands").hidden = !reading;
   bubble();
   settle();
 }
@@ -439,6 +440,8 @@ export function startHand() {
   const button = el("button.send", { ariaLabel: "Send", onclick: () => submit(false) }, icon("go-up"));
   button.addEventListener("mousedown", (event) => event.preventDefault());
   const attach = el("button.attach", { ariaLabel: "Send Files", onclick: () => chooseFiles((files) => (readsNow() ? attachReading(files, S.focus) : sendFiles(files, S.focus))) }, icon("list-add"));
-  $("hand").append(el("div", { id: "keys" }), el("div.attachments", { id: "hand-files", hidden: true }), el("div", { id: "write" }, attach, el("div.field", {}, field, el("span", { id: "hint" })), button));
+  const commands = el("button.attach", { id: "commands", hidden: true, ariaLabel: "Commands", onclick: () => commandMenu(commands, focusedPane()) }, "/");
+  commands.addEventListener("mousedown", (event) => event.preventDefault());
+  $("hand").append(el("div", { id: "keys" }), el("div.attachments", { id: "hand-files", hidden: true }), el("div", { id: "write" }, attach, commands, el("div.field", {}, field, el("span", { id: "hint" })), button));
   startTouch();
 }

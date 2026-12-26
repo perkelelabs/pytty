@@ -2340,6 +2340,25 @@ void pytty_app_search_options(PyTTYApp *app,
 char *pytty_app_config_get(PyTTYApp *app, const char *key);
 
 /**
+ * The texts of the list option `key`, one in each line (owned, `pytty_string_free`); the
+ * default when unset; NULL for an unknown key and for an option that is no list.
+ *
+ * # Safety
+ * `app` is a live `PyTTYApp` (main thread); `key` is a valid string.
+ */
+char *pytty_app_config_list(PyTTYApp *app, const char *key);
+
+/**
+ * Sets the list option `key` to the lines of `text`, without empty ones, or to its default
+ * when `text` is NULL. On failure returns false, as [`pytty_app_set_config`] does.
+ *
+ * # Safety
+ * `app` is a live `PyTTYApp` (main thread); `key` is a valid string; `text` is NULL or a valid
+ * string; `error` is NULL or writable.
+ */
+bool pytty_app_set_config_list(PyTTYApp *app, const char *key, const char *text, char **error);
+
+/**
  * Whether `section` (`PyTTYConfigOption::section`) holds colour overrides (`colors`,
  * `dark_colors`, `light_colors`, also in a profile). A settings window shows no page of
  * these; it lists only the options the file sets, each with a remove button.

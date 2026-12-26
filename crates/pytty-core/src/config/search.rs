@@ -102,6 +102,7 @@ const KEYWORDS: &[(&str, &str)] = &[
     ("sidebar", "spaces agents"),
     ("cluster", "sync tailscale computers phone members"),
     ("web", "browser phone iphone remote server"),
+    ("agent_commands", "slash quick buttons menu conversation"),
 ];
 
 /// Whether a settings window has a row or a page for `option`.

@@ -1,6 +1,6 @@
 // Which panes show the conversation of their agent (read.js) and which their terminal.
 
-import { $, el, icon, iconButton, menu, toast } from "./dom.js";
+import { $, dialog, el, icon, iconButton, menu, toast } from "./dom.js";
 import { copy, eventContents } from "./clipboard.js";
 import { chooseFiles, preview, setOnDropReading, showPicture, uploadFiles } from "./files.js";
 import { press } from "./input.js";
@@ -10,6 +10,8 @@ import { focusedPane, go, isHand, S } from "./main.js";
 
 /** The agents that crates/pytty-read knows. */
 const AGENTS = { claude: "Claude", codex: "Codex", agy: "Antigravity", antigravity: "Antigravity" };
+/** Their lists in `[agent_commands]` of the config. */
+const COMMANDS = { claude: "claude", codex: "codex", agy: "antigravity", antigravity: "antigravity" };
 /** By pane: `{ view, live }`. The one of a pane that does not show stays for its next time. */
 const open = new Map();
 const KEPT = 6;
@@ -230,6 +232,36 @@ function insert(text) {
   area.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
+/** The commands of the agent in a menu above the button. The text in the field stays. */
+export function commandMenu(button, pane) {
+  const key = COMMANDS[pane?.agent];
+  if (!key) return;
+  const run = (command) => {
+    if (!connected()) { toast("No connection: send the command again"); return; }
+    if (open.get(pane.id)?.view.isAsking) { toast(`Answer ${agentOf(pane)} first`); return; }
+    send("compose", { pane: pane.id, text: command, submit: true });
+    readSent(pane.id, command);
+  };
+  const place = button.getBoundingClientRect();
+  const commands = (S.agent_commands?.[key] ?? []).filter((command) => command.trim());
+  menu([...commands.map((command) => ({ title: command, run: () => run(command) })), "-",
+    { title: "Edit Commands…", run: () => editCommands(key, agentOf(pane), commands) }], place.left, place.top - 6, false, true);
+}
+
+function editCommands(key, name, commands) {
+  const area = el("textarea.entry", { rows: 7, value: commands.join("\n"), ariaLabel: "Commands, one in each line", autocapitalize: "none", spellcheck: false });
+  const save = (value) => {
+    if (!connected()) { toast("No connection: the commands are as before"); return; }
+    send("option", { key: `agent_commands.${key}`, value });
+    box.close();
+  };
+  const box = dialog("alert.commands", el("h2", {}, `Commands for ${name}`),
+    el("p", {}, "One in each line, in the order of the menu. A message works too."), area,
+    el("div.buttons", {}, el("button.pill", { onclick: () => box.close() }, "Cancel"),
+      el("button.pill", { onclick: () => save(null) }, "Defaults"),
+      el("button.pill.suggested", { onclick: () => save(area.value.split("\n").map((line) => line.trim()).filter(Boolean)) }, "Save")));
+}
+
 /** The field for a message on a computer; a phone has its own below the panes. */
 function field(pane, { view, agent }) {
   const attachments = el("div.attachments");
@@ -267,6 +299,7 @@ function field(pane, { view, agent }) {
   });
   renderAttachments(attachments, pane);
   const attach = el("button.attach", { ariaLabel: "Send Files", title: "Send Files", onclick: () => chooseFiles((files) => attachReading(files, pane)) }, icon("list-add"));
+  const commands = el("button.attach.commands", { ariaLabel: "Commands", title: "Commands", onclick: () => commandMenu(commands, { id: pane, agent }) }, "/");
   const sendBtn = el("button.send", { ariaLabel: "Send", title: "Send", onclick: () => submit(false) }, icon("go-up"));
-  return el("div.write", {}, attachments, el("div.write-box", {}, attach, area, sendBtn));
+  return el("div.write", {}, attachments, el("div.write-box", {}, attach, commands, area, sendBtn));
 }

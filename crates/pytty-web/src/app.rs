@@ -1251,8 +1251,13 @@ impl App {
         self.state_sent = Instant::now();
         self.machines.follow(ws);
         let new_agent = json!(!ws.config().web.agent.trim().is_empty());
+        let commands = &ws.config().agent_commands;
+        let commands = json!({
+            "claude": commands.claude, "codex": commands.codex, "antigravity": commands.antigravity,
+        });
         for client in self.clients.values_mut() {
             let mut state = state::window(ws, client.view);
+            state.insert("agent_commands".into(), commands.clone());
             state.insert("layout".into(), layout_json(ws, client, &self.pictures));
             state.insert("new_agent".into(), new_agent.clone());
             state.insert("server".into(), json!(self.server));
