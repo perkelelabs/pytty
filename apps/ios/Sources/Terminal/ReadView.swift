@@ -462,6 +462,16 @@ final class ReadView: UIView, WKNavigationDelegate, WKScriptMessageHandler, UITe
         if isLive { start() }
     }
 
+    /// Re-syncs the conversation after returning from background without destroying the web view.
+    func resumedFromBackground(reopen: Bool) {
+        guard isLive else { return }
+        if reopen {
+            start()
+        } else {
+            screenChanged()
+        }
+    }
+
     /// The terminal changed. The status and the questions come from its screen.
     func screenChanged() {
         guard isLive else { return }

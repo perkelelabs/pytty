@@ -14,6 +14,8 @@ final class AppModel {
     private(set) var activeSpace: Core.Space?
     /// A new terminal waits for the Linux in the app.
     private(set) var isWaitingForLinux = false
+    /// Brief foreground-resume indicator while stale remote connections recover.
+    private(set) var isReconnecting = false
     enum SettingsPage { case devices }
     var settingsPath: [SettingsPage] = []
     var showsSettings = debugFlag("PYTTY_SETTINGS") {
@@ -55,6 +57,8 @@ final class AppModel {
     @ObservationIgnored private var needsReadingRefresh = false
     @ObservationIgnored private var needsTitleRefresh = false
     @ObservationIgnored private var titleRefreshWork: DispatchWorkItem?
+    @ObservationIgnored private var reconnectClearTask: Task<Void, Never>?
+    @ObservationIgnored private var lastActiveMachineLink: PyTTYMachineLink?
     @ObservationIgnored private var hasWarmedUp = false
 
     var tabs: [Core.Tab] { activeSpace?.tabs ?? [] }
@@ -79,7 +83,11 @@ final class AppModel {
         self.core = core
         core.onEvent = { [weak self] in self?.handle($0) }
         core.onOutput = { [weak self] panes in
-            for pane in panes { self?.views[pane]?.outputDidChange() }
+            guard let self else { return }
+            if let activePane = activeTab?.pane, panes.contains(activePane) {
+                clearReconnecting()
+            }
+            for pane in panes { views[pane]?.outputDidChange() }
         }
         core.onPolled = { [weak self] in self?.refreshIfChanged() }
         appearanceChanged(dark: UITraitCollection.current.userInterfaceStyle == .dark)
@@ -426,12 +434,37 @@ final class AppModel {
     }
 
     func activeChanged(_ isActive: Bool) {
-        if isActive { warmUpIfNeeded() }
+        if isActive {
+            warmUpIfNeeded()
+        } else {
+            clearReconnecting()
+        }
         guard let core, window != 0 else { return }
         // A program in the background can then send a notification.
         pytty_app_set_window_focused(core.handle, window, isActive)
         if isActive { views.values.forEach { $0.redraw() } }
         core.poll()
+    }
+
+    /// Shows a brief reconnecting spinner and refreshes visible views after returning from background.
+    func resumedFromBackground(after sleep: TimeInterval) {
+        guard sleep >= 2.0 else { return }
+        let reopen = sleep > 15.0
+        views.values.forEach { $0.resumedFromBackground(reopen: reopen) }
+        guard let machine = activeMachine, !machine.isOwn else { return }
+        isReconnecting = true
+        reconnectClearTask?.cancel()
+        reconnectClearTask = Task { [weak self] in
+            guard (try? await Task.sleep(for: .seconds(5))) != nil else { return }
+            guard !Task.isCancelled else { return }
+            self?.clearReconnecting()
+        }
+    }
+
+    private func clearReconnecting() {
+        reconnectClearTask?.cancel()
+        reconnectClearTask = nil
+        if isReconnecting { isReconnecting = false }
     }
 
     func view(for pane: UInt64, preview: Bool = false) -> TerminalView? {
@@ -513,6 +546,14 @@ final class AppModel {
         if spaces != self.spaces { self.spaces = spaces }
         if shown != activeSpace { activeSpace = shown }
         if machines != self.machines { self.machines = machines }
+        let newLink = activeMachine?.link
+        if let active = activeMachine, active.isUnreachable {
+            clearReconnecting()
+        } else if newLink == PY_TTY_MACHINE_LINK_CONNECTED,
+                  lastActiveMachineLink == PY_TTY_MACHINE_LINK_CONNECTING || lastActiveMachineLink == PY_TTY_MACHINE_LINK_OFFLINE {
+            clearReconnecting()
+        }
+        lastActiveMachineLink = newLink
         let open = Set(spaces.flatMap(\.tabs).flatMap(\.panes))
         for (pane, view) in views where !open.contains(pane) {
             view.teardown()

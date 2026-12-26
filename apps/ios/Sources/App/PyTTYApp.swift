@@ -24,7 +24,11 @@ struct PyTTYApp: App {
                 #endif
                 AppModel.shared.start()
                 Tailnet.shared.resume()
-                if let asleepSince { Tailnet.shared.wake(after: Date().timeIntervalSince(asleepSince)) }
+                if let asleepSince {
+                    let sleep = Date().timeIntervalSince(asleepSince)
+                    Tailnet.shared.wake(after: sleep)
+                    AppModel.shared.resumedFromBackground(after: sleep)
+                }
                 asleepSince = nil
                 #if PYTTY_VM
                 if !Preferences.background { Ports.shared.reopen() }
@@ -81,7 +85,7 @@ struct MainView: View {
                     StartView(machine: machine)
                 } else {
                     TerminalPager(space: space)
-                        .overlay(alignment: .top) { OfflineNote(machine: model.activeMachine) }
+                        .overlay(alignment: .top) { OfflineNote(machine: model.activeMachine, isReconnecting: model.isReconnecting) }
                 }
             }
             // The host of the terminal follows the keyboard itself.
@@ -96,7 +100,7 @@ struct MainView: View {
             VStack(spacing: 0) {
                 TabBar(model: model, space: space)
                 TerminalPager(space: space)
-                    .overlay(alignment: .top) { OfflineNote(machine: model.activeMachine) }
+                    .overlay(alignment: .top) { OfflineNote(machine: model.activeMachine, isReconnecting: model.isReconnecting) }
             }
             // The host of the terminal follows the keyboard itself.
             .ignoresSafeArea(.keyboard)
@@ -120,19 +124,31 @@ private struct PathMenu: ViewModifier {
     }
 }
 
-/// The machine of the terminal does not answer. The core connects again by itself, but with long
-/// waits: somebody looks at this one.
+/// Connection state banner for remote machines: offline/refused pill with tap-to-retry, or a
+/// compact spinner while connecting or recovering after returning from background.
 private struct OfflineNote: View {
     let machine: Core.Machine?
+    let isReconnecting: Bool
     @Environment(\.scenePhase) private var scenePhase
 
+    private var showSpinner: Bool {
+        guard let machine, !machine.isOwn, !machine.isUnreachable else { return false }
+        return machine.link == PY_TTY_MACHINE_LINK_CONNECTING || isReconnecting
+    }
+
     var body: some View {
-        if let machine, machine.isUnreachable {
-            let refuses = machine.link == PY_TTY_MACHINE_LINK_REFUSED
-            Label(
-                refuses ? "\(machine.name) refused the connection" : "\(machine.name) is offline",
-                systemImage: refuses ? "xmark.circle" : "wifi.slash"
-            )
+        Group {
+            if let machine, machine.isUnreachable {
+                let refuses = machine.link == PY_TTY_MACHINE_LINK_REFUSED
+                Button {
+                    AppModel.shared.reconnect()
+                } label: {
+                    Label(
+                        refuses ? "\(machine.name) refused the connection" : "\(machine.name) is offline",
+                        systemImage: refuses ? "xmark.circle" : "wifi.slash"
+                    )
+                }
+                .buttonStyle(.plain)
                 .task(id: "\(machine.id)-\(scenePhase == .active)-\(Tailnet.shared.isRunning)") {
                     guard scenePhase == .active, Tailnet.shared.isRunning else { return }
                     let delays = [5, 15, 30]
@@ -150,7 +166,22 @@ private struct OfflineNote: View {
                 .padding(.vertical, 6)
                 .background(.regularMaterial, in: .capsule)
                 .padding(.top, 8)
+            } else if let machine, showSpinner {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(machine.link == PY_TTY_MACHINE_LINK_CONNECTING
+                        ? "Connecting to \(machine.name)…"
+                        : "Reconnecting to \(machine.name)…")
+                }
+                .font(.footnote.weight(.medium))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(.regularMaterial, in: .capsule)
+                .padding(.top, 8)
+            }
         }
+        .animation(.easeInOut(duration: 0.2), value: machine?.link)
+        .animation(.easeInOut(duration: 0.2), value: isReconnecting)
     }
 }
 

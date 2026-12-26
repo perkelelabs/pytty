@@ -281,6 +281,15 @@ final class TerminalView: UIView, UIGestureRecognizerDelegate, UIEditMenuInterac
         renderer.wake()
     }
 
+    /// Refreshes the visible terminal or conversation after returning from background.
+    func resumedFromBackground(reopen: Bool) {
+        if isReading {
+            reading?.resumedFromBackground(reopen: reopen)
+        } else {
+            redraw()
+        }
+    }
+
     func outputDidChange() {
         updateBlink()
         reading?.screenChanged()
