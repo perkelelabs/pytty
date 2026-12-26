@@ -322,8 +322,8 @@ the sidebar:
 ```toml
 [[hosts]]
 name = \"main\"
-transport = [\"peti\", \"connect\", \"main\"]
-move_command = [\"peti-sync\", \"move\"]
+transport = [\"koppi\", \"connect\", \"main\"]
+move_command = [\"koppi-sync\", \"move\"]
 ```
 
 | Key | Default | Meaning |

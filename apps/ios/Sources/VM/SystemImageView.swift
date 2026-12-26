@@ -27,7 +27,7 @@ struct SystemImageView: View {
                     }
                     Button("Stop", role: .cancel) { image.cancel() }
                 } else {
-                    TextField("Address", text: $address, prompt: Text(verbatim: "http://my-server/peti-arm64.json"))
+                    TextField("Address", text: $address, prompt: Text(verbatim: "http://my-server/koppi-arm64.json"))
                         .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
                         .onSubmit(download)
                     Button(image.installed == nil ? "Download" : "Update", action: download).disabled(url == nil)

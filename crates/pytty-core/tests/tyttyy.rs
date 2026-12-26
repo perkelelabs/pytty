@@ -1730,7 +1730,7 @@ fn a_restore_brings_the_spaces_of_each_machine_back() {
     assert_eq!(spaces_of(&ws, windows[0]), expected);
 }
 
-/// By hand, against a real machine: `PYTTY_TEST_TRANSPORT="peti connect main"`. It ends the
+/// By hand, against a real machine: `PYTTY_TEST_TRANSPORT="koppi connect main"`. It ends the
 /// transport in the middle, as a lost network does.
 #[test]
 fn a_real_machine_continues_after_its_transport_ends() {
