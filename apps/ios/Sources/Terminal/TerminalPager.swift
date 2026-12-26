@@ -57,7 +57,7 @@ final class PagerView: UIView, UIScrollViewDelegate {
         var end = bounds.height
         if let window, let top = Keyboard.shared.top(in: window) { end = min(end, convert(CGPoint(x: 0, y: top), from: window).y) }
         // Guard against iOS 27 keyboard frame notifications omitting or lagging the accessory bar.
-        if let keyBar = KeyBar.sharedIfReady, keyBar.window != nil, !keyBar.isHidden, keyBar.bounds.height > 0 {
+        if let keyBar = KeyBar.current, keyBar.window != nil, !keyBar.isHidden, keyBar.bounds.height > 0 {
             let barTop = convert(CGPoint(x: 0, y: 0), from: keyBar).y
             if barTop > 0 { end = min(end, barTop) }
         }

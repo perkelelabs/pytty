@@ -23,6 +23,9 @@ final class KeyBar: UIInputView {
     /// Returns true once the shared bar has been constructed.
     static var isReady: Bool { instance != nil }
 
+    /// Returns the shared bar if it already exists, without constructing it.
+    static var current: KeyBar? { instance }
+
     /// Returns the shared bar, or nil if UIKit re-entered `inputAccessoryView` while
     /// `KeyBar.init()` is still running.
     static var sharedIfReady: KeyBar? {
