@@ -5,6 +5,15 @@ import UIKit
 final class KeyBar: UIInputView {
     /// One for all terminals: it stays where it is when another one gets the keyboard.
     static let shared = KeyBar()
+    private static var isMaking = false
+    /// The bar for `inputAccessoryView`. UIKit asks for it again while it makes the bar, when a terminal
+    /// has the keyboard already, and a second look at `shared` would then end the app.
+    static var accessory: KeyBar? {
+        if isMaking { return nil }
+        isMaking = true
+        defer { isMaking = false }
+        return shared
+    }
 
     weak var terminal: TerminalView? {
         didSet { paste.target = terminal }
