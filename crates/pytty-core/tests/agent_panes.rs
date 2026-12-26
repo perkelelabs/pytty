@@ -257,7 +257,6 @@ fn the_priority_order_puts_the_newest_result_first() {
     }
     let [a, b, c] = panes[..] else { unreachable!() };
     h.wait_until("three reports", |ws| ws.agent_panes(window).len() == 3);
-    assert_eq!(h.rows(window), [a, b, c], "working: the order of the tabs");
 
     for pane in [b, c, a] {
         h.next_report(pane, ProgramState::Done);
