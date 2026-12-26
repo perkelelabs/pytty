@@ -257,7 +257,6 @@ fn the_priority_order_puts_the_newest_result_first() {
     }
     let [a, b, c] = panes[..] else { unreachable!() };
     h.wait_until("three reports", |ws| ws.agent_panes(window).len() == 3);
-    assert_eq!(h.rows(window), [a, b, c], "working: the order of the tabs");
 
     for pane in [b, c, a] {
         h.next_report(pane, ProgramState::Done);
@@ -382,23 +381,64 @@ fn first_agent_keeps_its_row_at_the_top_until_new_work_or_another_pane() {
     h.ws.poll_events();
     assert_eq!(h.rows(window)[..2], [c, working], "another pane");
 
-    // New work: the pane goes to its place among the panes that work.
+    // New work: the pane goes to its place among the panes that work, as the newest one.
     assert!(h.ws.perform(Action::FirstAgent, quiet).unwrap());
     h.ws.poll_events();
     assert_eq!(h.rows(window)[..2], [c, working], "the last result");
     h.next_report(c, ProgramState::Working);
-    let rows = h.rows(window);
-    let place = |pane| rows.iter().position(|&row| row == pane);
-    let tabs = h.tab_panes(window);
-    let tab = |pane| tabs.iter().position(|&tab| tab == pane);
-    assert_eq!(place(working) < place(c), tab(working) < tab(c), "new work");
-    assert_eq!(
-        rows[..2]
-            .iter()
-            .filter(|p| [working, c].contains(p))
-            .count(),
-        2
-    );
+    assert_eq!(h.rows(window)[..2], [c, working], "new work");
+}
+
+/// Panes that work, and panes whose result was seen, are in the order of time, and the order
+/// comes back with the session.
+#[test]
+fn the_priority_order_of_seen_results_is_by_time_and_comes_back() {
+    let change = |config: &mut Config| {
+        config.sidebar.agents_sort = AgentsSort::Priority;
+        config.sidebar.agent_programs.push("sh".into());
+        config.restore.commands = false;
+    };
+    let mut h = Harness::new(change);
+    let window = h.ws.open_window(None).unwrap();
+    h.ws.set_window_focused(window, false);
+    let first = h.ws.focused_pane(window).unwrap();
+    let osc = |state: &str| format!("printf '\\033]7501;state={state}\\033\\\\'; read x; ");
+    let script = ["read x; ".into(), osc("working"), osc("done"), osc("idle")].concat();
+    let command = ["/bin/sh", "-c", &script];
+    let panes = [0; 3].map(|_| h.tab_with(first, &command));
+    let [a, b, c] = panes;
+    h.wait_until("the programs", |ws| {
+        let named = |pane| ws.agent_pane(pane).is_some_and(|agent| agent.name == "sh");
+        [a, b, c].into_iter().all(named)
+    });
+    for pane in [b, c, a] {
+        h.next_report(pane, ProgramState::Working);
+    }
+    assert_eq!(h.rows(window)[..3], [a, c, b], "the newest work first");
+    for pane in [c, a, b] {
+        h.next_report(pane, ProgramState::Done);
+    }
+    // To see a result does not change its place: `a` is the last one that the user sees.
+    for pane in [b, c, a] {
+        h.next_report(pane, ProgramState::Idle);
+    }
+    assert_eq!(h.rows(window)[..3], [b, a, c], "the newest result first");
+
+    let dir = std::env::temp_dir().join(format!("pytty-agents-time-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    h.ws.save_session(&dir, false).unwrap();
+    let place = |h: &Harness, window, pane| {
+        let tabs = h.tab_panes(window);
+        tabs.iter().position(|&tab| tab == pane).unwrap()
+    };
+    let before = [b, a, c].map(|pane| place(&h, window, pane));
+    let mut next = Harness::new(change);
+    let window = next.ws.restore_session(&dir).unwrap()[0];
+    next.wait_until("the programs", |ws| ws.agent_panes(window).len() == 4);
+    let rows = next.rows(window);
+    let after = [0, 1, 2].map(|row| place(&next, window, rows[row]));
+    assert_eq!(after, before, "after a restart");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// An agent that finishes in the pane that the user is in goes to the first row, also when
@@ -413,6 +453,9 @@ fn a_result_in_the_focused_pane_goes_to_the_top_until_the_user_leaves() {
     let quiet = h.ws.focused_pane(window).unwrap();
     h.ws.set_window_focused(window, true);
     let working = h.tab_printing(quiet, "7501;state=working");
+    h.wait_until("the report of the first one", |ws| {
+        ws.pane_state(working) == Some(AgentPaneState::Working)
+    });
     let osc = |state: &str| format!("printf '\\033]7501;state={state}\\033\\\\'; read x; ");
     let script = [osc("working"), osc("done"), osc("working"), osc("done")].concat();
     let pane = h.tab_with(working, &["/bin/sh", "-c", &script]);
@@ -423,7 +466,7 @@ fn a_result_in_the_focused_pane_goes_to_the_top_until_the_user_leaves() {
         })
     });
     assert_eq!(h.ws.focused_pane(window), Some(pane));
-    assert_eq!(h.rows(window)[..2], [working, pane]);
+    assert_eq!(h.rows(window)[..2], [pane, working]);
 
     // It finishes in view: the result is seen at once, and the row is the first one.
     h.ws.session(pane).unwrap().write(b"\n");
@@ -432,9 +475,9 @@ fn a_result_in_the_focused_pane_goes_to_the_top_until_the_user_leaves() {
     });
     assert_eq!(h.rows(window)[..2], [pane, working], "finished in view");
 
-    // New work: its own place again.
+    // New work: its own place again, as the newest one that works.
     h.next_report(pane, ProgramState::Working);
-    assert_eq!(h.rows(window)[..2], [working, pane], "new work");
+    assert_eq!(h.rows(window)[..2], [pane, working], "new work");
 
     // It finishes behind another application, and the user comes back to it.
     h.ws.set_window_focused(window, false);

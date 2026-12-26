@@ -734,8 +734,9 @@ Idle, or Unknown when the program reports no state. The symbols are `×` (Needs 
 blue-grey) and `·` (Unknown, dim), and the first line of a row that needs you (Needs you,
 Failed, Finished) is bold. **Order of agents** (`agents_sort`) puts the list in the order of
 the windows, spaces and tabs (Grouped, `spaces`, the default) or puts the panes that need
-you first (Priority, `priority`): Needs you, then Failed, then Finished, and in each of these
-the newest first. A finished pane leaves the top when you look at it. But when you go there
+you first (Priority, `priority`): Needs you, then Failed, Finished, Working and Idle, and in each
+of these the one whose work began or ended last. A finished pane leaves the top when you look
+at it: then its place among the idle ones is by the time when it finished. But when you go there
 with First Agent by Priority, or when the agent finishes while you are in its pane, it stays
 the first row until you send something and the agent starts to work, or until you go to
 another pane. **Sort Agents by Priority** (`toggle_agents_sort`) changes

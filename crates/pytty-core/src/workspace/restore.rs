@@ -198,6 +198,7 @@ struct CheckpointPane {
     tyttyy_host: Option<String>,
     tyttyy_session: Option<String>,
     meta: PaneCommandMeta,
+    agent_work: Option<(String, u64)>,
 }
 
 struct CheckpointJob {
@@ -594,6 +595,7 @@ fn resolve_checkpoint_job(
                 snapshot: None,
                 cmd,
                 reported_title: entry.session.reported_title(),
+                agent_work: entry.agent_work,
             }
         };
         prepared.insert(entry.pane, (entry.profile, entry.font_size, ready));
@@ -739,6 +741,7 @@ struct PreparedPane {
     snapshot: Option<Vec<u8>>,
     cmd: SavedCommand,
     reported_title: Option<String>,
+    agent_work: Option<(String, u64)>,
 }
 
 fn collect_node_panes(node: &Node, out: &mut Vec<PaneId>) {
@@ -1027,6 +1030,12 @@ pub struct SavedPane {
     /// Per-pane reported title active while the attached daemon process is still running.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reported_title: Option<String>,
+    /// The state of the agent list (`working`, `idle`...) with `agent_since`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_state: Option<String>,
+    /// When the work of the agent last began or ended (Unix time in ms).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_since: Option<u64>,
 }
 
 /// What a save takes along.
@@ -1335,6 +1344,7 @@ impl Workspace {
                     tyttyy_host,
                     tyttyy_session,
                     meta: self.pane_command_meta(state),
+                    agent_work: self.agent_panes.saved_work(pane),
                 })
             })
             .collect();
@@ -1686,6 +1696,8 @@ impl Workspace {
             snapshot,
             cmd,
             reported_title,
+            // `save_pane_state` adds it.
+            agent_work: None,
         }
     }
 
@@ -1831,7 +1843,8 @@ impl Workspace {
         snapshots: &mut Vec<(String, Vec<u8>)>,
     ) -> SavedPane {
         let state = self.panes.get(&pane);
-        let ready = prepared.remove(&pane).unwrap_or_default();
+        let mut ready = prepared.remove(&pane).unwrap_or_default();
+        ready.agent_work = self.agent_panes.saved_work(pane);
         let contents = ready.snapshot.as_ref().map(|bytes| {
             let name = format!("{SNAPSHOT_PREFIX}{}{SNAPSHOT_SUFFIX}", snapshots.len());
             snapshots.push((name.clone(), bytes.clone()));
@@ -1857,7 +1870,11 @@ impl Workspace {
         saved: SavedPane,
     ) -> Result<PaneId> {
         let was = saved.tyttyy_host.clone().zip(saved.tyttyy_session.clone());
+        let work = saved.agent_state.clone().zip(saved.agent_since);
         let pane = self.reopen_pane(window, size, dir, saved)?;
+        if let Some((state, since)) = work {
+            self.agent_panes.restore_work(pane, &state, since);
+        }
         if let Some(was) = was {
             self.note_restored(pane, was);
         }
@@ -2598,6 +2615,7 @@ fn saved_pane_from_prepared(
     contents: Option<String>,
     ready: PreparedPane,
 ) -> SavedPane {
+    let (agent_state, agent_since) = ready.agent_work.unzip();
     SavedPane {
         cwd: ready.cwd,
         profile,
@@ -2618,6 +2636,8 @@ fn saved_pane_from_prepared(
         launch_env: ready.cmd.launch_env,
         launch_env_remove: ready.cmd.launch_env_remove,
         reported_title: ready.reported_title,
+        agent_state,
+        agent_since,
     }
 }
 

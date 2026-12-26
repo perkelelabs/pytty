@@ -84,6 +84,14 @@ impl AgentPaneState {
         }
     }
 
+    /// The state with this [`Self::id`].
+    fn from_id(id: &str) -> Option<Self> {
+        use AgentPaneState::{Blocked, Done, Error, Idle, Unknown, Working};
+        [Blocked, Error, Done, Working, Idle, Unknown]
+            .into_iter()
+            .find(|state| state.id() == id)
+    }
+
     /// The program needs the user: `Blocked`, `Error` or `Done`. A frontend shows such a
     /// row in bold.
     pub fn needs_attention(self) -> bool {
@@ -362,13 +370,15 @@ struct PaneRecord {
     finished: Option<Finished>,
 }
 
-/// Since when a pane needs attention in its state.
+/// The state of a pane, and when its work last began or ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Attention {
+struct Work {
     state: AgentPaneState,
-    /// A higher number is newer. Panes that changed in one batch of events have the same
-    /// number, so they keep the order of the tabs.
+    /// Unix time in ms, for the `priority` order; 0: not known. Panes that changed in one
+    /// batch of events have the same time, so they keep the order of the tabs.
     since: u64,
+    /// From `session.toml`, and the program did not report since then.
+    restored: bool,
 }
 
 /// The program names of the panes, the worker that reads them, and the work in the panes.
@@ -377,10 +387,10 @@ pub(super) struct AgentPanes {
     /// The names of the foreground program of each pane, as the worker read them last.
     programs: HashMap<PaneId, Vec<String>>,
     records: HashMap<PaneId, PaneRecord>,
-    /// The panes that need attention, for the `priority` order.
-    attention: HashMap<PaneId, Attention>,
-    /// Counts the batches of events in which a pane began to need attention.
-    attention_count: u64,
+    /// The work in the panes, for the `priority` order.
+    work: HashMap<PaneId, Work>,
+    /// The newest [`Work::since`].
+    newest: u64,
     /// The pane where `first_agent` went last, or whose program finished while the pane had
     /// the focus ([`Workspace::see_result_in_focus`]): the first row of the `priority` order
     /// until its program works again or the focus leaves it
@@ -441,27 +451,81 @@ impl AgentPanes {
         self.records.entry(pane).or_default().finished = finished;
     }
 
-    /// Follow the `states` of all panes. A pane that begins to need attention, or needs it
-    /// for another reason, is the newest one. A pane that stays in its state keeps its number.
-    fn update_attention(&mut self, states: impl Iterator<Item = (PaneId, AgentPaneState)>) {
-        let since = self.attention_count + 1;
-        let attention: HashMap<PaneId, Attention> = states
-            .filter(|(_, state)| state.needs_attention())
+    /// Follow the `states` of all panes at the time `now` (Unix time in ms). Work that
+    /// begins or ends, or that needs the user for another reason, makes a pane the newest
+    /// one. A result that the user saw keeps the time of its end, so to look at a pane does
+    /// not change its place among the idle ones. Whether a time changed.
+    fn update_work(
+        &mut self,
+        states: impl Iterator<Item = (PaneId, AgentPaneState)>,
+        now: u64,
+    ) -> bool {
+        use AgentPaneState::{Idle, Unknown, Working};
+        // The clock of the system can go back.
+        let now = now.max(self.newest + 1);
+        let mut changed = false;
+        let work = states
             .map(|(pane, state)| {
-                let kept = self.attention.get(&pane).filter(|a| a.state == state);
-                (pane, kept.copied().unwrap_or(Attention { state, since }))
+                let last = self.work.get(&pane).copied();
+                if let Some(last) = last
+                    && last.restored
+                    && state == Unknown
+                {
+                    return (pane, last);
+                }
+                let since = match (last, state) {
+                    (Some(last), _) if last.state == state => last.since,
+                    (Some(last), Idle | Unknown) if last.state != Working => last.since,
+                    (None, Idle | Unknown) => 0,
+                    _ => {
+                        changed = true;
+                        now
+                    }
+                };
+                let restored = false;
+                (
+                    pane,
+                    Work {
+                        state,
+                        since,
+                        restored,
+                    },
+                )
             })
             .collect();
-        if attention.values().any(|a| a.since == since) {
-            self.attention_count = since;
+        self.work = work;
+        if changed {
+            self.newest = now;
         }
-        self.attention = attention;
+        changed
     }
 
-    /// The place of `pane` in its state in the `priority` order: the newest one that needs
-    /// attention first; the same for all panes that do not need it.
+    /// What `session.toml` keeps of the work in `pane`: its state and when it began or ended.
+    pub(super) fn saved_work(&self, pane: PaneId) -> Option<(String, u64)> {
+        let work = self.work.get(&pane).filter(|work| work.since != 0)?;
+        Some((work.state.id().to_owned(), work.since))
+    }
+
+    /// The other way: `pane` came back with the work that `session.toml` kept.
+    pub(super) fn restore_work(&mut self, pane: PaneId, state: &str, since: u64) {
+        let Some(state) = AgentPaneState::from_id(state) else {
+            return;
+        };
+        self.newest = self.newest.max(since);
+        let restored = true;
+        self.work.insert(
+            pane,
+            Work {
+                state,
+                since,
+                restored,
+            },
+        );
+    }
+
+    /// The place of `pane` in its state in the `priority` order: the newest one first.
     fn recency(&self, pane: PaneId) -> Reverse<u64> {
-        Reverse(self.attention.get(&pane).map_or(0, |a| a.since))
+        Reverse(self.work.get(&pane).map_or(0, |work| work.since))
     }
 
     /// The worker read the `names` of the foreground program of `pane` (`None`: not known).
@@ -729,10 +793,10 @@ impl Workspace {
     /// ([`Workspace::agents_sort`]): `spaces` is window by window, the spaces of a window in
     /// their order, the tabs of a space in the order of the tab bar, the panes of a tab in
     /// layout order, and the pinned panes of a window after its tabs; `priority` orders by
-    /// [`AgentPaneState`] first, and in `Blocked`, `Error` and `Done` the pane that came to
-    /// the state last is first. The pane where `first_agent` went, or that finished while it
-    /// had the focus, stays the first row until its program works again or the focus leaves
-    /// it. It never asks the PTY.
+    /// [`AgentPaneState`] first, and in each state the pane whose work began or ended last is
+    /// first; to see a result does not count. The pane where `first_agent` went, or that
+    /// finished while it had the focus, stays the first row until its program works again or
+    /// the focus leaves it. It never asks the PTY.
     pub fn agent_panes(&self, window: WindowId) -> Vec<AgentPaneRow> {
         let rows = self.agents_list(window).into_iter();
         rows.filter_map(|row| match row {
@@ -1118,7 +1182,10 @@ impl Workspace {
             let states: Vec<(PaneId, AgentPaneState)> = panes
                 .filter_map(|&pane| Some((pane, self.pane_state(pane)?)))
                 .collect();
-            self.agent_panes.update_attention(states.into_iter());
+            let now = diagnostics::now_unix_ms();
+            if self.agent_panes.update_work(states.into_iter(), now) {
+                self.checkpoint_dirty = true;
+            }
             self.agent_panes.revision += 1;
             for &pane in self.panes.keys() {
                 self.refresh_timestamps(pane);
@@ -1436,6 +1503,55 @@ mod tests {
         panes.saw(pane);
         assert_eq!(panes.finished(pane), seen);
         assert_eq!(panes.finished(PaneId::from_raw(2)), None);
+    }
+
+    /// In each state the newest work is first. To see a result keeps the time of its end.
+    #[test]
+    fn the_priority_order_has_the_newest_work_first() {
+        use AgentPaneState::{Blocked, Done, Idle, Unknown, Working};
+        let [a, b, c] = [1, 2, 3].map(PaneId::from_raw);
+        let mut panes = AgentPanes::default();
+        let since = |panes: &AgentPanes, pane| panes.recency(pane).0;
+        assert!(!panes.update_work([(a, Unknown), (b, Idle)].into_iter(), 10));
+        assert_eq!((since(&panes, a), since(&panes, b)), (0, 0), "not known");
+        assert!(panes.update_work([(a, Working), (b, Working)].into_iter(), 20));
+        assert_eq!(panes.recency(a), panes.recency(b), "one batch");
+        assert!(panes.update_work([(a, Done), (b, Working)].into_iter(), 30));
+        assert!(panes.update_work([(a, Done), (b, Done)].into_iter(), 40));
+        assert!(!panes.update_work([(a, Idle), (b, Done)].into_iter(), 50));
+        assert!(!panes.update_work([(a, Idle), (b, Idle)].into_iter(), 60));
+        assert_eq!((since(&panes, a), since(&panes, b)), (30, 40), "seen");
+        assert!(panes.recency(b) < panes.recency(a), "b ended last");
+        // An answer to a question is new work, and the end of work with no `done` counts.
+        assert!(panes.update_work([(a, Blocked), (b, Idle)].into_iter(), 70));
+        assert!(panes.update_work([(a, Working), (b, Idle)].into_iter(), 80));
+        assert!(panes.update_work([(a, Idle), (b, Idle)].into_iter(), 90));
+        assert_eq!(since(&panes, a), 90);
+        // The clock went back, and a pane closed.
+        assert!(panes.update_work([(b, Idle), (c, Working)].into_iter(), 5));
+        assert_eq!((since(&panes, a), since(&panes, c)), (0, 91));
+    }
+
+    /// The times come back from `session.toml`: a pane has no state until its program reports,
+    /// and work that ended meanwhile is new.
+    #[test]
+    fn the_priority_order_comes_back_after_a_restart() {
+        use AgentPaneState::{Done, Idle, Unknown, Working};
+        let [a, b, c] = [1, 2, 3].map(PaneId::from_raw);
+        let mut old = AgentPanes::default();
+        old.update_work([(a, Done), (b, Working), (c, Unknown)].into_iter(), 10);
+        old.update_work([(a, Idle), (b, Working), (c, Unknown)].into_iter(), 20);
+        assert_eq!(old.saved_work(c), None, "nothing to keep");
+        let mut panes = AgentPanes::default();
+        for pane in [a, b] {
+            let (state, since) = old.saved_work(pane).unwrap();
+            panes.restore_work(pane, &state, since);
+        }
+        assert!(!panes.update_work([(a, Unknown), (b, Unknown)].into_iter(), 30));
+        assert!(panes.update_work([(a, Idle), (b, Done)].into_iter(), 40));
+        assert_eq!((panes.recency(a).0, panes.recency(b).0), (10, 40));
+        panes.restore_work(c, "of a newer pytty", 50);
+        assert_eq!(panes.recency(c).0, 0);
     }
 
     /// The finished work of a pane ends at the next prompt, and when its program stops being
