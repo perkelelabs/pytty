@@ -99,6 +99,18 @@ for (const agent of ["claude", "agy", "codex"]) {
   await (await choices()).nth(1).tap();
   await check(`${agent}: the choice arrives`, async () => (await items(phone)).includes("You chose: Yes, and do not ask again for water in /garden"));
   await check(`${agent}: the question goes`, async () => await (await choices()).count() === 0);
+  if (agent === "claude") {
+    await type(phone, "menu");
+    await check("menu: its rows are buttons", async () => (await (await choices()).allInnerTexts()).join("|").replace(/\s+/g, " ") === "Small (recommended) For a pot|Large For the garden|More models");
+    await shot(phone, "menu");
+    await (await choices()).nth(2).tap();
+    await check("menu: a part opens", async () => await (await choices()).count() === 4);
+    await (await choices()).nth(3).tap();
+    await check("menu: the choice arrives", async () => (await items(phone)).includes("Your model: Old"));
+    await type(phone, "menu");
+    await (await view(phone)).locator(".asks").getByRole("button", { name: "Cancel" }).tap();
+    await check("menu: Cancel ends it", async () => (await items(phone)).includes("Your model: as before") && await (await choices()).count() === 0);
+  }
   await type(phone, "strange");
   // The place for a message of Codex has no lines around it: only pytty can say that it waits.
   if (agent !== "codex") await check(`${agent}: an unknown screen shows as it is`, async () => (await (await view(phone)).locator(".tail").innerText()).includes("Press y to go on"));

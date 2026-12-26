@@ -226,6 +226,9 @@ def main():
             chosen = ask(log, rows, sign)
             log.write(log.entry("agent", text=f"You chose: {chosen}"))
             continue
+        if said == "menu":
+            log.write(log.entry("agent", text=f"Your model: {menu(rows)}"))
+            continue
         if said == "strange":
             draw(rows, ["Something that no page knows", "Press y to go on"])
             log.status("waiting")
@@ -266,6 +269,35 @@ def ask(log, rows, sign):
             if part.endswith("\r"):
                 log.status("idle")
                 return choices[at]
+
+
+def menu(rows):
+    """As `/model` of Claude Code: a second column, a part that opens, and Esc."""
+    first, more = [("Small (recommended)", "For a pot"), ("Large", "For the garden")], [("Old", "For the shed")]
+    at, opened = 0, False
+    while True:
+        lines = [*first, ("▾" if opened else "▸", "More models"), *(more if opened else [])]
+        shown, number = [], 0
+        for i, (name, about) in enumerate(lines):
+            mark = "❯" if i == at else " "
+            if about == "More models":
+                shown.append(f"  {mark} {name}   {about}")
+            else:
+                number += 1
+                shown.append(f"  {mark} {number}.  {name:21}{about}")
+        draw(rows, ["▔" * 30, "  Select model", "", *shown, "", "  enter to save · esc to cancel"])
+        data = key()
+        if data == "\x1b":
+            return "as before"
+        for part in data.replace("\x1bO", "\x1b[").split("\x1b["):
+            if part.startswith("B"):
+                at = min(at + 1, len(lines) - 1)
+            if part.startswith("A"):
+                at = max(at - 1, 0)
+            if part.endswith("\r"):
+                if lines[at][1] != "More models":
+                    return lines[at][0]
+                opened = not opened
 
 
 before = termios.tcgetattr(0)
