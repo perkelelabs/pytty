@@ -240,6 +240,9 @@ final class Core {
     /// The commands of the palette that do something on the phone.
     private static let commands: Set = [
         "action:new_tab", "action:new_space", "action:undo_close",
+        "action:next_tab", "action:previous_tab",
+        "action:move_tab:-1", "action:move_tab:1",
+        "action:move_tab_to_first", "action:move_tab_to_last",
         "action:increase_font_size", "action:decrease_font_size", "action:reset_font_size",
     ]
 

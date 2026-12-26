@@ -167,6 +167,8 @@ private struct TabBar: View {
     let model: AppModel
     let space: Core.Space
     @State private var frames: [UInt64: CGRect] = [:]
+    @State private var renamingTab: Core.Tab?
+    @State private var tabTitle = ""
 
     var body: some View {
         HStack(spacing: 4) {
@@ -214,6 +216,11 @@ private struct TabBar: View {
         .padding(.vertical, 4)
         // A bar does not grow without a limit, as those of iOS.
         .dynamicTypeSize(...DynamicTypeSize.xLarge)
+        .alert("Rename Tab", isPresented: Binding { renamingTab != nil } set: { if !$0 { renamingTab = nil } }, presenting: renamingTab) { tab in
+            TextField("Title (empty resets)", text: $tabTitle)
+            Button("Rename") { model.rename(tab, to: tabTitle) }
+            Button("Cancel", role: .cancel) {}
+        }
     }
 
     private var tabs: some View {
@@ -237,7 +244,10 @@ private struct TabBar: View {
                         .foregroundStyle(isActive ? .primary : .secondary)
                         .accessibilityAddTraits(isActive ? .isSelected : [])
                         .contextMenu {
-                            Button("Close Tab", systemImage: "xmark", role: .destructive) { model.close(tab) }
+                            TabMenu(model: model, tab: tab, space: space) {
+                                tabTitle = $0.title
+                                renamingTab = $0
+                            }
                         }
                         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("tabs")) } action: { frames[tab.id] = $0 }
                         .id(tab.id)

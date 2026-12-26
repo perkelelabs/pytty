@@ -11,6 +11,8 @@ struct MachinesView: View {
     @State private var toggled: Set<UInt64> = []
     @State private var renaming: Core.Space?
     @State private var name = ""
+    @State private var renamingTab: Core.Tab?
+    @State private var tabTitle = ""
 
     var body: some View {
         NavigationStack {
@@ -78,6 +80,11 @@ struct MachinesView: View {
             Button("Rename") { model.rename(space, to: name) }
             Button("Cancel", role: .cancel) {}
         }
+        .alert("Rename Tab", isPresented: Binding { renamingTab != nil } set: { if !$0 { renamingTab = nil } }, presenting: renamingTab) { tab in
+            TextField("Title (empty resets)", text: $tabTitle)
+            Button("Rename") { model.rename(tab, to: tabTitle) }
+            Button("Cancel", role: .cancel) {}
+        }
     }
 
     private func isOpen(_ space: Core.Space) -> Bool { (space.id == model.activeSpace?.id) != toggled.contains(space.id) }
@@ -114,10 +121,15 @@ struct MachinesView: View {
         .buttonStyle(.plain)
         .contextMenu {
             NewItems(model: model, machine: space.machine, space: space, done: { if isSheet { dismiss() } })
+            Divider()
             Button("Rename Space", systemImage: "pencil") {
                 name = space.name
                 renaming = space
             }
+            Button("Move Space Up", systemImage: "arrow.up") { model.move(space, by: -1) }
+                .disabled(!model.canMove(space, by: -1))
+            Button("Move Space Down", systemImage: "arrow.down") { model.move(space, by: 1) }
+                .disabled(!model.canMove(space, by: 1))
         }
     }
 
@@ -135,6 +147,12 @@ struct MachinesView: View {
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(isActive ? .isSelected : [])
+        .contextMenu {
+            TabMenu(model: model, tab: tab, space: space) {
+                tabTitle = $0.title
+                renamingTab = $0
+            }
+        }
         // It asks nothing, so a long swipe alone must not close it.
         .swipeActions(allowsFullSwipe: false) { Button("Close", systemImage: "xmark", role: .destructive) { model.close(tab) }.tint(.red) }
         .id(tab.id)
@@ -234,6 +252,44 @@ private struct NewItems: View {
         Button("New Tab", systemImage: "terminal") { model.newTab(on: machine, in: space); done() }
         Button("New Agent", systemImage: "sparkles") { model.newTab(on: machine, in: space, agent: true); done() }
         Button("New Space", systemImage: "folder.badge.plus") { model.newSpace(on: machine); done() }
+    }
+}
+
+/// Actions for a tab in the tab bar or machines list context menu.
+struct TabMenu: View {
+    let model: AppModel
+    let tab: Core.Tab
+    let space: Core.Space
+    let onRename: (Core.Tab) -> Void
+
+    var body: some View {
+        let index = space.tabs.firstIndex { $0.id == tab.id }
+        let count = space.tabs.count
+        let otherSpaces = model.spaces.filter {
+            $0.machine == space.machine && $0.id != space.id && model.canMove(tab, to: $0)
+        }
+        Button("Rename Tab", systemImage: "pencil") { onRename(tab) }
+        if let index, count > 1 {
+            Section {
+                Button("Move Tab Left", systemImage: "arrow.left") { model.move(tab, to: index - 1) }
+                    .disabled(index == 0)
+                Button("Move Tab Right", systemImage: "arrow.right") { model.move(tab, to: index + 1) }
+                    .disabled(index >= count - 1)
+                Button("Move Tab to First", systemImage: "arrow.left.to.line") { model.move(tab, to: 0) }
+                    .disabled(index == 0)
+                Button("Move Tab to Last", systemImage: "arrow.right.to.line") { model.move(tab, to: count - 1) }
+                    .disabled(index >= count - 1)
+            }
+        }
+        if !otherSpaces.isEmpty {
+            Menu("Move to Space", systemImage: "folder") {
+                ForEach(otherSpaces) { target in
+                    Button(target.name) { model.move(tab, to: target) }
+                }
+            }
+        }
+        Divider()
+        Button("Close Tab", systemImage: "xmark", role: .destructive) { model.close(tab) }
     }
 }
 

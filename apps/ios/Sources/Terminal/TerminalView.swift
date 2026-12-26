@@ -252,7 +252,7 @@ final class TerminalView: UIView, UIGestureRecognizerDelegate, UIEditMenuInterac
 
     /// Not under the settings: the keyboard would cover them.
     override var canBecomeFirstResponder: Bool { window?.rootViewController?.presentedViewController == nil }
-    override var inputAccessoryView: UIView? { KeyBar.shared }
+    override var inputAccessoryView: UIView? { KeyBar.sharedIfReady }
 
     /// The user closed the keyboard: other terminals do not open it.
     private static var isKeyboardClosed = false

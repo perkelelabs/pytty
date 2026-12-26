@@ -213,6 +213,59 @@ final class AppModel {
         refresh()
     }
 
+    func move(_ tab: Core.Tab, to index: Int) {
+        guard let core else { return }
+        _ = pytty_app_move_tab(core.handle, tab.id, window, index)
+        core.poll()
+        refresh()
+    }
+
+    func move(_ tab: Core.Tab, to space: Core.Space) {
+        guard let core else { return }
+        _ = pytty_app_move_tab_to_space(core.handle, tab.id, space.id)
+        core.poll()
+        refresh()
+    }
+
+    func canMove(_ tab: Core.Tab, to space: Core.Space) -> Bool {
+        guard let core else { return false }
+        guard let reason = pytty_app_move_tab_to_space_unavailable(core.handle, tab.id, space.id) else {
+            return true
+        }
+        pytty_string_free(reason)
+        return false
+    }
+
+    func rename(_ tab: Core.Tab, to title: String) {
+        guard let core else { return }
+        _ = pytty_app_set_tab_title(core.handle, tab.id, title)
+        core.poll()
+        refresh()
+    }
+
+    func move(_ space: Core.Space, by delta: Int) {
+        guard let core else { return }
+        _ = pytty_app_move_space_by(core.handle, space.id, Int32(delta))
+        core.poll()
+        refresh()
+    }
+
+    func canMove(_ space: Core.Space, by delta: Int) -> Bool {
+        guard let core else { return false }
+        guard let reason = pytty_app_move_space_unavailable(core.handle, space.id, Int32(delta)) else {
+            return true
+        }
+        pytty_string_free(reason)
+        return false
+    }
+
+    func undoClose() {
+        guard let core, let pane = activeTab?.pane else { return }
+        _ = core.perform("undo_close", pane: pane)
+        core.poll()
+        refresh()
+    }
+
     /// The name, the login or the devices of the tailnet changed.
     func networkChanged(_ status: Tailnet.Status) { core?.setNetwork(status) }
 

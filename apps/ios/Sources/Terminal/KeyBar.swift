@@ -3,8 +3,28 @@ import UIKit
 
 /// The row above the keyboard with the keys that a phone keyboard does not have.
 final class KeyBar: UIInputView {
+    private static var instance: KeyBar?
+    private static var isInitializing = false
+
     /// One for all terminals: it stays where it is when another one gets the keyboard.
-    static let shared = KeyBar()
+    /// Avoids Swift's `dispatch_once` because iOS 27's `UIInputView.init` can re-enter
+    /// `TerminalView.inputAccessoryView` while constructing `UITextEffectsWindow`.
+    static var shared: KeyBar {
+        if let instance { return instance }
+        isInitializing = true
+        let bar = KeyBar()
+        isInitializing = false
+        instance = bar
+        return bar
+    }
+
+    /// Returns the shared bar, or nil if UIKit re-entered `inputAccessoryView` while
+    /// `KeyBar.init()` is still running.
+    static var sharedIfReady: KeyBar? {
+        if let instance { return instance }
+        guard !isInitializing else { return nil }
+        return shared
+    }
 
     weak var terminal: TerminalView? {
         didSet { paste.target = terminal }
