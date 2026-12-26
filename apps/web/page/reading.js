@@ -41,7 +41,7 @@ export function toggleReading() {
 
 function load() {
   loading ??= new Promise((done, fail) => {
-    const style = el("link", { rel: "stylesheet", href: "read.css", onload: done, onerror: fail });
+    const style = el("link", { rel: "stylesheet", href: new URL("read.css", import.meta.url).href, onload: done, onerror: fail });
     document.head.append(style);
   }).then(() => import("./read.js")).then((module) => { code = module; showReading(); }).catch((error) => {
     loading = null;
@@ -113,7 +113,7 @@ export function readSent(pane, text) { open.get(pane)?.view.sent(text); }
 
 /** Jumps between the messages of the user. `false`: the terminal shows. */
 export function readJump(way) {
-  const view = readsNow() && open.get(S.focus)?.view;
+  const view = readsNow() ? open.get(S.focus)?.view : null;
   view?.jump(way);
   return !!view;
 }

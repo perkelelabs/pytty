@@ -1,12 +1,13 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3
 """A false coding agent: it writes its log and draws its screen like the one whose name it has
-(claude, codex or agy). `--mb 50` starts with a log of that size."""
+(claude, codex or agy). `--mb 50` starts with a log of that size. `--hidden`: Codex does not tell its conversation."""
 import json
 import os
 import select
 import shutil
 import sys
 import termios
+import textwrap
 import time
 import tty
 import uuid
@@ -98,7 +99,7 @@ class Log:
                 "agent": lambda: {"type": "AgentMessage", "content": [{"type": "Text", "text": of["text"]}]},
                 "thought": lambda: {"type": "Reasoning", "summary_text": [of["text"]]},
                 "tool": lambda: None,
-                "result": lambda: {"type": "CommandExecution", "id": of["id"], "command": of["about"], "aggregated_output": of["text"], "exit_code": int(of.get("error", False))},
+                "result": lambda: {"type": "CommandExecution", "id": of["id"], "command": ["sh", "-lc", of.get("about", "cat notes/tomatoes.md")], "aggregated_output": of["text"], "exit_code": int(of.get("error", False))},
             }[kind]()
             return [{"timestamp": at, "type": "event_msg", "payload": {"type": "item_completed", "item": item}}] if item else []
         self.step += 1
@@ -152,10 +153,10 @@ def main():
     rows = ["Tomatoes", "", SAID, ""]
     text = ""
     sign = "›" if NAME == "codex" else "❯" if NAME == "claude" else ">"
-    status = {"claude": "5h 12% resets in 3h31m", "agy": "gemini:5h ▉▉ 81% ↻1h02m",
-              "codex": f"gpt-6 high · {log.id}"}[NAME]
     print(f"\x1b]0;{NAME} in the garden\x07", end="")
     while True:
+        status = {"claude": "5h 12% resets in 3h31m", "agy": "gemini:5h ▉▉ 81% ↻1h02m",
+                  "codex": "gpt-6 high" if "--hidden" in sys.argv else f"gpt-6 high · {log.id}"}[NAME]
         draw(rows, ["─" * 30, f"{sign} {text}", "─" * 30, status])
         data = key()
         for char in data:
@@ -179,7 +180,7 @@ def main():
         if said == "strange":
             draw(rows, ["Something that no page knows", "Press y to go on"])
             log.status("waiting")
-            while key() != "y":
+            while "y" not in key():
                 pass
         log.status("busy")
         for number in range(5 if said == "work" else 1):
@@ -201,7 +202,10 @@ def ask(log, rows, sign):
     at = 0
     log.status("waiting")
     while True:
-        lines = [f" {sign if i == at else ' '} {i + 1}. {choice}" for i, choice in enumerate(choices)]
+        # The agents break their rows themselves, and go on below the text.
+        width = shutil.get_terminal_size().columns - 1
+        lines = [line for i, choice in enumerate(choices) for line in textwrap.wrap(
+            f" {sign if i == at else ' '} {i + 1}. {choice}", width, subsequent_indent="      ", drop_whitespace=True)]
         draw(rows, ["─" * 30, " Bash command", "", "   water --plant tomato --litres 2", "", " Do you want to proceed?", *lines, "", " Esc to cancel"])
         data = key()
         # The keys can come together.

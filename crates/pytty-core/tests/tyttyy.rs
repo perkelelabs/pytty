@@ -9,9 +9,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use pytty_core::{
-    Action, Config, Direction, FileToSend, GridSize, HostConfig, MachineLink, Notify, OwnMachine,
-    ProgramState, Session, SessionConfig, SpawnOptions, TabMoveState, Unavailable, Workspace,
-    WorkspaceEvent,
+    Action, Config, Direction, FileToSend, GridSize, HostConfig, MachineLink, Mods, MouseAction,
+    MouseButton, MouseEvent, Notify, OwnMachine, ProgramState, Session, SessionConfig,
+    SpawnOptions, TabMoveState, Unavailable, Workspace, WorkspaceEvent,
 };
 use pytty_pty::PtySize;
 use pytty_pty::tyttyy::{Role, TyttyyConnection};
@@ -980,6 +980,80 @@ fn tyttyy_reconnect_restores_client_size_when_server_resized() {
         );
         thread::sleep(Duration::from_millis(25));
     }
+}
+
+#[test]
+fn input_after_a_pause_takes_the_size_back_from_another_client() {
+    let Ok(bin) = find_tyttyy_bin() else {
+        eprintln!("skipping: tyttyy binary not present");
+        return;
+    };
+    let _state = TempState::new("input-size");
+    let serve = || TyttyyConnection::connect("local", vec![bin.clone(), "serve".into()]).unwrap();
+    let cfg = SessionConfig {
+        size: GridSize::new(110, 40),
+        command: vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            "printf '\\033[?1000h'; echo SIZE_READY; while read -r l; do echo \"GOT:$l:$(stty size)\"; done".into(),
+        ],
+        tyttyy: Some(serve()),
+        ..SessionConfig::default()
+    };
+    let desktop = Session::spawn(cfg, Arc::new(|| {})).unwrap();
+    wait_for_text(&desktop, "SIZE_READY", Duration::from_secs(5));
+    desktop.focus(true);
+    let (_host, sid) = desktop.tyttyy_identity().expect("expected tyttyy identity");
+
+    let phone = serve();
+    let pty = phone.attach(&sid, Role::Writer, 0, false, false).unwrap();
+    let take = |rows| {
+        let size = PtySize {
+            cols: 50,
+            rows,
+            cell_width: 0,
+            cell_height: 0,
+        };
+        pty.master.resize(size).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !phone
+            .sessions()
+            .unwrap()
+            .iter()
+            .any(|s| s.id == sid && s.size == size)
+        {
+            assert!(Instant::now() < deadline, "the phone did not get its size");
+            thread::sleep(Duration::from_millis(25));
+        }
+    };
+
+    take(20);
+    thread::sleep(Duration::from_millis(1100));
+    desktop.write(b"one\n");
+    wait_for_text(&desktop, "GOT:one:40 110", Duration::from_secs(5));
+
+    // A click for the program is input too, and is sent with the terminal locked.
+    take(22);
+    thread::sleep(Duration::from_millis(1100));
+    let click = MouseEvent {
+        action: MouseAction::Press,
+        button: Some(MouseButton::Left),
+        mods: Mods::empty(),
+        x: 1.0,
+        y: 1.0,
+    };
+    desktop.mouse(&click).unwrap();
+    desktop.write(b"click\n");
+    wait_for_text(&desktop, "click:40 110", Duration::from_secs(5));
+
+    // Input that goes on, and input to a pane that the user does not look at, leave the size.
+    take(21);
+    desktop.write(b"two\n");
+    wait_for_text(&desktop, "GOT:two:21 50", Duration::from_secs(5));
+    desktop.focus(false);
+    thread::sleep(Duration::from_millis(1100));
+    desktop.write(b"three\n");
+    wait_for_text(&desktop, "GOT:three:21 50", Duration::from_secs(5));
 }
 
 /// A program that writes what it gets to a file, and asks for the cursor, the kind of the

@@ -1,9 +1,10 @@
 import PyTTYCore
 import UIKit
+import UniformTypeIdentifiers
 
 /// One terminal: a view whose `CAMetalLayer` the renderer of the core draws into. Touches and
 /// keys go to the core, which owns all terminal behaviour.
-final class TerminalView: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIEditMenuInteractionDelegate {
+final class TerminalView: UIView, UIGestureRecognizerDelegate, UIEditMenuInteractionDelegate {
     let pane: UInt64
     private let core: Core
     private var surface: OpaquePointer?
@@ -11,19 +12,29 @@ final class TerminalView: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIEdi
     private var hasLink = false
     private var blinkTimer: Timer?
     private var blinkOn = true
-    private let bar = KeyBar()
     /// Control and Option of the key bar, for the next key.
     private var latched: UInt16 = 0
+    /// For `UITextInput` (TerminalInput.swift).
+    var input = TypedText()
+    var markedText = ""
+    var selection: Range<Int>?
+    var floating: CGPoint?
+    weak var inputDelegate: UITextInputDelegate?
+    lazy var tokenizer: UITextInputTokenizer = UITextInputStringTokenizer(textInput: self)
     private lazy var editMenu = UIEditMenuInteraction(delegate: self)
     private var scrollGlide: CADisplayLink?
     private var glideSpeed = 0.0
     private var autoscroll: Timer?
     private var pinchStep = 1.0
-    /// Text that needs a question before it is pasted.
-    var onUnsafePaste: ((String) -> Void)?
-    /// A finger moves sideways, to another tab: how far, how fast, and whether it left.
-    var onSwipe: ((_ distance: CGFloat, _ speed: CGFloat, _ ended: Bool) -> Void)?
-    private var isSwiping = false
+    /// Shows the terminal and changes nothing for the program: it is next to the page of the user.
+    var isPreview = false {
+        didSet {
+            readingShows()
+            guard isPreview != oldValue, let surface else { return }
+            pytty_surface_set_preview(surface, isPreview)
+            renderer.wake()
+        }
+    }
 
     override class var layerClass: AnyClass { CAMetalLayer.self }
     private var metalLayer: CAMetalLayer { layer as! CAMetalLayer }
@@ -39,7 +50,6 @@ final class TerminalView: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIEdi
         metalLayer.contentsGravity = .topLeft
         metalLayer.contentsScale = scale
         clipsToBounds = true
-        bar.terminal = self
         let center = NotificationCenter.default
         center.addObserver(self, selector: #selector(stopDrawing), name: UIApplication.didEnterBackgroundNotification, object: nil)
         center.addObserver(self, selector: #selector(startDrawing), name: UIApplication.willEnterForegroundNotification, object: nil)
@@ -47,6 +57,7 @@ final class TerminalView: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIEdi
         accessibilityLabel = "Terminal"
         accessibilityTraits = .allowsDirectInteraction
 
+        pasteConfiguration = UIPasteConfiguration(acceptableTypeIdentifiers: [UTType.item.identifier, UTType.url.identifier, UTType.text.identifier])
         addInteraction(editMenu)
         addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped)))
         let pan = UIPanGestureRecognizer(target: self, action: #selector(panned))
@@ -59,18 +70,92 @@ final class TerminalView: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIEdi
         addGestureRecognizer(UIPinchGestureRecognizer(target: self, action: #selector(pinched)))
     }
 
+    /// The text on the screen.
+    override var accessibilityValue: String? {
+        get {
+            guard let text = pytty_app_accessibility_text(core.handle, pane) else { return nil }
+            defer { pytty_accessibility_text_free(text) }
+            return text.pointee.text.map { String(cString: $0) }
+        }
+        set {}
+    }
+
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("not supported") }
 
     /// The pane closed: frees the renderer.
     func teardown() {
         NotifyRouter.shared.unregister(pane: pane)
+        reading?.close()
+        reading = nil
+        isClosed = true
         renderer.detach(freeing: surface, layer: layer)
         surface = nil
         blinkTimer?.invalidate()
         autoscroll?.invalidate()
         scrollGlide?.invalidate()
         removeFromSuperview()
+    }
+
+    // MARK: The conversation of the agent
+
+    /// Over the terminal, also while it is hidden because it is not certain. Not inside: for iOS a
+    /// view with text input has no parts.
+    private(set) var reading: ReadView?
+    /// The conversation shows, and not the terminal.
+    var isReading: Bool { reading?.isHidden == false }
+    private(set) var isClosed = false
+    /// For a conversation that can still turn out not to be certain.
+    private var tookKeyboardAway = false
+
+    /// Shows the conversation of the agent `name`; nil: the terminal.
+    func read(_ name: String?) {
+        guard reading?.name != name else { return }
+        let hadKeyboard = hasKeyboard
+        reading?.close()
+        reading = nil
+        if let name {
+            let view = ReadView(name: name, pane: pane, core: core, terminal: self)
+            reading = view
+            placeReading()
+        }
+        readingShows()
+        // The way to a conversation is for reading: its keyboard opens with a tap on the field.
+        if hadKeyboard, isReading {
+            tookKeyboardAway = true
+            _ = super.resignFirstResponder()
+        }
+    }
+
+    override var frame: CGRect { didSet { placeReading() } }
+
+    override func didMoveToSuperview() {
+        super.didMoveToSuperview()
+        placeReading()
+    }
+
+    private func placeReading() {
+        guard let reading, let superview else { return }
+        reading.frame = frame
+        if reading.superview !== superview { superview.insertSubview(reading, aboveSubview: self) }
+    }
+
+    /// The view of the conversation knows (no longer) whether it has the right one.
+    func readingChanged() {
+        let hadKeyboard = hasKeyboard || (tookKeyboardAway && reading?.isSure == false)
+        tookKeyboardAway = false
+        readingShows()
+        if hadKeyboard, !hasKeyboard || (isReading && isFirstResponder) { _ = becomeFirstResponder() }
+        AppModel.shared.readingChanged()
+    }
+
+    private func readingShows() {
+        reading?.isHidden = reading?.isSure == false
+        reading?.isLive = !isPreview
+        reading?.accessibilityElementsHidden = isPreview
+        isAccessibilityElement = !isPreview && !isReading
+        accessibilityElementsHidden = !isAccessibilityElement
+        if KeyBar.shared.terminal === self { KeyBar.shared.isForReading = isReading }
     }
 
     // MARK: Surface
@@ -97,6 +182,7 @@ final class TerminalView: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIEdi
         } else {
             surface = pytty_surface_new(core.handle, pane, Unmanaged.passUnretained(metalLayer).toOpaque(),
                                         width, height, Float(scale))
+            if let surface { pytty_surface_set_preview(surface, isPreview) }
             if UIApplication.shared.applicationState != .background { renderer.setSurface(surface) }
         }
         renderer.wake()
@@ -124,7 +210,10 @@ final class TerminalView: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIEdi
         renderer.wake()
     }
 
-    func outputDidChange() { updateBlink() }
+    func outputDidChange() {
+        updateBlink()
+        reading?.screenChanged()
+    }
 
     private var metrics: PyTTYSurfaceMetrics? {
         surface.map { pytty_surface_metrics($0) }.flatMap { $0.cell_height > 0 ? $0 : nil }
@@ -156,15 +245,37 @@ final class TerminalView: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIEdi
 
     /// Not under the settings: the keyboard would cover them.
     override var canBecomeFirstResponder: Bool { window?.rootViewController?.presentedViewController == nil }
-    override var inputAccessoryView: UIView? { bar }
+    override var inputAccessoryView: UIView? { KeyBar.shared }
+
+    /// The user closed the keyboard: other terminals do not open it.
+    private static var isKeyboardClosed = false
+    static var wantsKeyboard: Bool { !isKeyboardClosed }
+    var hasKeyboard: Bool { isFirstResponder || reading?.field.isFirstResponder == true }
 
     override func becomeFirstResponder() -> Bool {
+        if isReading { return reading?.field.becomeFirstResponder() ?? false }
         let ok = super.becomeFirstResponder()
         if ok {
-            pytty_app_focus_pane(core.handle, pane)
+            tookKeyboard()
             updateBlink()
         }
         return ok
+    }
+
+    func tookKeyboard() {
+        Self.isKeyboardClosed = false
+        KeyBar.shared.terminal = self
+        KeyBar.shared.isForReading = isReading
+        KeyBar.shared.show(mods: latched)
+        focus()
+    }
+
+    func focus() { pytty_app_focus_pane(core.handle, pane) }
+
+    func hideKeyboard(byUser: Bool = false) {
+        if byUser { Self.isKeyboardClosed = true }
+        _ = reading?.field.resignFirstResponder()
+        _ = resignFirstResponder()
     }
 
     override func resignFirstResponder() -> Bool {
@@ -183,30 +294,55 @@ final class TerminalView: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIEdi
     var inlinePredictionType: UITextInlinePredictionType { get { .no } set {} }
     var keyboardType: UIKeyboardType { get { .default } set {} }
 
-    func insertText(_ text: String) {
-        if text == "\n" { return press(Key.enter) }
-        if text == "\t" { return press(Key.tab) }
-        guard latched != 0, text.count == 1, let character = text.first else {
-            send(Key.none, text: text)
-            return
-        }
-        // Control and a letter: the core needs the physical key.
-        press(Key.code(of: character), text: text, unshifted: character)
+    var isLatched: Bool { latched != 0 }
+
+    func type(_ text: String) { send(Key.none, text: text) }
+
+    /// Text that is a key: Return, Tab, and a letter after Control or Option of the row.
+    func typeKey(_ text: String) {
+        if text == "\n" { return tap(Key.enter) }
+        if text == "\t" { return tap(Key.tab) }
+        guard isLatched, text.count == 1, let character = text.first else { return type(text) }
+        // The core needs the physical key.
+        tap(Key.code(of: character), text: text, unshifted: character)
     }
 
-    func deleteBackward() { press(Key.backspace) }
+    func showPreedit(_ text: String) {
+        pytty_app_set_preedit(core.handle, pane, text, text.utf8.count)
+        renderer.wake()
+    }
+
+    var cursorFrame: CGRect {
+        guard let metrics else { return .zero }
+        return CGRect(x: Double(metrics.cursor_x) / scale, y: Double(metrics.cursor_y) / scale,
+                      width: Double(metrics.cell_width) / scale, height: Double(metrics.cell_height) / scale)
+    }
+
+    private func showMods() {
+        KeyBar.shared.show(mods: latched)
+        reading?.keys.show(mods: latched)
+    }
 
     func toggle(_ modifier: Int32) {
         latched ^= UInt16(modifier)
-        bar.show(mods: latched)
+        showMods()
     }
 
-    /// A key of the key bar or the phone keyboard, with the modifiers that wait for it.
-    func press(_ code: UInt16, mods: UInt16 = 0, text: String? = nil, unshifted: Character? = nil) {
+    /// Text of the row.
+    func insert(_ text: String) { isReading && !isLatched ? reading?.insert(text) : insertText(text) }
+
+    /// A key of the row.
+    func press(_ code: UInt16, mods: UInt16 = 0) {
+        forgetText()
+        tap(code, mods: mods)
+    }
+
+    /// A key with the modifiers that wait for it.
+    func tap(_ code: UInt16, mods: UInt16 = 0, text: String? = nil, unshifted: Character? = nil) {
         let mods = mods | latched
         if latched != 0 {
             latched = 0
-            bar.show(mods: 0)
+            showMods()
         }
         send(code, mods: mods, text: text, unshifted: unshifted)
         send(code, mods: mods, action: PY_TTY_KEY_ACTION_RELEASE)
@@ -227,6 +363,16 @@ final class TerminalView: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIEdi
         }
     }
 
+    /// UIKit has no Command V of its own for a text input like this.
+    override var keyCommands: [UIKeyCommand]? {
+        let paste = UIKeyCommand(title: "Paste", action: #selector(paste(_:)), input: "v", modifierFlags: .command)
+        paste.wantsPriorityOverSystemBehavior = true
+        return [paste]
+    }
+
+    private var keyRepeat: Task<Void, Never>?
+    private var heldKey: UIKeyboardHIDUsage?
+
     // Hardware keyboards: keys without text, and keys with Control, Option or Command. The rest
     // goes to the input system, which knows the layout and the dead keys.
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
@@ -234,24 +380,60 @@ final class TerminalView: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIEdi
         if !rest.isEmpty { super.pressesBegan(rest, with: event) }
     }
 
+    override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        stopRepeat()
+        super.pressesCancelled(presses, with: event)
+    }
+
     override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         let rest = presses.filter { !handle($0, PY_TTY_KEY_ACTION_RELEASE) }
         if !rest.isEmpty { super.pressesEnded(rest, with: event) }
     }
 
+    /// iOS repeats only the keys that it handles itself.
+    private func startRepeat(of key: UIKeyboardHIDUsage, _ send: @escaping @MainActor () -> Void) {
+        heldKey = key
+        keyRepeat = Task { [weak self] in
+            var wait = Duration.milliseconds(400)
+            while (try? await Task.sleep(for: wait)) != nil, self?.isFirstResponder == true {
+                send()
+                wait = .milliseconds(40)
+            }
+        }
+    }
+
+    private func stopRepeat() {
+        keyRepeat?.cancel()
+        (keyRepeat, heldKey) = (nil, nil)
+    }
+
     private func handle(_ press: UIPress, _ action: PyTTYKeyAction) -> Bool {
         guard let key = press.key else { return false }
+        if action == PY_TTY_KEY_ACTION_PRESS || key.keyCode == heldKey { stopRepeat() }
         let mods = Key.modifiers(key.modifierFlags)
         if let code = Key.code(of: key.keyCode) {
+            if action == PY_TTY_KEY_ACTION_PRESS { forgetText() }
             send(code, mods: mods, action: action)
+            if action == PY_TTY_KEY_ACTION_PRESS {
+                startRepeat(of: key.keyCode) { [weak self] in self?.send(code, mods: mods, action: PY_TTY_KEY_ACTION_REPEAT) }
+            }
             return true
         }
         guard !key.modifierFlags.isDisjoint(with: [.control, .command]),
               let character = key.charactersIgnoringModifiers.first else { return false }
+        // The Paste of the system needs no permission.
+        if character == "v", key.modifierFlags.intersection([.control, .command, .alternate, .shift]) == .command { return false }
         let code = Key.code(of: character)
         guard code != Key.none else { return false }
+        if action == PY_TTY_KEY_ACTION_PRESS { forgetText() }
         // The system keeps the Command shortcuts that the core does not know.
-        return send(code, mods: mods, text: nil, unshifted: character, action: action)
+        let isTaken = send(code, mods: mods, text: nil, unshifted: character, action: action)
+        if isTaken, action == PY_TTY_KEY_ACTION_PRESS, !key.modifierFlags.contains(.command) {
+            startRepeat(of: key.keyCode) { [weak self] in
+                self?.send(code, mods: mods, text: nil, unshifted: character, action: PY_TTY_KEY_ACTION_REPEAT)
+            }
+        }
+        return isTaken
     }
 
     // MARK: Touch
@@ -269,28 +451,41 @@ final class TerminalView: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIEdi
         return outcome
     }
 
+    /// A finger is larger than a letter: also half a cell around it.
+    private func around(_ p: (x: Float, y: Float)) -> [(x: Float, y: Float)] {
+        guard let metrics else { return [p] }
+        let x = Float(metrics.cell_width) / 2, y = Float(metrics.cell_height) / 2
+        return [p, (p.x, p.y - y), (p.x, p.y + y), (p.x - x, p.y), (p.x + x, p.y)]
+    }
+
+    private func link(at location: CGPoint) -> String? {
+        for p in around(point(location)) {
+            guard let link = pytty_app_link_at(core.handle, pane, p.x, p.y) else { continue }
+            defer { pytty_string_free(link) }
+            return String(cString: link)
+        }
+        return nil
+    }
+
     @objc private func tapped(_ tap: UITapGestureRecognizer) {
         stopGlide()
         let location = tap.location(in: self)
         let p = point(location)
-        if pytty_app_open_link(core.handle, pane, p.x, p.y) { return core.poll() }
+        for p in around(p) where pytty_app_open_link(core.handle, pane, p.x, p.y) { return core.poll() }
         if !isFirstResponder { _ = becomeFirstResponder() }
         mouse(PY_TTY_MOUSE_ACTION_PRESS, at: location)
         mouse(PY_TTY_MOUSE_ACTION_RELEASE, at: location)
     }
 
+    /// Sideways is for the pages.
+    override func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
+        guard let pan = gesture as? UIPanGestureRecognizer, pan.view === self else { return super.gestureRecognizerShouldBegin(gesture) }
+        let speed = pan.velocity(in: self)
+        return abs(speed.y) >= abs(speed.x)
+    }
+
     @objc private func panned(_ pan: UIPanGestureRecognizer) {
-        if pan.state == .began {
-            stopGlide()
-            let speed = pan.velocity(in: superview)
-            isSwiping = abs(speed.x) > 2 * abs(speed.y)
-        }
-        if isSwiping {
-            let ended = pan.state == .ended || pan.state == .cancelled || pan.state == .failed
-            onSwipe?(pan.translation(in: superview).x, pan.state == .ended ? pan.velocity(in: superview).x : 0, ended)
-            if ended { isSwiping = false }
-            return
-        }
+        if pan.state == .began { stopGlide() }
         guard let cell = metrics.map({ Double($0.cell_height) / scale }) else { return }
         switch pan.state {
         case .changed:
@@ -337,7 +532,7 @@ final class TerminalView: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIEdi
             autoscroll?.invalidate()
             autoscroll = nil
             mouse(PY_TTY_MOUSE_ACTION_RELEASE, at: location)
-            editMenu.presentEditMenu(with: UIEditMenuConfiguration(identifier: nil, sourcePoint: location))
+            editMenu.presentEditMenu(with: UIEditMenuConfiguration(identifier: link(at: location) as NSString?, sourcePoint: location))
         default: break
         }
     }
@@ -372,16 +567,23 @@ final class TerminalView: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIEdi
 
     func editMenuInteraction(_ interaction: UIEditMenuInteraction, menuFor configuration: UIEditMenuConfiguration,
                              suggestedActions: [UIMenuElement]) -> UIMenu? {
-        var items: [UIAction] = []
-        if pytty_app_has_selection(core.handle, pane) {
-            items.append(UIAction(title: "Copy") { [weak self] _ in self?.copy(nil) })
-        }
-        items.append(UIAction(title: "Paste") { [weak self] _ in self?.pasteFromClipboard() })
-        items.append(UIAction(title: "Select All") { [weak self] _ in
-            guard let self else { return }
-            self.core.perform("select_all", pane: self.pane)
-        })
-        return UIMenu(children: items)
+        // The Copy, Paste and Select All of the system: its Paste needs no permission.
+        guard let link = configuration.identifier as? String else { return UIMenu(children: suggestedActions) }
+        let point = configuration.sourcePoint
+        return UIMenu(children: [
+            UIAction(title: "Open Link") { [weak self] _ in
+                guard let self else { return }
+                for p in around(self.point(point)) where pytty_app_open_link(core.handle, pane, p.x, p.y) { return core.poll() }
+            },
+            UIAction(title: "Copy Link") { _ in UIPasteboard.general.string = link },
+            UIAction(title: "Share") { [weak self] _ in
+                guard let self else { return }
+                let sheet = UIActivityViewController(activityItems: [URL(string: link) ?? link], applicationActivities: nil)
+                sheet.popoverPresentationController?.sourceView = self
+                sheet.popoverPresentationController?.sourceRect = CGRect(origin: point, size: .zero)
+                window?.rootViewController?.present(sheet, animated: true)
+            },
+        ] + suggestedActions)
     }
 
     // MARK: Clipboard
@@ -389,10 +591,14 @@ final class TerminalView: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIEdi
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
         switch action {
         case #selector(copy(_:)): pytty_app_has_selection(core.handle, pane)
-        case #selector(paste(_:)): UIPasteboard.general.hasStrings
+        // The number asks nobody, as opposed to the content.
+        case #selector(paste(_:)): UIPasteboard.general.numberOfItems > 0
+        case #selector(selectAll(_:)): true
         default: false
         }
     }
+
+    override func selectAll(_ sender: Any?) { core.perform("select_all", pane: pane) }
 
     override func copy(_ sender: Any?) {
         guard let text = pytty_app_selection_text(core.handle, pane) else { return }
@@ -400,11 +606,22 @@ final class TerminalView: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIEdi
         pytty_string_free(text)
     }
 
+    /// From the edit menu, the iOS keyboard and Command V: iOS knows that the user wants it.
     override func paste(_ sender: Any?) { pasteFromClipboard() }
 
+    /// From the key of the row.
+    override func paste(itemProviders: [NSItemProvider]) { AppModel.shared.paste(itemProviders, pane: pane) }
+
+    override func canPaste(_ itemProviders: [NSItemProvider]) -> Bool { !itemProviders.isEmpty }
+
+    /// iOS can ask the user first. After a no there is no item, or it does not load.
     func pasteFromClipboard() {
-        guard let text = UIPasteboard.general.string, !text.isEmpty else { return }
-        if !core.paste(text, pane: pane) { onUnsafePaste?(text) }
+        let clipboard = UIPasteboard.general
+        let isEmpty = clipboard.numberOfItems == 0
+        let items = clipboard.itemProviders
+        guard items.isEmpty else { return AppModel.shared.paste(items, pane: pane) }
+        AppModel.shared.problem = isEmpty ? "The clipboard is empty."
+            : "iOS did not let PyTTY read the clipboard. Allow it in the iOS settings of PyTTY, at Paste from Other Apps."
     }
 }
 

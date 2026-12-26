@@ -43,6 +43,7 @@ final class Tailnet: NSObject {
     var isRunning: Bool { status.state == "Running" }
 
     @ObservationIgnored private var isStarted = false
+    @ObservationIgnored private var network: Task<Void, Never>?
     @ObservationIgnored private var page: ASWebAuthenticationSession?
 
     /// The keys of the device. Only this app can read the folder, and a backup must not have it:
@@ -72,6 +73,18 @@ final class Tailnet: NSObject {
         tailnet_start(directory.path, Preferences.deviceName, control, log, Self.changed)
         tailnet_listen(TerminalServer.port, pytty_device_allowed, TerminalServer.accept)
         tailnet_listen(9091, pytty_device_allowed, Self.accept)
+        network = Task { [weak self] in
+            var old: NWPath?
+            for await path in NWPathMonitor() {
+                // A VPN is not what carries the packets of the tailnet.
+                if path != old, path.status == .satisfied,
+                   let interface = path.availableInterfaces.first(where: { $0.type != .other && $0.type != .loopback }) {
+                    tailnet_network(interface.name)
+                    if self?.isRunning == true { AppModel.shared.reconnect() }
+                }
+                old = path
+            }
+        }
     }
 
     /// Runs on a thread of Go.

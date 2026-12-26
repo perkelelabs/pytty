@@ -39,6 +39,7 @@ import (
 	"tailscale.com/envknob"
 	"tailscale.com/ipn"
 	"tailscale.com/ipn/ipnstate"
+	"tailscale.com/net/netmon"
 	"tailscale.com/net/socks5"
 	"tailscale.com/tailcfg"
 	"tailscale.com/tsnet"
@@ -246,6 +247,16 @@ func tailnet_wake(sleptLong C.int) {
 		endConns()
 	}
 	proxy.reopen()
+	rebind()
+}
+
+//export tailnet_network
+func tailnet_network(name *C.text) {
+	netmon.UpdateLastKnownDefaultRouteInterface(goString(name))
+	rebind()
+}
+
+func rebind() {
 	with(func(context.Context) error {
 		server.Sys().NetMon.Get().InjectEvent()
 		magic := server.Sys().MagicSock.Get()
@@ -261,6 +272,10 @@ func tailnet_dial(address *C.text, timeoutMS C.int, reason **C.char) C.int {
 	if err != nil {
 		if reason != nil {
 			*reason = C.CString(err.Error())
+		}
+		// The network stack of tsnet has no error value for it.
+		if strings.Contains(err.Error(), "connection was refused") || errors.Is(err, syscall.ECONNREFUSED) {
+			return -C.int(syscall.ECONNREFUSED)
 		}
 		return -1
 	}

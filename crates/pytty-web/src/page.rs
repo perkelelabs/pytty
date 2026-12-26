@@ -1,10 +1,10 @@
 //! The files of the page, and the fonts of this computer for text that the page has no font for.
 
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::io;
 use std::net::TcpStream;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
-use std::time::UNIX_EPOCH;
 
 use crate::http::{Request, respond};
 
@@ -29,6 +29,27 @@ fn file(folder: &Path, path: &str) -> Option<PathBuf> {
     path.components()
         .all(|c| matches!(c, Component::Normal(_)))
         .then(|| folder.join(path))
+}
+
+/// Whether the path has the hash of the contents in it (`pytty-web-bindgen pack`).
+fn is_hashed(path: &str) -> bool {
+    let folder = path.trim_start_matches('/').split('/').next();
+    let hash = folder.and_then(|folder| folder.rsplit_once('-'));
+    hash.is_some_and(|(_, hash)| hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// The packed file next to `path` in the best way that the browser knows.
+fn packed(path: &Path, accepted: &str) -> Option<(PathBuf, &'static str)> {
+    let knows = |name| {
+        accepted
+            .split(',')
+            .any(|e| e.split(';').next().map(str::trim) == Some(name))
+    };
+    [("br", "br"), ("gzip", "gz")]
+        .into_iter()
+        .filter(|(name, _)| knows(name))
+        .map(|(name, end)| (PathBuf::from(format!("{}.{end}", path.display())), name))
+        .find(|(file, _)| file.is_file())
 }
 
 /// The font file that fontconfig gives for a pattern of the request: `family` with `style`, or a
@@ -68,26 +89,19 @@ pub fn serve(stream: &TcpStream, request: &Request, folder: &Path) -> io::Result
         "/font" => font(request),
         path => file(folder, path),
     };
-    let found = path.and_then(|path| {
-        let packed = PathBuf::from(format!("{}.gz", path.display()));
-        let zip = request
-            .header("accept-encoding")
-            .is_some_and(|e| e.contains("gzip"))
-            && packed.is_file();
-        let source = if zip { packed } else { path.clone() };
-        let info = source.metadata().ok().filter(|i| i.is_file())?;
-        let time = info.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
-        let tag = format!("\"{:x}-{:x}\"", time.as_nanos(), info.len());
-        Some((path, source, tag, zip))
-    });
-    let Some((path, source, tag, zip)) = found else {
+    let Some(path) = path.filter(|path| path.is_file()) else {
         return respond(stream, "404 Not Found", &[], b"");
     };
-    // The browser asks each time if its copy is the current one. Not for the icons: they would be
-    // away while it asks, or when the page draws one without a connection.
-    let cache = match request.path.starts_with("/icons/") {
-        true => "private, max-age=604800",
-        false => "no-cache",
+    let accepted = request.header("accept-encoding").unwrap_or("");
+    let packed = packed(&path, accepted);
+    let body = std::fs::read(packed.as_ref().map_or(&path, |(file, _)| file))?;
+    let mut hasher = DefaultHasher::new();
+    body.hash(&mut hasher);
+    let tag = format!("\"{:016x}\"", hasher.finish());
+    let cache = match request.path.as_str() {
+        path if is_hashed(path) => "private, max-age=31536000, immutable",
+        "/font" => "private, max-age=86400",
+        _ => "no-cache",
     };
     let mut headers = vec![
         ("Content-Type", kind(&path)),
@@ -98,10 +112,10 @@ pub fn serve(stream: &TcpStream, request: &Request, folder: &Path) -> io::Result
     if request.header("if-none-match") == Some(&tag) {
         return respond(stream, "304 Not Modified", &headers, b"");
     }
-    if zip {
-        headers.push(("Content-Encoding", "gzip"));
+    if let Some((_, name)) = packed {
+        headers.push(("Content-Encoding", name));
     }
-    respond(stream, "200 OK", &headers, &std::fs::read(source)?)
+    respond(stream, "200 OK", &headers, &body)
 }
 
 #[cfg(test)]
@@ -119,5 +133,27 @@ mod tests {
         for path in ["/../etc/passwd", "//etc/passwd", "/a/../../b", "etc"] {
             assert_eq!(file(folder, path), None, "{path}");
         }
+    }
+
+    #[test]
+    fn only_names_with_a_hash_stay_forever() {
+        assert!(is_hashed("/page-0123456789abcdef/main.js"));
+        for path in ["/", "/sw.js", "/icon-512.png", "/page-1/main.js", "/font"] {
+            assert!(!is_hashed(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_browser_gets_what_it_can_unpack() {
+        let folder = std::env::temp_dir().join(format!("pytty-page-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        for name in ["a.js", "a.js.br", "a.js.gz"] {
+            std::fs::write(folder.join(name), name).unwrap();
+        }
+        let found = |accepted| packed(&folder.join("a.js"), accepted).map(|(_, name)| name);
+        assert_eq!(found("gzip, deflate, br, zstd"), Some("br"));
+        assert_eq!(found("gzip;q=1.0, deflate"), Some("gzip"));
+        assert_eq!(found(""), None);
+        std::fs::remove_dir_all(folder).unwrap();
     }
 }

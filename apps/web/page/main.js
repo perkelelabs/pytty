@@ -1,11 +1,12 @@
 // pytty in a browser: the state of the server's window, and everything around the panes.
 
 import { $, ask, closeMenu, dialog, el, icon, iconButton, menu, onDialogClosed, toast } from "./dom.js";
-import { connect, get, send } from "./link.js";
+import { connect, connected, get, send } from "./link.js";
 import * as panes from "./panes.js";
 import { focusInput, startInput } from "./input.js";
 import { keepDraft, paintTitle, showHand, startHand } from "./hand.js";
 import { showScroll } from "./scroll.js";
+import { update } from "./keep.js";
 import { copy, paste, readClipboard } from "./clipboard.js";
 import { agentOf, readAgain, readNews, reads, showReading, toggleReading } from "./reading.js";
 
@@ -19,14 +20,33 @@ export const isHand = () => phone.matches;
 export const run = (id, pane = S.focus) => (id === "paste" ? paste(pane) : send("do", { id, pane }));
 export const go = (pane) => { send("go", { pane }); closeDrawer(); focusInput(); };
 
+/** What the next visit can start with, before the server says anything. */
+function keep(key, value) {
+  try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* A private window has no room. */ }
+}
+function lastVisit(key) {
+  try { return JSON.parse(localStorage.getItem(key)); } catch { return null; }
+}
+
+let sentView = "";
 function sendView() {
   const area = $("area");
-  if (!S.look || !area.clientWidth) return;
+  if (!panes.ready || !S.look || !area.clientWidth) return;
+  const screen = `${innerWidth}x${visualViewport.height}`;
+  let size = { width: area.clientWidth, height: area.clientHeight };
+  if (S.layout) {
+    keep("view", { screen, size });
+  } else {
+    // The bars are not there yet: the terminals would get one size now and another one soon.
+    const last = lastVisit("view");
+    if (last?.screen !== screen) return;
+    ({ size } = last);
+  }
   const { cell, scale } = panes.view();
-  send("view", {
-    width: area.clientWidth, height: area.clientHeight, cell, scale, one: isHand(),
-    dark: matchMedia("(prefers-color-scheme: dark)").matches,
-  });
+  const view = { ...size, cell, scale, one: isHand(), dark: matchMedia("(prefers-color-scheme: dark)").matches };
+  if (!connected() || JSON.stringify(view) === sentView) return;
+  sentView = JSON.stringify(view);
+  send("view", view);
 }
 
 // Menus
@@ -429,8 +449,7 @@ const messages = {
   state({ state }) {
     if (S.server && state.server && state.server !== S.server) {
       // pytty started again, perhaps as another version with another page.
-      keepDraft();
-      location.reload();
+      renew();
       return;
     }
     Object.assign(S, state);
@@ -503,13 +522,13 @@ function colours() {
 function draw(changes) {
   if (!S.look || !S.layout) return;
   if (changes.look) {
+    keep("look", S.look);
     colours();
-    if (panes.useLook(S.look)) sendView();
+    panes.useLook(S.look);
   }
   const has = (...keys) => keys.some((key) => key in changes);
   if (has("tabs", "row", "sidebar", "focus", "machines", "agents", "new_agent", "layout")) drawTop();
   if (has("machines", "spaces", "agents", "sort", "sidebar", "focus", "look")) drawSidebar();
-  if (has("sidebar")) sendView();
   if (has("layout", "focus", "row", "look")) {
     const alive = new Set(S.row.map((place) => place.pane));
     panes.arrange({ ...S.layout, order: S.row.map((place) => place.pane) }, S.focus, {
@@ -522,6 +541,8 @@ function draw(changes) {
     showHand();
     showReading();
   }
+  // At the end: the bars above take room from the terminals.
+  sendView();
   if (has("focus", "server")) {
     sessionStorage.setItem("server", S.server);
     sessionStorage.setItem("pane", S.focus);
@@ -569,13 +590,26 @@ function fitSoon() {
   for (const time of [100, 350, 700]) setTimeout(fitKeyboard, time);
 }
 
+function reload() {
+  keepDraft();
+  location.reload();
+}
+
+/** Loads the page again, with the files that the server has now. */
+async function renew() {
+  await update().catch(() => {});
+  reload();
+}
+
 async function start() {
   onDialogClosed(focusInput);
   panes.onMeasured(sendView);
   startInput();
   startHand();
+  S.look = lastVisit("look");
+  if (S.look) colours();
   shape();
-  await panes.start();
+  const drawn = panes.start();
   connect({
     // After a sleep of the phone the page comes back to its pane, also when it was loaded again.
     place() {
@@ -585,7 +619,8 @@ async function start() {
     open() {
       $("lost").hidden = true;
       panes.forget();
-      if (S.look) sendView();
+      sentView = "";
+      sendView();
       readAgain();
       if (document.hasFocus()) send("focus");
     },
@@ -607,6 +642,11 @@ async function start() {
   addEventListener("pointerdown", () => {
     if (globalThis.Notification?.permission === "default") Notification.requestPermission();
   }, { once: true });
+  await drawn;
+  if (S.look) { panes.useLook(S.look); draw(S); sendView(); panes.warm(); }
+  // Not at the same time: the browser would load the fonts two times.
+  await panes.styled;
+  if (await update().catch((error) => console.warn("no copy of the page:", error))) reload();
 }
 
 start().catch((error) => {

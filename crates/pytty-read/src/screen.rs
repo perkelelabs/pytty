@@ -116,19 +116,16 @@ pub fn limits(screen: &str) -> Vec<Value> {
 }
 
 /// The conversation that the status line of Codex names, with `thread-id` in it. On a narrow
-/// screen the line has several rows and can break after each `-` of the id.
+/// screen the line has several rows, and can break after a `-` of the id or anywhere in it.
 pub fn codex_conversation(screen: &str) -> Option<String> {
     let mut rows: Vec<&str> = screen.trim_end().lines().rev().take(STATUS_ROWS).collect();
     rows.reverse();
-    let mut line = String::new();
-    for row in rows {
-        if !line.ends_with('-') {
-            line.push(' ');
-        }
-        line.push_str(row.trim());
-    }
-    let mut words = line.rsplit(|c: char| !c.is_ascii_alphanumeric() && c != '-');
-    words.find(|word| is_id(word)).map(str::to_owned)
+    let rows: Vec<&str> = rows.iter().map(|row| row.trim()).collect();
+    let find = |line: &str| {
+        let mut words = line.rsplit(|c: char| !c.is_ascii_alphanumeric() && c != '-');
+        words.find(|word| is_id(word)).map(str::to_owned)
+    };
+    find(&rows.join(" ").replace("- ", "-")).or_else(|| find(&rows.concat()))
 }
 
 /// A UUID of version 7, as Codex makes them.
@@ -203,8 +200,8 @@ fn numbered(row: &str) -> Option<(bool, usize, &str, usize)> {
 }
 
 /// The question at the end of the screen. `None` also when there is one that this cannot read
-/// surely, such as one with several answers to tick.
-pub fn question(screen: &str) -> Option<Question> {
+/// surely, such as one with several answers to tick. `columns` is the width of the terminal.
+pub fn question(screen: &str, columns: usize) -> Option<Question> {
     let rows: Vec<&str> = screen.trim_end().lines().map(inner).collect();
     let first = rows
         .iter()
@@ -218,7 +215,9 @@ pub fn question(screen: &str) -> Option<Question> {
     let mut column = 0;
     let mut after = 0;
     let mut broken = false;
+    let mut width = 0;
     for row in &rows[first..] {
+        let before_it = std::mem::replace(&mut width, row.trim_end().chars().count());
         if let Some((mark, number, text, before)) = numbered(row) {
             if number != choices.len() + 1 || broken {
                 return None;
@@ -251,7 +250,14 @@ pub fn question(screen: &str) -> Option<Question> {
         if after == 0 && start + 1 >= column {
             let last = choices.last_mut()?;
             // A text that did not fit goes on at the same column, and so does what explains it.
-            let to = &mut last.about;
+            // The agents leave some columns free at the side.
+            let word = text.split(' ').next().unwrap_or("").chars().count();
+            let wrapped = last.about.is_empty() && before_it + 1 + word + 3 > columns;
+            let to = if wrapped {
+                &mut last.text
+            } else {
+                &mut last.about
+            };
             if !to.is_empty() {
                 to.push(' ');
             }
@@ -296,12 +302,17 @@ pub fn question(screen: &str) -> Option<Question> {
     })
 }
 
-/// Whether the place for a message is at the end of the screen.
-pub fn has_prompt(screen: &str) -> bool {
-    let rows = screen.trim_end().lines().rev().take(16);
-    rows.map(|row| inner(row).trim_start()).any(|row| {
-        let rest = row.strip_prefix(MARKS);
-        rest.is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '\u{a0}']))
+/// Whether the place for a message is at the end of the screen. A message that was sent looks
+/// like one, so the place is empty, or has a line above it.
+pub fn has_prompt(agent: Agent, screen: &str) -> bool {
+    let rows: Vec<&str> = screen.trim_end().lines().rev().take(17).collect();
+    rows.iter().enumerate().take(16).any(|(at, row)| {
+        let Some(rest) = inner(row).trim_start().strip_prefix(MARKS) else {
+            return false;
+        };
+        rest.trim().is_empty()
+            || (rest.starts_with([' ', '\u{a0}'])
+                && (agent == Agent::Codex || rows.get(at + 1).is_some_and(|row| is_rule(row))))
     })
 }
 
@@ -447,7 +458,7 @@ mod tests {
     fn a_question_with_its_answers() {
         let claude = "● I run it now.\n\n──────────────────────\n Bash command\n\n   rm -r build\n   Delete the build\n\n \
             Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and don't ask again for rm\n      commands in ~/work\n   3. No, and tell Claude what to do (esc)\n\n Esc to cancel · Tab to amend\n";
-        let is = question(claude).unwrap();
+        let is = question(claude, 80).unwrap();
         assert_eq!(is.marked, 0);
         assert_eq!(
             texts(&is),
@@ -471,26 +482,40 @@ mod tests {
 
         let boxed =
             "╭────────────╮\n│ Run it?    │\n│   1. Yes   │\n│ > 2. No    │\n╰────────────╯";
-        let is = question(boxed).unwrap();
+        let is = question(boxed, 80).unwrap();
         assert_eq!(
             (texts(&is), is.marked, is.rows.clone()),
             (vec!["Yes", "No"], 1, vec!["Run it?".to_owned()])
         );
 
         let codex = "  Would you like to run the following command?\n\n  $ touch x\n\n› 1. Yes, proceed (y)\n  2. No (esc)\n\n  Press enter to confirm or esc to cancel";
-        assert_eq!(question(codex).unwrap().marked, 0);
+        assert_eq!(question(codex, 80).unwrap().marked, 0);
     }
 
     #[test]
     fn what_is_no_question_or_not_a_sure_one() {
         let list = "Plan:\n❯ 1. Look\n  2. Fix\n\n────────\n❯ \n────────\n  ~ │ Opus";
-        assert_eq!(question(list), None, "a message with a list");
-        assert_eq!(question("  1. Look\n  2. Fix"), None, "nothing is marked");
-        assert_eq!(question("❯ 1. [ ] One\n  2. [ ] Two"), None, "ticks");
-        assert_eq!(question("❯ 1. One\n  3. Three"), None);
-        assert_eq!(question("❯ 1. One"), None);
-        assert!(has_prompt(list));
-        assert!(!has_prompt("Press any key"));
+        assert_eq!(question(list, 80), None, "a message with a list");
+        assert_eq!(
+            question("  1. Look\n  2. Fix", 80),
+            None,
+            "nothing is marked"
+        );
+        assert_eq!(question("❯ 1. [ ] One\n  2. [ ] Two", 80), None, "ticks");
+        assert_eq!(question("❯ 1. One\n  3. Three", 80), None);
+        assert_eq!(question("❯ 1. One", 80), None);
+        assert!(has_prompt(Agent::Claude, list));
+        let written = list.replace("❯ \n", "❯ a draft\n");
+        assert!(has_prompt(Agent::Claude, &written));
+        let sent = "❯ a message\n\nPress any key";
+        assert!(!has_prompt(Agent::Claude, sent));
+        let narrow = "❯ 1. Yes, and do not ask again for\n     water\n  2. No\n     Stop";
+        let choices = question(narrow, 40).unwrap().choices;
+        assert_eq!(choices[0].text, "Yes, and do not ask again for water");
+        assert_eq!(
+            (choices[1].text.as_str(), choices[1].about.as_str()),
+            ("No", "Stop")
+        );
         assert_eq!(tail("a\n\n\n──────────\n\nb  \n\n"), "a\n\nb");
     }
 

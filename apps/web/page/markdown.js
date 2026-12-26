@@ -22,7 +22,7 @@ function blocks(lines, act, depth) {
   const out = [];
   let words = [];
   const paragraph = () => {
-    if (words.length) out.push(el("p", {}, inline(words.join("\n"), act)));
+    if (words.length) out.push(el("p", {}, inline(joined(words), act)));
     words = [];
   };
   for (let at = 0; at < lines.length; at += 1) {
@@ -160,7 +160,7 @@ const INLINE = new RegExp([
   "<(?<auto>https?:[^\\s<>]+)>",
   "(?<strong>\\*\\*(?=\\S)(?<strongText>[^]{1,2000}?\\S)\\*\\*|\\b__(?=\\S)(?<strongLow>[^_\\n]+)__\\b)",
   "(?<strike>~~(?=\\S)(?<strikeText>[^~\\n]+)~~)",
-  "(?<soft>\\*(?=[^\\s*])(?<softText>[^*\\n]*[^\\s*])\\*(?!\\*)|(?<![\\w/.-])_(?=[^\\s_])(?<softLow>[^_\\n]*[^\\s_])_(?![\\w/]))",
+  "(?<soft>(?<!\\w)\\*(?=[^\\s*])(?<softText>[^*\\n]*[^\\s*])\\*(?!\\*)|(?<![\\w/.-])_(?=[^\\s_])(?<softLow>[^_\\n]*[^\\s_])_(?![\\w/]))",
   "(?<bare>https?:\\/\\/[^\\s<>\"'`|]+)",
   "(?<path>(?<![\\w/.:~@-])(?:~|\\.{1,2})?\\/(?:[\\w.@+-]+\\/)*[\\w.@+-]*\\w(?::\\d+(?:[:-]\\d+)?)?|(?<![\\w/.:~@-])(?:[\\w.@+-]+\\/){1,}[\\w@+-][\\w.@+-]*\\.[A-Za-z]\\w{0,7}(?::\\d+(?:[:-]\\d+)?)?(?!\\w))",
 ].join("|"), "gu");
@@ -172,7 +172,8 @@ const isPath = (text) => PATH.test(text) && /\w/.test(text) && text.length > 3 &
 function inline(text, act, depth = 0) {
   const out = [];
   let from = 0;
-  if (depth > 6) return [text];
+  // Text of this length in one paragraph is data, and slow to look through.
+  if (depth > 6 || text.length > 20000) return [text];
   for (const match of text.matchAll(INLINE)) {
     if (match.index < from) continue;
     const is = match.groups;
@@ -209,11 +210,10 @@ function inline(text, act, depth = 0) {
   return out.flatMap(breaks);
 }
 
-/** A new line in the text of an agent is meant as one. */
-function breaks(part) {
-  if (typeof part !== "string" || !part.includes("\n")) return [part];
-  return part.split("\n").flatMap((line, i) => (i ? [el("br"), line] : [line]));
-}
+/** A new line of an agent is meant as one, but not after a long line: there it only wraps. */
+const breaks = (part) => (typeof part === "string" && part.includes("\v")
+  ? part.split("\v").flatMap((line, i) => (i ? [el("br"), line] : [line])) : [part]);
+const joined = (lines) => lines.reduce((text, line, i) => text + (lines[i - 1].length > 60 ? "\n" : "\v") + line);
 
 function link(url, content, act, wanted) {
   if (!wanted || !/^https?:\/\//i.test(url)) return null;

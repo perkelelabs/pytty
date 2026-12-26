@@ -91,7 +91,7 @@
 @keyframes read-pulse { 50% { opacity: .3; } }
 .read .newest { position: absolute; right: 14px; bottom: 46px; z-index: 2; display: flex; align-items: center; justify-content: center; gap: 6px; min-width: 44px; height: 44px;
   padding: 0 13px; border-radius: 22px; background: light-dark(#fff, #3a3d45); box-shadow: 0 1px 6px rgb(0 0 0 / .35); font-size: 14px; font-weight: 600; }
-.read .newest span:empty { display: none; }
+.read .newest span:not(.icon):empty { display: none; }
 .read .write { flex: none; padding: 8px 16px 12px; }
 .read .write textarea { display: block; width: 100%; max-width: 780px; margin: 0 auto; min-height: 40px; max-height: 200px; padding: 9px 12px; border-radius: 12px; resize: none; line-height: 22px;
   background: var(--read-box); border: 1px solid var(--read-line); outline-offset: 0; }

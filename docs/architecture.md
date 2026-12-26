@@ -40,6 +40,8 @@ crates/
   pytty-cli      The `pytty` command line over pytty-ipc; the Windows and Linux binaries embed it
   pytty-web      The web page (web.md): HTTP and WebSocket on std threads, a view for each browser.
                  A frontend calls `Web::poll` in the place of `Workspace::poll_events`
+  pytty-read     The conversation of a coding agent from its log and its screen, as messages for a
+                 view (read.md); no UI and no web server
   pytty-version  The version that pytty shows to people (docs/building.md#version)
   pytty-ffi      C ABI over pytty-core + pytty-render for Swift (cbindgen -> include/pytty.h)
   pytty-ptyd     The pty daemon (macOS, Linux): owns the terminals and their programs so they

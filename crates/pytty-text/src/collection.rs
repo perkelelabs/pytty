@@ -5,7 +5,7 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use fontique::{
     Attributes, Blob, Collection, CollectionOptions, FamilyId, FontWeight, FontWidth,
@@ -29,11 +29,27 @@ const RESOLVED_LIMIT: usize = 16384;
 
 /// Symbols Nerd Font, built in so Nerd Font icons work without installing a font (as in
 /// Ghostty). Licenses: fonts/SymbolsNerdFont-LICENSE.txt and docs/licenses.md.
-static SYMBOLS: &[u8] = include_bytes!("../fonts/SymbolsNerdFont-Regular.ttf");
+#[cfg(not(target_family = "wasm"))]
+fn symbols() -> Option<&'static [u8]> {
+    Some(include_bytes!("../fonts/SymbolsNerdFont-Regular.ttf"))
+}
+
+/// A web page adds it when a text needs it: it is a third of what the page would load.
+#[cfg(target_family = "wasm")]
+static SYMBOLS: OnceLock<Vec<u8>> = OnceLock::new();
+#[cfg(target_family = "wasm")]
+fn symbols() -> Option<&'static [u8]> {
+    SYMBOLS.get().map(Vec::as_slice)
+}
 
 /// The built-in symbols font's character map, read on first use.
-static SYMBOLS_FONT: LazyLock<Option<FontRef<'static>>> =
-    LazyLock::new(|| FontRef::new(SYMBOLS).ok());
+fn symbols_font() -> Option<&'static FontRef<'static>> {
+    static FONT: OnceLock<FontRef<'static>> = OnceLock::new();
+    if FONT.get().is_none() {
+        let _ = FONT.set(FontRef::new(symbols()?).ok()?);
+    }
+    FONT.get()
+}
 
 pub(crate) struct FaceSet<R: Rasterizer> {
     pub faces: Vec<Face<R::Face>>,
@@ -274,7 +290,7 @@ impl<R: Rasterizer> FaceSet<R> {
             return id;
         }
         let source = FaceSource {
-            data: &Blob::new(Arc::new(SYMBOLS)),
+            data: &Blob::new(Arc::new(symbols()?)),
             path: None,
             index: 0,
             size: self.size,
@@ -404,7 +420,7 @@ impl<R: Rasterizer> FaceSet<R> {
         }
         // Monochrome, one style for all: icons are not bold or italic.
         if presentation != Presentation::Emoji
-            && let Some(symbols) = SYMBOLS_FONT.as_ref()
+            && let Some(symbols) = symbols_font()
             && cluster
                 .chars()
                 .filter(|&c| !is_ignorable(c))
@@ -609,6 +625,10 @@ static DISCOVERY: LazyLock<Mutex<Discovery>> = LazyLock::new(|| {
 /// Makes a font file known by its bytes (the web has no font files).
 #[cfg(target_family = "wasm")]
 pub(crate) fn add_font(name: &str, data: Vec<u8>) {
+    if name == "SymbolsNerdFont-Regular" {
+        let _ = SYMBOLS.set(data);
+        return;
+    }
     let blob = Blob::new(Arc::new(data));
     discovery().collection.register_fonts(blob.clone(), None);
     crate::platform::web::add_font(name, blob);

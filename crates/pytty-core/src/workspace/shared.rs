@@ -50,6 +50,8 @@ pub(super) struct Shared {
     spaces: HashMap<SpaceId, String>,
     /// The layout after the last look at the state. None: the first look is still to come.
     base: Option<Spaces>,
+    /// Dynamic reported pane titles after the last look at the state.
+    base_titles: BTreeMap<String, Option<String>>,
     /// The layout changed since then.
     dirty: bool,
     /// The panes that close now close because of news.
@@ -125,6 +127,12 @@ impl Workspace {
         }
     }
 
+    pub(super) fn redial_members(&self) {
+        if let Some(node) = &self.shared.node {
+            node.dial_now();
+        }
+    }
+
     /// The other members that this one knows, by name.
     pub fn cluster_members(&self) -> Vec<ClusterMember> {
         let members = self.shared.node.iter().flat_map(|node| node.members());
@@ -180,6 +188,7 @@ impl Workspace {
         if !config.enabled {
             if self.shared.node.take().is_some() {
                 self.shared.base = None;
+                self.shared.base_titles.clear();
                 self.shared.listed.clear();
                 self.spaces_revision += 1;
             }
@@ -201,6 +210,7 @@ impl Workspace {
         if self.shared.name != settings.name {
             self.shared.name.clone_from(&settings.name);
             self.shared.base = None;
+            self.shared.base_titles.clear();
             self.shared.tabs.clear();
             self.shared.spaces.clear();
         }
@@ -308,6 +318,38 @@ impl Workspace {
         }
     }
 
+    pub(super) fn shared_reported_title_changed(&self, pane: PaneId) -> bool {
+        if !self.is_clustered() {
+            return false;
+        }
+        let Some(state) = self.panes.get(&pane) else {
+            return false;
+        };
+        if !self.shares(state.window) {
+            return false;
+        }
+        let Some(sref) = self.running_ref(pane) else {
+            return false;
+        };
+        let current = state.session.reported_title();
+        match self.shared.base_titles.get(&sref) {
+            Some(old) => old != &current,
+            None => current.is_some(),
+        }
+    }
+
+    fn shared_reported_titles(&self, layout: &WindowLayout) -> BTreeMap<String, Option<String>> {
+        let mut titles = BTreeMap::new();
+        for pane in layout.panes() {
+            let Some(sref) = self.running_ref(pane) else {
+                continue;
+            };
+            let title = self.session(pane).and_then(|s| s.reported_title());
+            titles.entry(sref).or_insert(title);
+        }
+        titles
+    }
+
     /// In `poll_events`: bring the changes of the layout into the state, and the state into the
     /// layout.
     pub(super) fn sync_shared(&mut self) {
@@ -326,27 +368,47 @@ impl Workspace {
         self.shared.dirty = false;
         self.end_replaced(&node);
         let layout = self.shared_layout();
-        let mine = match (&self.shared.base, &layout) {
-            (None, Some(layout)) => self.first_look(&node, layout),
+        let is_first = self.shared.base.is_none();
+        let mine = match (is_first, &layout) {
+            (true, Some(layout)) => self.first_look(&node, layout),
             (_, Some(layout)) => self.shared_spaces(layout, &node),
             (_, None) => Spaces::default(),
         };
-        let base = match self.shared.base.take() {
-            Some(base) => base,
-            None => node.with(|state, _| (state.spaces(), State::default())),
+        let (base, base_titles) = match self.shared.base.take() {
+            Some(base) => (base, std::mem::take(&mut self.shared.base_titles)),
+            None => {
+                node.with(|state, _| ((state.spaces(), state.session_titles()), State::default()))
+            }
         };
+        let mut mine_titles = layout
+            .as_ref()
+            .map(|layout| self.shared_reported_titles(layout))
+            .unwrap_or_default();
+        if is_first {
+            // Do not overwrite an existing cluster reported title with `None` when joining or
+            // restarting before the peer's title has been applied locally.
+            for (sref, title) in &mut mine_titles {
+                if title.is_none()
+                    && let Some(Some(existing)) = base_titles.get(sref)
+                {
+                    *title = Some(existing.clone());
+                }
+            }
+        }
         self.note_ended_and_aside(layout.as_ref());
         let fates = std::mem::take(&mut self.shared.fates);
         let pinned = self.pinned_refs(layout.as_ref());
         // A session of a pane always has a tab: it does not matter what went wrong.
         let own: Vec<String> = mine.sessions().map(str::to_owned).collect();
-        let (all, gone) = node.with(|state, clock| {
+        let (all, gone, titles) = node.with(|state, clock| {
             let mut new = state.edit(
                 &Edit {
                     base: &base,
                     mine: &mine,
                     fates: &fates,
                     pinned: &pinned,
+                    base_titles: &base_titles,
+                    mine_titles: &mine_titles,
                 },
                 clock,
             );
@@ -357,10 +419,14 @@ impl Workspace {
             }
             let gone = state.sessions.keys().filter(|id| state.is_gone(id));
             let gone: HashSet<String> = gone.cloned().collect();
-            ((state.spaces(), gone), new)
+            ((state.spaces(), gone, state.session_titles()), new)
         });
-        self.show_shared(&all, &gone, &pinned, layout);
+        self.show_shared(&all, &gone, &titles, &pinned, layout);
         let after = self.shared_layout();
+        self.shared.base_titles = after
+            .as_ref()
+            .map(|layout| self.shared_reported_titles(layout))
+            .unwrap_or_default();
         let after = after.map(|layout| self.shared_spaces(&layout, &node));
         self.shared.base = Some(after.unwrap_or_default());
         self.shared.dirty = false;
@@ -582,6 +648,7 @@ impl Workspace {
         &mut self,
         all: &Spaces,
         gone: &HashSet<String>,
+        titles: &BTreeMap<String, Option<String>>,
         pinned: &HashSet<String>,
         layout: Option<WindowLayout>,
     ) {
@@ -633,7 +700,8 @@ impl Workspace {
                     }
                     _ => {
                         let nodes = &mut tab.nodes.iter();
-                        let Some(root) = self.tree_of(nodes, window, old, &mut panes) else {
+                        let Some(root) = self.tree_of(nodes, window, old, &mut panes, titles)
+                        else {
                             continue;
                         };
                         match old {
@@ -716,6 +784,16 @@ impl Workspace {
             None => {}
         }
         // The programs of the panes that left go on, if they still run.
+        for &pane in &stay {
+            let Some(sref) = self.running_ref(pane) else {
+                continue;
+            };
+            if let Some(shared_title) = titles.get(&sref)
+                && let Some(session) = self.session(pane)
+            {
+                session.set_reported_title(shared_title.clone());
+            }
+        }
         self.shared.applies = true;
         for pane in layout.iter().flat_map(WindowLayout::panes) {
             if stay.contains(&pane) {
@@ -762,8 +840,9 @@ impl Workspace {
         window: WindowId,
         old: Option<&Tab>,
         panes: &mut HashMap<String, PaneId>,
+        titles: &BTreeMap<String, Option<String>>,
     ) -> Option<Tree> {
-        self.part_of(nodes, window, old.map(Tab::root), panes)
+        self.part_of(nodes, window, old.map(Tab::root), panes, titles)
     }
 
     fn part_of<'a>(
@@ -772,12 +851,16 @@ impl Workspace {
         window: WindowId,
         old: Option<&Tree>,
         panes: &mut HashMap<String, PaneId>,
+        titles: &BTreeMap<String, Option<String>>,
     ) -> Option<Tree> {
         match nodes.next()? {
             SharedNode::Session { session } => {
                 let pane = match panes.get(session) {
                     Some(&pane) => pane,
-                    None => self.open_shared_session(window, session)?,
+                    None => {
+                        let reported_title = titles.get(session).and_then(|t| t.as_deref());
+                        self.open_shared_session(window, session, reported_title)?
+                    }
                 };
                 panes.insert(session.clone(), pane);
                 Some(Tree::Pane(pane))
@@ -797,8 +880,8 @@ impl Workspace {
                     }) if *was == axis => (*id, Some((&**first, &**second))),
                     _ => (SplitId::new(), None),
                 };
-                let first = self.part_of(nodes, window, parts.map(|p| p.0), panes);
-                let second = self.part_of(nodes, window, parts.map(|p| p.1), panes);
+                let first = self.part_of(nodes, window, parts.map(|p| p.0), panes, titles);
+                let second = self.part_of(nodes, window, parts.map(|p| p.1), panes, titles);
                 match (first, second) {
                     (Some(first), Some(second)) => Some(Tree::Split {
                         id,
@@ -828,7 +911,12 @@ impl Workspace {
     }
 
     /// A pane for a session that another member shows. It does not wait for another machine.
-    fn open_shared_session(&mut self, window: WindowId, session: &str) -> Option<PaneId> {
+    fn open_shared_session(
+        &mut self,
+        window: WindowId,
+        session: &str,
+        reported_title: Option<&str>,
+    ) -> Option<PaneId> {
         let now = Instant::now();
         if self.shared.failed.get(session).is_some_and(|&at| now < at) {
             return None;
@@ -847,7 +935,7 @@ impl Workspace {
             Some(_) => PaneStart::AttachLater,
             None => PaneStart::AttachTyttyy(PaneId::from_raw(0), None),
         };
-        match self.spawn_pane_with(window, size, None, &spawn, start) {
+        match self.spawn_pane_inner(window, size, None, &spawn, start, reported_title) {
             Ok(pane) => {
                 if let Some(state) = self.panes.get_mut(&pane) {
                     state.adopted = true;

@@ -99,6 +99,7 @@ pub fn window(ws: &Workspace, window: WindowId) -> Map<String, Value> {
                     MachineLink::Connected => "connected",
                     MachineLink::Connecting => "connecting",
                     MachineLink::Offline => "offline",
+                    MachineLink::Refused => "refused",
                 },
             })
         })

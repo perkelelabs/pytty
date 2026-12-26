@@ -532,6 +532,12 @@ impl App {
                     self.read_screen(ws, pane);
                 }
             }
+            // The page shows the text of the terminal from now on.
+            "read_screen" => {
+                if let Some(pane) = pane {
+                    self.read_screen(ws, pane);
+                }
+            }
             "read_older" => {
                 if let Some(reader) = self.reader(client, pane) {
                     reader.older();

@@ -196,7 +196,7 @@ impl Reader {
         text.clone_into(&mut screen.text);
         screen.columns = columns;
         screen.blocked = blocked;
-        let question = screen::question(text);
+        let question = screen::question(text, columns);
         let key = step(&mut screen.answer, question.as_ref());
         self.0.send_status(&mut screen, question.as_ref());
         if let Some(all) = all.filter(|_| self.wants_text()) {
@@ -213,7 +213,7 @@ impl Reader {
     /// when the terminal has another question now, nothing happens.
     pub fn answer(&self, texts: &[&str], to: usize) -> Option<Key> {
         let mut screen = lock(&self.0.screen);
-        let question = screen::question(&screen.text)?;
+        let question = screen::question(&screen.text, screen.columns)?;
         let same = question
             .choices
             .iter()
@@ -315,7 +315,7 @@ impl Shared {
         };
         let waits = screen.blocked || self.waits.load(Ordering::Relaxed);
         // The user never answers blind: whatever this does not understand shows as it is.
-        let unclear = waits || (work.is_none() && !screen::has_prompt(text));
+        let unclear = waits || (work.is_none() && !screen::has_prompt(self.agent, text));
         let tail =
             (question.is_none() && unclear && !text.trim().is_empty()).then(|| screen::tail(text));
         let status = json!({
@@ -399,7 +399,7 @@ impl Shared {
                 != (now.status == "waiting")
             {
                 let mut screen = lock(&self.screen);
-                let question = screen::question(&screen.text);
+                let question = screen::question(&screen.text, screen.columns);
                 self.send_status(&mut screen, question.as_ref());
             }
             // `None`: the same as before.

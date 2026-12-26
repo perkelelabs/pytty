@@ -34,7 +34,8 @@ A second serial port (`ports.sock`) carries the list of the ports that the Linux
 ## Machines, spaces and tabs
 
 The core has the machines, the spaces and the tabs, as in the desktop apps. The button at the left of the
-tabs shows all of them, and a swipe over the terminal goes to the next tab. *New Agent* runs the
+tabs shows all of them, and the terminals are pages that follow the finger. Only the page where it
+stops takes the keyboard and gives its size to the program. *New Agent* runs the
 command from the settings in a new tab.
 
 The Linux of the app is an entry in `[[hosts]]` too, but the app has no other local machine. So the app
@@ -61,6 +62,10 @@ settings is the name of the device.
   pyttys. Port 9092 is `tyttyy` in the Linux, as on the other machines, and answers only while the
   Linux runs.
 - `URLSession` goes through a SOCKS5 server on `127.0.0.1` with a password of each start.
+- A link to `localhost` or `127.0.0.1` in a terminal of another machine is a server there. The app opens the port on its own
+  loopback, sends each connection through `tyttyy` to the machine, and shows the page in the app: behind Safari, iOS would
+  stop the app and the port with it. *Open in Safari* is in the page for the rest.
+- When the network changes (Wi-Fi, mobile), the app tells the library, which iOS does not do. The connections stay.
 - iOS ends the sockets of an app that sleeps. After more than a minute the app ends all connections when it wakes, and the
   core connects again.
 
@@ -112,6 +117,23 @@ in the home: a new home disk is empty.
 The home disk stays. At the first start `/home/dev` gets the name of the new user (`guest/home`), with a link at the
 old path, and the conversations of Claude Code move with it. The old `system.qcow2` stays until the user
 deletes it in the settings.
+
+## The conversation of an agent
+
+The terminal of an agent is hard to read on a phone. A terminal with Claude Code, Codex or Antigravity shows its
+conversation first ([docs/read.md](read.md)), and the button with the speech bubble changes between the two. The choice
+stays for the session (its machine and its id in `tyttyy`).
+
+- `ReadView` lies over the `TerminalView`, beside it and not in it, so that the pages, the size of the session and the focus stay the same. In it are
+  the page `read.html` of `apps/web/page`, a native field for the message, and the row of keys while the
+  keyboard is closed.
+- `PageFiles` gives the page only the files of the app (`pytty-page:`). The page has no network and no navigation: its links
+  and paths go to the app as messages. A link then opens as one of the terminal does.
+- Only the terminal of the user has a live reader (`pytty_app_read_open`). The pages next to it keep what they showed.
+- When it is not certain which conversation the terminal has, the terminal shows. The button then tells why. The conversation
+  comes by itself when it is certain.
+- The keyboard opens with a tap on the field, not with the page. Paste, photos and files go into the field.
+- A swipe to the side on the text turns the page. A table or code that is wider than the screen goes to the side itself.
 
 ## Tailscale in the Linux
 
@@ -173,7 +195,7 @@ builds read these variables (`SIMCTL_CHILD_` in front, for `simctl launch`):
 
 | Variable | Effect |
 |---|---|
-| `PYTTY_STEPS` | Input, one step a line: `type:<text>`, `enter`, `ctrl:<letter>`, `shift-tab`, `new-tab`, `new-tab:<machine>`, `new-agent`, `new-space:<machine>`, `machine:<name>`, `space:<name>`, `tab:<index>`, `close-tab`, `swipe:<points>`, `machines`, `settings`, `devices`, `allow:<device>`, `forbid:<device>`, `login`, `logout`, `vm-stop`, `vm-start`, `vm-download:<url>`, `wait:<seconds>` |
+| `PYTTY_STEPS` | Input, one step a line: `type:<text>`, `enter`, `ctrl:<letter>`, `shift-tab`, `new-tab`, `new-tab:<machine>`, `new-agent`, `new-space:<machine>`, `machine:<name>`, `space:<name>`, `tab:<index>`, `close-tab`, `keyboard:<on or off>`, `rotate:<landscape or portrait>`, `machines`, `settings`, `devices`, `allow:<device>`, `forbid:<device>`, `login`, `logout`, `vm-stop`, `vm-start`, `vm-download:<url>`, `wait:<seconds>` |
 | `PYTTY_SYSTEM` | The address of a system, downloaded when there is none |
 | `PYTTY_SLOW=1` | The interpreter |
 | `PYTTY_SETTINGS=1`, `PYTTY_MACHINES=1` | The settings or the machines are open at the start |
@@ -188,5 +210,21 @@ through its own VPN needs a tunnel to `127.0.0.1`.
 
 The simulator maps the compiled code once (`split-wx=off`), because Linux does not start there with
 two mappings. A phone needs two, so test each change of QEMU on a phone too.
+
+`just ios ui-test` uses the app as a user does (`UITests/`), with real touches and the keyboard of iOS: a shell, an agent,
+`vim`, `less` and `htop` on another machine, held keys, paste, links, pages, rotation and the background. Run it before
+each build for a phone, and look at the pictures that it leaves. It needs no window, and:
+
+- A simulator (`PYTTY_UI_SIMULATOR`, `pytty-ui` without it) where the app is logged in to a test tailnet
+  (`PYTTY_TAILNET_SERVER`; the step `login` of `PYTTY_STEPS`).
+- A machine there (`PYTTY_UI_MACHINE`, `desk` without it) with a pytty of the cluster, the phone in its list of devices,
+  these programs, `python3`, and `~/work/long.txt` with the lines `line 1` to `line 400`. `claude` starts without a login
+  when `ANTHROPIC_API_KEY` has any value and `~/.claude.json` has it as approved. Instead of the pytty of the cluster
+  the machine can be in `[[hosts]]` of the app.
+- `tyttyy` 1.5 there, and `apps/web/test/agents.py` as `~/agents/claude`, `~/agents/codex` and `~/agents/agy`: false agents
+  with conversations that they make up, for the tests with `Conversation` in the name.
+- `PYTTY_UI_SHOTS`: the folder for the pictures. `PYTTY_UI_SLEEP`: seconds in the background, 90 without it. `PYTTY_UI_APPEARANCE=dark`.
+
+`just ios ui-test testPages testPaste` runs only these.
 
 `just ios test` runs the tests of `tailnet/` on the Mac.

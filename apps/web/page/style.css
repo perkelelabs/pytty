@@ -1,7 +1,5 @@
 /* The page looks like the Linux app: the values are those of libadwaita and of its load_css. */
-@font-face { font-family: "Adwaita Sans"; src: local("Adwaita Sans"), url(fonts/AdwaitaSans-Regular.ttf); font-weight: 100 900; }
-@font-face { font-family: "Adwaita Mono"; src: local("Adwaita Mono"), url(fonts/AdwaitaMono-Regular.ttf); }
-@font-face { font-family: "Adwaita Mono"; font-weight: 700; src: local("Adwaita Mono Bold"), url(fonts/AdwaitaMono-Bold.ttf); }
+@font-face { font-family: "Adwaita Sans"; src: local("Adwaita Sans"); font-weight: 100 900; }
 
 :root {
   color-scheme: light dark;

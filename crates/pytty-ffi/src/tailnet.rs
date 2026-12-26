@@ -10,12 +10,14 @@ use std::time::Duration;
 
 use pytty_core::OwnMachine;
 use pytty_core::cluster::{ClusterSetup, Gate};
+use pytty_pty::tyttyy::PortForward;
 
 use crate::app::{PyTTYApp, app};
 use crate::read_str;
 
 /// Connects to `address` ("host:port", valid during the call) and returns a socket that the
-/// core closes, or -1. Blocks for `timeout_ms` at most. Runs on any thread.
+/// core closes, or the negative number of the error (-1 when it is not known). Blocks for
+/// `timeout_ms` at most. Runs on any thread.
 pub type PyTTYDialer =
     Option<unsafe extern "C" fn(address: *const c_char, timeout_ms: c_int) -> c_int>;
 
@@ -38,8 +40,10 @@ fn dial(address: &str, timeout: Duration) -> io::Result<OwnedFd> {
     let timeout = c_int::try_from(timeout.as_millis()).unwrap_or(c_int::MAX);
     // SAFETY: a function of the app that takes these, and gives a descriptor that it leaves.
     let fd = unsafe { dialer(address.as_ptr(), timeout) };
-    if fd < 0 {
-        return Err(io::ErrorKind::NotConnected.into());
+    match fd {
+        0.. => {}
+        -1 => return Err(io::ErrorKind::NotConnected.into()),
+        _ => return Err(io::Error::from_raw_os_error(-fd)),
     }
     // SAFETY: the dialer gave it to us.
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
@@ -74,6 +78,49 @@ pub unsafe extern "C" fn pytty_app_set_own_machine(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pytty_app_reconnect_machines(app: *mut PyTTYApp) {
     unsafe { self::app(app) }.ws.reconnect_machines();
+}
+
+/// Opens `port` of the machine of `pane` on the loopback here, for the link of a server that a
+/// program started there, until `pytty_app_close_ports`. Returns the port here, which is the
+/// same when it is free; 0 when the pane is on this computer, and -1 when it cannot be opened.
+///
+/// # Safety
+/// `app` is a live `PyTTYApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pytty_app_open_port(app: *mut PyTTYApp, pane: u64, port: u16) -> i32 {
+    let app = unsafe { self::app(app) };
+    let conn = match app.ws.machine_connection(crate::app::pane(pane)) {
+        None => return 0,
+        Some(Err(err)) => {
+            log::warn!("a port of a machine: {err}");
+            return -1;
+        }
+        Some(Ok(conn)) => conn,
+    };
+    let host = conn.host().to_owned();
+    if let Some((_, _, forward)) = app.forwards.iter().find(|f| f.0 == host && f.1 == port) {
+        return forward.port().into();
+    }
+    match PortForward::start(conn, port) {
+        Ok(forward) => {
+            let here = forward.port();
+            app.forwards.push((host, port, forward));
+            here.into()
+        }
+        Err(err) => {
+            log::warn!("port {port} of {host}: {err}");
+            -1
+        }
+    }
+}
+
+/// Ends what `pytty_app_open_port` opened.
+///
+/// # Safety
+/// `app` is a live `PyTTYApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pytty_app_close_ports(app: *mut PyTTYApp) {
+    unsafe { self::app(app) }.forwards.clear();
 }
 
 /// The app checks the devices itself, before `pytty_app_cluster_accept`, and `[cluster]` does

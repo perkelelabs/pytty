@@ -30,6 +30,11 @@ targets:
       - path: ../../docs/licenses.md
         buildPhase: resources
         group: Shared
+      # The conversation of an agent (docs/read.md).
+      - path: ../web/page
+        type: folder
+        buildPhase: resources
+        group: Shared
       - path: build/guest
         type: folder
         buildPhase: resources
@@ -53,6 +58,7 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
+        CADisableMinimumFrameDurationOnPhone: true
         UIBackgroundModes: [audio]
         UISupportedInterfaceOrientations: &orientations
           - UIInterfaceOrientationPortrait
@@ -76,3 +82,23 @@ targets:
         HEADER_SEARCH_PATHS: $(SRCROOT)/tailnet
         LIBRARY_SEARCH_PATHS: $(SRCROOT)/build/tailnet/$(PLATFORM_NAME)
         OTHER_LDFLAGS: ["-lc++", "-lz", "-ltailnet", "-lresolv"]
+  # `just ios ui-test`: real touches in the simulator (docs/ios.md).
+  UITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies:
+      - target: PyTTY
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.perkelelabs.PyTTY.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        # XCTestCase is not isolated.
+        SWIFT_VERSION: "5.0"
+        SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated
+schemes:
+  PyTTY:
+    build: { targets: { PyTTY: all } }
+  UITests:
+    build: { targets: { UITests: [test] } }
+    test: { targets: [UITests] }
