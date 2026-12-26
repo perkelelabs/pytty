@@ -3036,13 +3036,16 @@ impl Session {
         links::hit_test(&vt, at, &links, Cwd::reported(&vt).as_ref(), false)
     }
 
-    /// Underline the link at a viewport cell (only links that can be opened), or nothing
-    /// with `None`. Returns the link: show a pointing hand while there is one.
+    /// Underline the link at a viewport cell (only links that can be opened), or the selection
+    /// when `at` lies inside it, or nothing with `None`. Returns the hit: show a pointing hand
+    /// while there is one.
     pub fn set_hover(&self, at: Option<CellPoint>) -> Option<Hit> {
         let mut input = self.pointer.lock();
         let hit = at.and_then(|at| {
             let vt = self.shared.vt.lock();
-            links::hit_test(&vt, at, &input.links, Cwd::reported(&vt).as_ref(), true)
+            let cwd = Cwd::reported(&vt);
+            links::selection_hit(&vt, at, &input.links, cwd.as_ref())
+                .or_else(|| links::hit_test(&vt, at, &input.links, cwd.as_ref(), true))
         });
         if hit != input.hover {
             input.hover.clone_from(&hit);
@@ -3104,7 +3107,21 @@ impl Session {
         let vt = self.shared.vt.lock();
         let cwd = Cwd::reported(&vt);
         match at {
-            Some(at) => links::hit_test(&vt, at, &input.links, cwd.as_ref(), true)?.target,
+            Some(at) => {
+                if links::selection_contains(&vt, at) {
+                    return links::selection_target(
+                        &vt.selection_text()?,
+                        &input.links,
+                        cwd.as_ref(),
+                    );
+                }
+                links::hit_test(&vt, at, &input.links, cwd.as_ref(), true)
+                    .and_then(|hit| hit.target)
+                    .or_else(|| {
+                        let selected = vt.selection_text()?;
+                        links::selection_target(&selected, &input.links, cwd.as_ref())
+                    })
+            }
             None => match &input.hover {
                 Some(hit)
                     if matches!(hit.target, Some(LinkTarget::File { .. }))

@@ -6169,6 +6169,103 @@ mod tests {
     }
 
     #[test]
+    fn cmd_click_on_selection_searches_google_unless_it_is_a_link() {
+        let (mut ws, signal) = workspace_running("printf 'hello world www.example.org'; read x");
+        let window = ws.open_window(None).unwrap();
+        let pane = ws.focused_pane(window).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let seen = signal.count();
+            ws.poll_events();
+            if ws
+                .session(pane)
+                .unwrap()
+                .text(false)
+                .is_ok_and(|t| t.contains("hello world"))
+            {
+                break;
+            }
+            signal.wait_past(seen, deadline);
+        }
+
+        // Select plain text "hello world".
+        {
+            let session = ws.session(pane).unwrap();
+            session
+                .select(
+                    CellPoint { col: 0, row: 0 },
+                    CellPoint { col: 10, row: 0 },
+                    false,
+                )
+                .unwrap();
+            assert_eq!(session.selected_text().as_deref(), Some("hello world"));
+        }
+        assert!(
+            ws.set_hover(pane, Some(CellPoint { col: 2, row: 0 }))
+                .is_some()
+        );
+        assert_eq!(
+            ws.session(pane).unwrap().mouse_shape(),
+            pytty_vt::MouseShape::Pointer
+        );
+
+        // Cmd+click inside selection searches Google.
+        ws.poll_events();
+        assert!(ws.open_link(pane, Some(CellPoint { col: 2, row: 0 })));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let seen = signal.count();
+            if ws.poll_events().contains(&WorkspaceEvent::Pane {
+                pane,
+                event: Event::OpenUrl("https://www.google.com/search?q=hello+world".into()),
+            }) {
+                break;
+            }
+            signal.wait_past(seen, deadline);
+        }
+
+        // Clicking an actual link outside the selection opens that link.
+        assert!(ws.open_link(pane, Some(CellPoint { col: 15, row: 0 })));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let seen = signal.count();
+            if ws.poll_events().contains(&WorkspaceEvent::Pane {
+                pane,
+                event: Event::OpenUrl("https://www.example.org".into()),
+            }) {
+                break;
+            }
+            signal.wait_past(seen, deadline);
+        }
+
+        // Selecting a URL opens the URL directly rather than Google.
+        {
+            let session = ws.session(pane).unwrap();
+            session
+                .select(
+                    CellPoint { col: 12, row: 0 },
+                    CellPoint { col: 26, row: 0 },
+                    false,
+                )
+                .unwrap();
+            assert_eq!(session.selected_text().as_deref(), Some("www.example.org"));
+        }
+        ws.poll_events();
+        assert!(ws.open_link(pane, Some(CellPoint { col: 15, row: 0 })));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let seen = signal.count();
+            if ws.poll_events().contains(&WorkspaceEvent::Pane {
+                pane,
+                event: Event::OpenUrl("https://www.example.org".into()),
+            }) {
+                break;
+            }
+            signal.wait_past(seen, deadline);
+        }
+    }
+
+    #[test]
     fn counts_busy_panes() {
         // The shell says a command runs (OSC 133 C) and never that it finished.
         let (mut ws, signal) = workspace_running("printf '\\033]133;C\\007'; read x");
