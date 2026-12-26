@@ -1162,7 +1162,16 @@ impl App {
             keeps
         });
         for client in self.clients.values_mut() {
-            client.panes.retain(|pane, _| ws.session(*pane).is_some());
+            // The page keeps what it has of a pane until it hears this: the next frame has only the
+            // rows that changed since.
+            let outputs = &client.outputs;
+            client.panes.retain(|pane, _| {
+                let keeps = ws.session(*pane).is_some();
+                if !keeps {
+                    let _ = outputs.send(Output::Json(json!({ "t": "gone", "pane": pane.get() })));
+                }
+                keeps
+            });
             client.behind.retain(|pane| shown.contains(pane));
         }
     }

@@ -470,6 +470,7 @@ const messages = {
     if (stays) moving = box;
   },
   async alert({ title, text }) { await ask({ title, text, cancel: null, confirm: "Close" }); },
+  gone: ({ pane }) => panes.gone(pane),
   copy: ({ text }) => copy(text),
   paste: ({ pane }) => paste(pane),
   read_clipboard: readClipboard,
@@ -538,13 +539,11 @@ function draw(changes) {
   if (has("tabs", "row", "sidebar", "focus", "machines", "agents", "new_agent", "layout")) drawTop();
   if (has("machines", "spaces", "agents", "sort", "sidebar", "focus", "look")) drawSidebar();
   if (has("layout", "focus", "row", "look")) {
-    const alive = new Set(S.row.map((place) => place.pane));
     panes.arrange({ ...S.layout, order: S.row.map((place) => place.pane) }, S.focus, {
       go, run, barMenu: async (pane, event) => {
         const { clientX, clientY } = event;
         menu(await actionItems(["toggle_zoom", "zoom_pane_group", "pin_pane", "-", "close_pane"], pane), clientX, clientY);
       },
-      gone: (id) => !alive.has(id) && !S.layout.panes.some((pane) => pane.id === id),
     });
     showHand();
     showReading();

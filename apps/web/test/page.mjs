@@ -406,6 +406,9 @@ await check("a file arrives", async () => upload[0]?.path.endsWith("/note.txt"))
 if (await state(phone, "S.machines.length") > 0) {
   await check("the other machine is there", async () => await state(phone, "S.machines.some((m) => m.name === 'main' && m.link === 'connected')"));
   await check("a machine is offline", async () => await state(phone, "S.machines.some((m) => m.name === 'away' && m.link !== 'connected')"));
+  const home = await state(phone, "({ pane: S.focus, machine: S.machines.findIndex((m) => m.active) })");
+  const picture = () => phone.locator(`.pane[data-pane="${home.pane}"] canvas`).screenshot();
+  const before = await picture();
   await phone.evaluate(async () => { (await use("main.js")).openDrawer(); });
   await shot(phone, "phone-machines");
   await phone.locator(".machines .row", { hasText: "main" }).tap();
@@ -432,6 +435,12 @@ if (await state(phone, "S.machines.length") > 0) {
   await phone.evaluate(async () => { (await use("main.js")).openDrawer(); });
   await phone.locator(".machines .row", { hasText: "away" }).tap();
   await shot(phone, "phone-machine-offline");
+  await phone.evaluate(async () => { (await use("main.js")).openDrawer(); });
+  await phone.locator(".machines .row").nth(home.machine).tap();
+  await phone.evaluate(async () => { (await use("main.js")).closeDrawer(); });
+  await check("the phone comes back", async () => await state(phone, "S.focus") === home.pane);
+  await check("the terminal has all its rows again", async () => before.equals(await picture()));
+  await shot(phone, "phone-machine-back");
 }
 
 await desk.emulateMedia({ colorScheme: "light" });
