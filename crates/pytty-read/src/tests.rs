@@ -190,3 +190,14 @@ fn the_page_gets_the_state_of_the_box_and_answers_it() {
     lock(&fake.boxed).clear();
     assert!(next("read_box")["box"].is_null());
 }
+
+#[test]
+fn agent_named_is_case_insensitive_and_accepts_display_names() {
+    assert_eq!(Agent::named("claude"), Some(Agent::Claude));
+    assert_eq!(Agent::named("CLAUDE"), Some(Agent::Claude));
+    assert_eq!(Agent::named("Claude Code"), Some(Agent::Claude));
+    assert_eq!(Agent::named(" codex "), Some(Agent::Codex));
+    assert_eq!(Agent::named("agy"), Some(Agent::Antigravity));
+    assert_eq!(Agent::named("Antigravity"), Some(Agent::Antigravity));
+    assert_eq!(Agent::named("zsh"), None);
+}

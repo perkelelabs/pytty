@@ -56,6 +56,11 @@ final class PagerView: UIView, UIScrollViewDelegate {
         super.layoutSubviews()
         var end = bounds.height
         if let window, let top = Keyboard.shared.top(in: window) { end = min(end, convert(CGPoint(x: 0, y: top), from: window).y) }
+        // Guard against iOS 27 keyboard frame notifications omitting or lagging the accessory bar.
+        if let keyBar = KeyBar.sharedIfReady, keyBar.window != nil, !keyBar.isHidden, keyBar.bounds.height > 0 {
+            let barTop = convert(CGPoint(x: 0, y: 0), from: keyBar).y
+            if barTop > 0 { end = min(end, barTop) }
+        }
         let frame = CGRect(x: 0, y: 0, width: bounds.width, height: max(0, end))
         guard frame != scroll.frame else { return }
         let page = scroll.contentOffset.x / width
@@ -195,7 +200,13 @@ private final class Keyboard {
     private var screen = CGSize.zero
 
     private init() {
-        for name in [UIResponder.keyboardWillShowNotification, UIResponder.keyboardWillChangeFrameNotification, UIResponder.keyboardWillHideNotification] {
+        for name in [
+            UIResponder.keyboardWillShowNotification,
+            UIResponder.keyboardDidShowNotification,
+            UIResponder.keyboardWillChangeFrameNotification,
+            UIResponder.keyboardDidChangeFrameNotification,
+            UIResponder.keyboardWillHideNotification,
+        ] {
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { @Sendable [weak self] note in
                 let isHiding = note.name == UIResponder.keyboardWillHideNotification
                 let end = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
@@ -207,12 +218,13 @@ private final class Keyboard {
                 }
             }
         }
+        KeyBar.onFrameChange = { [weak self] in self?.changed() }
     }
 
     /// Nil when it is closed, and for a frame from before the phone turned.
     func top(in window: UIWindow) -> CGFloat? {
         guard let frame, frame.height > 0, window.screen.bounds.size == screen else { return nil }
         let place = window.convert(frame, from: window.screen.coordinateSpace)
-        return place.maxY >= window.bounds.maxY ? place.minY : nil
+        return place.maxY >= window.bounds.maxY - 48 ? place.minY : nil
     }
 }

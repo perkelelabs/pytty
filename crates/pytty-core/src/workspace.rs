@@ -2204,7 +2204,12 @@ impl Workspace {
         let Some(window) = self.window_of(pane) else {
             return false;
         };
-        self.change_layout(window, |layout| layout.focus(pane))
+        let changed = self.change_layout(window, |layout| layout.focus(pane));
+        if !changed && let Some(session) = self.session(pane) {
+            // Reclaim shared PTY size when tapping an already-focused pane (no-op for previews).
+            session.reclaim_size();
+        }
+        changed
     }
 
     pub fn select_tab(&mut self, window: WindowId, tab: TabId) -> bool {

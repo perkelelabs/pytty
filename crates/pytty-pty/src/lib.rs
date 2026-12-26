@@ -691,18 +691,12 @@ impl PtyMaster {
         }
     }
 
-    /// Names of the foreground command started under `shell`. On Linux this walks
-    /// descendants in the foreground process group so wrapped agents (for example
-    /// `tokenhub run agy`) expose both the wrapper and the agent name.
+    /// Names of the foreground command started under `shell`. On Linux and for `tyttyy`
+    /// sessions on all platforms this walks descendants in the foreground process group so
+    /// wrapped agents (for example `tokenhub run agy` or `agentleman launch -- claude`)
+    /// expose both the wrapper and the agent name.
     pub fn foreground_command_names(&self, shell: &Child) -> Option<Vec<String>> {
-        #[cfg(target_os = "linux")]
-        {
-            self.0.foreground_command_names(shell.pid())
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            self.foreground_command_process(shell).map(|p| p.names())
-        }
+        self.0.foreground_command_names(shell.pid())
     }
 
     /// [`process_cwd`] of a process of this terminal. Inside a Flatpak `None` also when

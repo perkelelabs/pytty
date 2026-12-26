@@ -43,8 +43,8 @@ pub enum Agent {
 
 impl Agent {
     pub fn named(name: &str) -> Option<Self> {
-        match name {
-            "claude" => Some(Self::Claude),
+        match name.trim().to_ascii_lowercase().as_str() {
+            "claude" | "claude code" => Some(Self::Claude),
             "codex" => Some(Self::Codex),
             "agy" | "antigravity" => Some(Self::Antigravity),
             _ => None,

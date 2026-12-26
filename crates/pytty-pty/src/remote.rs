@@ -123,13 +123,25 @@ impl AnyMaster {
         }
     }
 
-    #[cfg(target_os = "linux")]
-    pub(crate) fn foreground_command_names(&self, _shell: u32) -> Option<Vec<String>> {
-        match self {
-            Self::Native(master) => master.foreground_group_names(),
-            Self::Remote(master) if master.client.local => unix::foreground_group_names(&master.fd),
-            Self::Remote(master) => master.client.foreground_names(master.id),
-            Self::Tyttyy(master) => master.foreground_command_names(),
+    pub(crate) fn foreground_command_names(&self, shell: u32) -> Option<Vec<String>> {
+        #[cfg(target_os = "linux")]
+        {
+            let _ = shell;
+            match self {
+                Self::Native(master) => master.foreground_group_names(),
+                Self::Remote(master) if master.client.local => {
+                    unix::foreground_group_names(&master.fd)
+                }
+                Self::Remote(master) => master.client.foreground_names(master.id),
+                Self::Tyttyy(master) => master.foreground_command_names(),
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            match self {
+                Self::Tyttyy(master) => master.foreground_command_names(),
+                _ => self.foreground_process(shell).map(|p| p.names()),
+            }
         }
     }
 

@@ -618,7 +618,8 @@ fn watch(shared: &Shared, notify: &dyn Fn()) {
                 .iter()
                 .filter(|(pane, _)| due || asked.contains(pane))
                 .map(|(&pane, watched)| {
-                    let always = !watched.prompts || asked.contains(&pane);
+                    let always =
+                        !watched.prompts || watched.posted.is_none() || asked.contains(&pane);
                     (pane, watched.session.clone(), always)
                 })
                 .collect()

@@ -601,6 +601,8 @@ struct SessionStreamState {
     foreground_names: Vec<String>,
     cwd: Option<String>,
     size: PtySize,
+    /// Size last reported by the server (`Attached` / `Resync`).
+    server_size: PtySize,
     /// Size explicitly set by this client (`TyttyyMaster::resize`); replayed on reconnect.
     push_size: Option<PtySize>,
     last_proc_refresh: Option<Instant>,
@@ -1250,6 +1252,7 @@ impl TyttyyConnection {
                     }
                     st.unacked_inputs.retain(|input| input.seq > ack);
                     let replay_inputs = st.unacked_inputs.iter().cloned().collect();
+                    st.server_size = server_size;
                     st.size = push_size.unwrap_or(server_size);
                     bridge.cv.notify_all();
                     replay_inputs
@@ -1333,6 +1336,7 @@ impl TyttyyConnection {
                 let mut st = b.state.lock();
                 st.offset = offset;
                 st.echo_enabled = echo_enabled;
+                st.server_size = size;
                 st.size = size;
                 st.chunks.push_back(snapshot);
                 b.cv.notify_all();
@@ -1683,6 +1687,7 @@ impl TyttyyConnection {
                 foreground_names: Vec::new(),
                 cwd: None,
                 size,
+                server_size: size,
                 push_size: None,
                 last_proc_refresh: None,
             }),
@@ -1759,6 +1764,7 @@ impl TyttyyConnection {
                 foreground_names: Vec::new(),
                 cwd: None,
                 size: PtySize::default(),
+                server_size: PtySize::default(),
                 push_size: None,
                 last_proc_refresh: None,
             }),
@@ -1911,7 +1917,11 @@ impl TyttyyMaster {
     }
 
     pub(crate) fn clear_size(&self) {
-        self.bridge.state.lock().push_size = None;
+        let mut st = self.bridge.state.lock();
+        st.push_size = None;
+        if st.server_size.cols > 0 && st.server_size.rows > 0 {
+            st.size = st.server_size;
+        }
     }
 
     pub(crate) fn initial_replay_bytes(&self) -> u64 {
@@ -1980,7 +1990,6 @@ impl TyttyyMaster {
         })
     }
 
-    #[cfg(target_os = "linux")]
     pub(crate) fn foreground_command_names(&self) -> Option<Vec<String>> {
         self.refresh_process_info_if_stale();
         let st = self.bridge.state.lock();

@@ -271,9 +271,14 @@ final class TerminalView: UIView, UIGestureRecognizerDelegate, UIEditMenuInterac
 
     func tookKeyboard() {
         Self.isKeyboardClosed = false
+        let created = !KeyBar.isReady
         KeyBar.shared.terminal = self
         KeyBar.shared.show(mods: latched)
         focus()
+        if created {
+            // Re-attach once after iOS 27's first UIInputView.init re-entry skipped it.
+            DispatchQueue.main.async { [weak self] in self?.reloadInputViews() }
+        }
     }
 
     func focus() { pytty_app_focus_pane(core.handle, pane) }
@@ -482,6 +487,7 @@ final class TerminalView: UIView, UIGestureRecognizerDelegate, UIEditMenuInterac
         let location = tap.location(in: self)
         let p = point(location)
         for p in around(p) where pytty_app_open_link(core.handle, pane, p.x, p.y) { return core.poll() }
+        if !isReading { focus() }
         if !isFirstResponder { _ = becomeFirstResponder() }
         mouse(PY_TTY_MOUSE_ACTION_PRESS, at: location)
         mouse(PY_TTY_MOUSE_ACTION_RELEASE, at: location)

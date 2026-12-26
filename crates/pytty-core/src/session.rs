@@ -1557,11 +1557,42 @@ impl Session {
     }
 
     /// Release this client's ownership of the shared PTY size (for example, while showing
-    /// a preview or conversation view, or when the surface is dropped).
+    /// a preview or conversation view, or when the surface is dropped). For `tyttyy`
+    /// sessions, align the local VT grid with the server size without sending a resize.
     pub fn release_size(&self) {
         *self.sent_size.lock() = None;
-        if let Program::Pty { master, .. } = &self.program {
-            master.clear_tyttyy_size();
+        let server = match &self.program {
+            Program::Pty { master, .. } => {
+                master.clear_tyttyy_size();
+                master.tyttyy_size().filter(|s| s.cols > 0 && s.rows > 0)
+            }
+            Program::Tmux => None,
+        };
+        if let Some(server) = server {
+            let mut vt = self.shared.vt.lock();
+            let cur = vt.size();
+            let target = GridSize {
+                cols: server.cols.max(1),
+                rows: server.rows.max(1),
+                ..cur
+            };
+            let changed = cur.cols != target.cols || cur.rows != target.rows;
+            if changed {
+                let _ = vt.resize(target);
+            }
+            drop(vt);
+            if changed {
+                self.shared.mark_dirty();
+            }
+        }
+    }
+
+    /// Reclaim the shared PTY size using the last size pushed by this client, if any.
+    pub fn reclaim_size(&self) {
+        // Drop the lock before calling `take_size` to avoid re-locking `sent_size`.
+        let size = *self.sent_size.lock();
+        if let Some(size) = size {
+            self.take_size(size);
         }
     }
 
@@ -1583,12 +1614,10 @@ impl Session {
         self.input_sent.store(true, Ordering::Release);
         let now = self.epoch.elapsed().as_millis() as u64;
         let last = self.last_input.swap(now, Ordering::Relaxed);
-        if now.saturating_sub(last) >= PAUSE && self.is_focused() {
-            // Not `size`: callers can hold the lock of the terminal.
-            let size = *self.sent_size.lock();
-            if let Some(size) = size {
-                self.take_size(size);
-            }
+        if now.saturating_sub(last) >= PAUSE {
+            // Reclaim even if the window is unfocused (e.g. scrolling an unfocused desktop
+            // window): preview and conversation views clear `sent_size`.
+            self.reclaim_size();
         }
     }
 
@@ -2276,6 +2305,7 @@ impl Session {
         self.shared.mark_dirty();
     }
 
+    #[cfg(test)]
     pub(crate) fn is_focused(&self) -> bool {
         self.shared.focused.load(Ordering::Acquire)
     }
@@ -5022,14 +5052,18 @@ mod tests {
         session.resize(grid).unwrap();
         assert_eq!(*session.sent_size.lock(), Some(grid));
 
-        // release_size clears sent_size so focus(true) / user_input() do not push a size.
+        // release_size clears sent_size so focus(true) / user_input() / reclaim_size() do not
+        // push a size or deadlock.
         session.release_size();
         assert_eq!(*session.sent_size.lock(), None);
         session.focus(true);
+        session.reclaim_size();
         assert_eq!(*session.sent_size.lock(), None);
 
-        // Subsequent resize with the same grid re-records sent_size.
+        // Subsequent resize with the same grid re-records sent_size; reclaim_size does not deadlock.
         session.resize(grid).unwrap();
+        assert_eq!(*session.sent_size.lock(), Some(grid));
+        session.reclaim_size();
         assert_eq!(*session.sent_size.lock(), Some(grid));
     }
 }
