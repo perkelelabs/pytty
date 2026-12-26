@@ -16,6 +16,8 @@ use super::{Enc, Reply, TyttyyConnection};
 pub const STREAMS_MINOR: u16 = 3;
 /// First minor version with the logs of agents.
 pub const LOGS_MINOR: u16 = 5;
+/// First minor version that carries a line to the program in a session.
+pub const CONTROL_MINOR: u16 = 7;
 /// What the other side of one stream can send ahead.
 const WINDOW: u32 = 256 << 10;
 /// What all streams together can, roughly: the output of a terminal waits behind it.
@@ -32,6 +34,7 @@ const END: u8 = 23;
 pub(super) const PONG: u8 = 24;
 const AGENT_LOG: u8 = 28;
 const READ_LOG: u8 = 29;
+const CONTROL: u8 = 31;
 
 /// How sure the machine is that a log is the one of the agent in the session.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -379,6 +382,25 @@ impl TyttyyConnection {
             Reply::AgentLog(log) => Ok(log),
             Reply::Failed(msg) => Err(failed(msg)),
             _ => Err(io::Error::other("unexpected log reply")),
+        }
+    }
+
+    /// One line for the program in `session` that names a control socket, and its answer, which
+    /// can come `wait` later. Empty: it names none.
+    pub fn control(
+        self: &Arc<Self>,
+        session: &str,
+        text: &str,
+        wait: Duration,
+    ) -> io::Result<String> {
+        self.check(CONTROL_MINOR)?;
+        let mut e = Enc::new();
+        e.str(session);
+        e.str(text);
+        match self.call_within(CONTROL, &e.0, ANSWER_WAIT + wait)? {
+            Reply::Control(text) => Ok(text),
+            Reply::Failed(msg) => Err(failed(msg)),
+            _ => Err(io::Error::other("unexpected control reply")),
         }
     }
 

@@ -691,18 +691,12 @@ impl PtyMaster {
         }
     }
 
-    /// Names of the foreground command started under `shell`. On Linux this walks
-    /// descendants in the foreground process group so wrapped agents (for example
-    /// `tokenhub run agy`) expose both the wrapper and the agent name.
+    /// Names of the foreground command started under `shell`. On Linux and for `tyttyy`
+    /// sessions on all platforms this walks descendants in the foreground process group so
+    /// wrapped agents (for example `tokenhub run agy` or `agentleman launch -- claude`)
+    /// expose both the wrapper and the agent name.
     pub fn foreground_command_names(&self, shell: &Child) -> Option<Vec<String>> {
-        #[cfg(target_os = "linux")]
-        {
-            self.0.foreground_command_names(shell.pid())
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            self.foreground_command_process(shell).map(|p| p.names())
-        }
+        self.0.foreground_command_names(shell.pid())
     }
 
     /// [`process_cwd`] of a process of this terminal. Inside a Flatpak `None` also when
@@ -764,6 +758,11 @@ impl PtyMaster {
     /// If backed by `tyttyy`, return the session's size as reported on attach or last resize.
     pub fn tyttyy_size(&self) -> Option<PtySize> {
         self.0.tyttyy_size()
+    }
+
+    /// Forget any size this client last sent to `tyttyy` so reconnect will not push it.
+    pub fn clear_tyttyy_size(&self) {
+        self.0.clear_tyttyy_size();
     }
 
     /// Drain any initial attach snapshot/replay chunks so the caller can parse them before

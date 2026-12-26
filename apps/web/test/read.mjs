@@ -133,6 +133,37 @@ for (const agent of ["claude", "agy", "codex"]) {
   await check(`${agent}: and it goes on`, async () => (await items(phone)).includes("You said: after the clear"));
 }
 
+// An agent in a box.
+await run(phone, "new_tab");
+await phone.waitForTimeout(1200);
+await type(phone, "claude --box");
+const inBox = async (what) => (await view(phone)).locator(what);
+await check("box: it asks for access", async () => (await (await inBox(".doors .asks")).innerText()).includes("Connect to seeds.example.org:443"), 15000);
+await check("box: what it sees", async () => (await (await inBox(".box summary")).innerText()).includes("sees only garden and 1 more right"));
+await shot(phone, "box-asks");
+await (await inBox(".doors .choice")).first().tap();
+await check("box: the question goes", async () => await (await inBox(".doors .asks")).count() === 0);
+await (await inBox(".box summary")).tap();
+await check("box: the right is there", async () => /seeds\.example\.org:443\s*Until it ends/.test(await (await inBox(".box .rights")).innerText()));
+await (await inBox(".box input[type=text]")).fill("no address");
+await (await inBox(".box form button")).tap();
+await check("box: it says what is wrong", async () => (await (await inBox(".box .wrong")).innerText()).includes("this is no address"));
+await shot(phone, "box-wrong");
+await (await inBox(".box input[type=text]")).fill("*.example.net");
+await (await inBox(".box label input")).tap();
+await (await inBox(".box form button")).tap();
+await check("box: I give a right", async () => /\*\.example\.net\s*Always/.test(await (await inBox(".box .rights")).innerText()) && !await (await inBox(".box .wrong")).isVisible());
+await phone.emulateMedia({ colorScheme: "light" });
+await shot(phone, "box-light");
+await phone.emulateMedia({ colorScheme: "dark" });
+await (await inBox(".box .stop")).tap();
+await (await inBox(".box .stop")).tap();
+await check("box: it ends", async () => await (await view(phone)).count() === 0 || !await (await inBox(".box")).isVisible());
+// With the shell in front the tab closes without a question.
+await phone.waitForTimeout(2500);
+await run(phone, "close_tab");
+await phone.waitForTimeout(800);
+
 // The terminal and back, remembered for all agents.
 const chosen = await state(phone, "S.focus");
 await phone.getByRole("button", { name: "Show the Terminal" }).tap();

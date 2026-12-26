@@ -515,6 +515,17 @@ impl PyTTYApplication {
             ".pytty-composer-placeholder { margin: 10px 22px; opacity: 0.55; }\n",
             ".pytty-composer-footer { padding: 2px 10px 8px 10px; }\n",
             ".pytty-composer-hint { font-size: 0.85em; }\n",
+            // Native conversation view bottom message bar (ui/read_view.rs).
+            ".pytty-read-root { background-color: var(--view-bg-color); }\n",
+            ".pytty-read-bar { background-color: var(--headerbar-bg-color); ",
+            "color: var(--window-fg-color); border-top: 1px solid var(--border-color); ",
+            "padding: 6px 10px; }\n",
+            ".pytty-read-scroll { background-color: var(--view-bg-color); ",
+            "border-radius: 16px; box-shadow: inset 0 0 0 1px var(--border-color); }\n",
+            ".pytty-read-input, .pytty-read-input text { background: transparent; ",
+            "color: var(--view-fg-color); caret-color: var(--accent-color); }\n",
+            ".pytty-read-placeholder { margin: 0 12px; opacity: 0.55; }\n",
+            ".pytty-read-attach, .pytty-read-send { min-width: 34px; min-height: 34px; }\n",
         ));
         gtk::style_context_add_provider_for_display(
             &display,
@@ -577,11 +588,15 @@ impl PyTTYApplication {
     }
 
     fn notified(&self, what: Notify) {
-        if let Notify::Pane(pane) = what
-            && let Some(term) = self.terminal(pane)
-            && term.is_mapped()
-        {
-            term.queue_frame();
+        if let Notify::Pane(pane) = what {
+            if let Some(term) = self.terminal(pane)
+                && term.is_mapped()
+            {
+                term.queue_frame();
+            }
+            if let Some(win) = self.window_of(pane) {
+                win.notify_read_screen(pane);
+            }
         }
         // Pane notifications may carry session events too; drain them once per main-loop turn.
         if !self.imp().pump_scheduled.replace(true) {
@@ -1151,6 +1166,10 @@ impl PyTTYApplication {
     /// Flatpak `xdg-open` on the host: the portal behind `GtkFileLauncher` opens only files
     /// that the sandbox can open. (`host::open_command` has the exception for text.)
     /// `Event::ProgramFailed` says when it did not start.
+    pub fn open_path(&self, pane: PaneId, path: &Path) {
+        self.open_file(pane, path);
+    }
+
     fn open_file(&self, pane: PaneId, path: &Path) {
         if super::host::in_flatpak() {
             if let Some(session) = with_ws(|ws| ws.session_handle(pane)) {

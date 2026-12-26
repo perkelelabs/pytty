@@ -120,6 +120,8 @@ modules:
         -t /app/share/icons/hicolor/scalable/apps
       - install -Dm644 apps/linux/data/icons/hicolor/symbolic/apps/com.perkelelabs.PyTTY-symbolic.svg
         -t /app/share/icons/hicolor/symbolic/apps
+      - install -Dm644 apps/linux/data/icons/hicolor/scalable/actions/pytty-chat-symbolic.svg
+        -t /app/share/icons/hicolor/scalable/actions
       - for n in 16 24 32 48 64 128 256 512; do
           mkdir -p /app/share/icons/hicolor/${n}x${n}/apps;
           rsvg-convert -w $n -h $n apps/linux/data/icons/hicolor/scalable/apps/com.perkelelabs.PyTTY.svg

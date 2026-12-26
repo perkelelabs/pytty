@@ -14,6 +14,12 @@ const KEYS = [
   ["Esc", "Escape", () => press("Escape")],
   ["Tab", "Tab", () => press("Tab")],
   ["Paste", "Paste", () => paste()],
+  [icon("list-add"), "Send Files", () => chooseFiles((files) => sendFiles(files, S.focus)), "direct-only"],
+  [icon("input-keyboard"), "Keyboard", () => {
+    const field = $("text");
+    if (document.activeElement === field) field.blur();
+    else field.focus({ preventScroll: true });
+  }, "direct-only"],
   ["⌫", "Backspace", () => press("Backspace")],
   ["↑", "Up", () => press("ArrowUp")],
   ["↓", "Down", () => press("ArrowDown")],
@@ -33,7 +39,7 @@ let draftOf = null;
 /** A button of the key row: the field for text keeps the focus, so the keyboard stays. */
 function key([text, name, act, extra]) {
   const button = el(`button${extra ? `.${extra}` : ""}`, { ariaLabel: name, tabIndex: -1 }, text);
-  const repeats = /^[↑↓←→⌫]$/.test(text);
+  const repeats = typeof text === "string" && /^[↑↓←→⌫]$/.test(text);
   let repeat = 0;
   let repeated = false;
   // No preventDefault here: WebKit then sends no click.
@@ -68,11 +74,13 @@ export function showHand() {
     draftOf = S.focus;
   }
   const field = $("text");
+  const isDirect = direct();
+  $("hand").classList.toggle("direct", isDirect);
   // A command is no sentence.
   field.setAttribute("autocapitalize", reading ? "sentences" : "none");
   field.setAttribute("autocorrect", reading ? "on" : "off");
   field.spellcheck = reading;
-  $("hint").textContent = reading ? `Message to ${agentOf(focusedPane())}` : direct() ? "Keys for the program" : "Command";
+  $("hint").textContent = reading ? `Message to ${agentOf(focusedPane())}` : isDirect ? "Keys for the program" : "Command";
   bubble();
   settle();
 }
@@ -334,6 +342,8 @@ function startTouch() {
       if (touch.reading && (touch.way === "scroll" || !getSelection().isCollapsed)) { touch = null; return; }
       if (touch.way === "swipe" && Math.min(touch.start, innerWidth - touch.start) < 16 && !standalone.matches) touch.way = "none";
       strip.setPointerCapture(event.pointerId);
+      // A program that scrolls itself wants to know where.
+      if (touch.way === "scroll") send("mouse", { pane: touch.at.pane, action: "motion", button: null, mods: 0, x: touch.at.x, y: touch.at.y });
       if (touch.way === "swipe") {
         cancelAnimationFrame(row.frame);
         // From here, not from the first touch: no jump at the start.
@@ -388,6 +398,11 @@ function startTouch() {
   };
   strip.addEventListener("pointerup", end);
   strip.addEventListener("pointercancel", end);
+  // Keep keyboard opening reliable inside a direct user click gesture when #write is hidden.
+  strip.addEventListener("click", (event) => {
+    if (!isHand() || !direct() || event.target.closest("a, .bar, .read")) return;
+    $("text").focus({ preventScroll: true });
+  });
   // The drawer closes with a swipe to the left.
   let from = 0;
   $("sidebar").addEventListener("touchstart", (event) => { from = event.touches[0].clientX; }, { passive: true });

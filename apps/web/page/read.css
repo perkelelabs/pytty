@@ -127,3 +127,23 @@
 .read .write-box button { flex: none; width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; }
 .read .write-box .attach { background: var(--read-box); border: 1px solid var(--read-line); }
 .read .write-box .send { background: var(--accent, #3584e4); color: #fff; }
+
+/* The box of the agent (box.js). */
+.read .box { flex: none; border-bottom: 1px solid var(--read-line); font-size: 14px; }
+.read .box > summary { padding: 4px 16px; min-height: 36px; }
+.read .box .inside { display: grid; gap: 12px; padding: 4px 16px 14px; max-width: 780px; margin: 0 auto; max-height: 55vh; overflow-y: auto; overflow-wrap: anywhere; }
+.read .box .rights { display: grid; gap: 6px; }
+.read .box .rights:empty { display: none; }
+.read .box .rights div { display: flex; justify-content: space-between; gap: 12px; }
+.read .box .rights small { flex: none; color: var(--read-soft); font-size: 13px; }
+.read .box form { display: grid; grid-template-columns: auto 1fr; gap: 9px; align-items: center; }
+.read .box :is(select, input[type=text]) { font: inherit; font-size: 16px; color: inherit; min-width: 0; width: 100%; min-height: 40px; padding: 0 10px; border-radius: 10px;
+  background: var(--read-box); border: 1px solid var(--read-line); }
+.read .box label { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; min-height: 32px; }
+.read .box label input { width: 18px; height: 18px; margin: 0; accent-color: var(--accent, #3584e4); }
+.read .box .next { grid-column: 1 / -1; margin: 0; color: var(--read-soft); }
+.read .box .pill { justify-self: start; min-height: 40px; padding: 0 16px; border-radius: 20px; font-weight: 600; background: color-mix(in srgb, currentColor 12%, transparent); }
+.read .box .stop, .read .wrong { color: light-dark(#c30000, #ff938c); }
+.read .wrong { margin: 0; }
+.read .doors .wrong { margin-top: 12px; }
+.read .doors .what { font-weight: 650; }

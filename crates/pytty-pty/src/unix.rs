@@ -317,7 +317,10 @@ pub(crate) fn spawn_in_place(program: &Path, argv: &[OsString]) -> io::Result<()
 }
 
 /// Wait for a child nobody else waits for, so it does not stay a zombie, then call `ended`.
-fn reap_in_background(pid: Pid, ended: impl FnOnce(ExitStatus) + Send + 'static) -> io::Result<()> {
+pub(crate) fn reap_in_background(
+    pid: Pid,
+    ended: impl FnOnce(ExitStatus) + Send + 'static,
+) -> io::Result<()> {
     std::thread::Builder::new()
         .name("pytty-detached".into())
         .spawn(move || {

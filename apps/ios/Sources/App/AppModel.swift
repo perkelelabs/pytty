@@ -35,6 +35,9 @@ final class AppModel {
     var picksFiles = false
     /// Files on their way to the machine of a terminal.
     private(set) var sending = 0
+    var showsSearch = false {
+        didSet { setKeyboard(!showsSearch) }
+    }
     var problem: String?
     /// A path in a conversation that the user tapped.
     var path: String?
@@ -45,6 +48,7 @@ final class AppModel {
     @ObservationIgnored private var window: UInt64 = 0
     @ObservationIgnored private var views: [UInt64: TerminalView] = [:]
     @ObservationIgnored private var opening: Task<Void, Never>?
+    @ObservationIgnored private let notificationDelegate = NotificationDelegate()
     /// The spaces and the agents of the core as `refresh` saw them last.
     @ObservationIgnored private var revision: (UInt64, UInt64) = (0, 0)
 
@@ -65,6 +69,7 @@ final class AppModel {
     /// Shows the machines. The Linux in the app starts with its first terminal.
     func start() {
         guard core == nil else { return }
+        UNUserNotificationCenter.current().delegate = notificationDelegate
         let core = Core()
         self.core = core
         core.onEvent = { [weak self] in self?.handle($0) }
@@ -74,6 +79,7 @@ final class AppModel {
         core.onPolled = { [weak self] in self?.refreshIfChanged() }
         appearanceChanged(dark: UITraitCollection.current.userInterfaceStyle == .dark)
         core.setNetwork(Tailnet.shared.status)
+        if Preferences.notifyAgentFinished { requestNotifications() }
         pytty_app_restore_on_launch(core.handle)
         core.poll()
         refresh()
@@ -184,6 +190,16 @@ final class AppModel {
         refresh()
     }
 
+    func find(_ query: String) -> [Core.PaletteItem] { core?.palette(query) ?? [] }
+
+    func run(_ item: Core.PaletteItem) {
+        guard let core else { return }
+        stopWaiting()
+        core.run(item)
+        core.poll()
+        refresh()
+    }
+
     func close(_ tab: Core.Tab) {
         guard let core else { return }
         for pane in tab.panes { pytty_app_close_pane(core.handle, pane) }
@@ -193,6 +209,59 @@ final class AppModel {
     func rename(_ space: Core.Space, to name: String) {
         guard let core else { return }
         _ = pytty_app_rename_space(core.handle, space.id, name)
+        core.poll()
+        refresh()
+    }
+
+    func move(_ tab: Core.Tab, to index: Int) {
+        guard let core else { return }
+        _ = pytty_app_move_tab(core.handle, tab.id, window, index)
+        core.poll()
+        refresh()
+    }
+
+    func move(_ tab: Core.Tab, to space: Core.Space) {
+        guard let core else { return }
+        _ = pytty_app_move_tab_to_space(core.handle, tab.id, space.id)
+        core.poll()
+        refresh()
+    }
+
+    func canMove(_ tab: Core.Tab, to space: Core.Space) -> Bool {
+        guard let core else { return false }
+        guard let reason = pytty_app_move_tab_to_space_unavailable(core.handle, tab.id, space.id) else {
+            return true
+        }
+        pytty_string_free(reason)
+        return false
+    }
+
+    func rename(_ tab: Core.Tab, to title: String) {
+        guard let core else { return }
+        _ = pytty_app_set_tab_title(core.handle, tab.id, title)
+        core.poll()
+        refresh()
+    }
+
+    func move(_ space: Core.Space, by delta: Int) {
+        guard let core else { return }
+        _ = pytty_app_move_space_by(core.handle, space.id, Int32(delta))
+        core.poll()
+        refresh()
+    }
+
+    func canMove(_ space: Core.Space, by delta: Int) -> Bool {
+        guard let core else { return false }
+        guard let reason = pytty_app_move_space_unavailable(core.handle, space.id, Int32(delta)) else {
+            return true
+        }
+        pytty_string_free(reason)
+        return false
+    }
+
+    func undoClose() {
+        guard let core, let pane = activeTab?.pane else { return }
+        _ = core.perform("undo_close", pane: pane)
         core.poll()
         refresh()
     }
@@ -219,6 +288,17 @@ final class AppModel {
         core?.setName(Preferences.deviceName)
         core?.setNetwork(Tailnet.shared.status)
         refresh()
+    }
+
+    func setNotifyAgentFinished(_ enabled: Bool) {
+        core?.setNotifyAgentFinished(enabled)
+        if enabled { requestNotifications() }
+    }
+
+    func open(pane: UInt64) {
+        guard let space = spaces.first(where: { $0.tabs.contains { $0.panes.contains(pane) } }),
+              let tab = space.tabs.first(where: { $0.panes.contains(pane) }) else { return }
+        select(tab, in: space)
     }
 
     private func setKeyboard(_ shows: Bool) {
@@ -398,6 +478,9 @@ final class AppModel {
             if event.text != Core.machine { problem = "\(event.text) does not answer" }
         case PY_TTY_EVENT_KIND_FONT_SIZE_CHANGED, PY_TTY_EVENT_KIND_CONFIG_RELOADED, PY_TTY_EVENT_KIND_PANE_APPEARANCE_CHANGED:
             views.values.forEach { $0.reloadFont() }
+        case PY_TTY_EVENT_KIND_SHOW_UI:
+            // From a keyboard: the shortcut of the core, Control+Shift+P.
+            if PyTTYUi(rawValue: UInt32(event.code)) == PY_TTY_UI_COMMAND_PALETTE { showsSearch = true }
         case PY_TTY_EVENT_KIND_COPY_TO_CLIPBOARD:
             if !event.text.isEmpty { UIPasteboard.general.string = event.text }
         case PY_TTY_EVENT_KIND_PASTE_REQUESTED:
@@ -417,7 +500,7 @@ final class AppModel {
         case PY_TTY_EVENT_KIND_BELL:
             UINotificationFeedbackGenerator().notificationOccurred(.warning)
         case PY_TTY_EVENT_KIND_NOTIFICATION, PY_TTY_EVENT_KIND_APP_NOTIFICATION:
-            notify(title: event.title, body: event.text)
+            notify(pane: event.pane, title: event.title, body: event.text)
         case PY_TTY_EVENT_KIND_CLIPBOARD_READ:
             if let core { pytty_app_answer_clipboard_read(core.handle, event.pane, false, nil, 0) }
         case PY_TTY_EVENT_KIND_CONFIG_WARNING, PY_TTY_EVENT_KIND_CONFIG_FAILED:
@@ -454,6 +537,8 @@ final class AppModel {
                     view?.window?.windowScene?.requestGeometryUpdate(
                         .iOS(interfaceOrientations: parts[1] == "landscape" ? .landscapeRight : .portrait))
                 case "machines": showsMachines = true
+                case "search":
+                    if parts.count > 1 { find(parts[1]).first.map(run) } else { showsSearch = true }
                 case "settings": showsSettings = true
                 case "devices":
                     settingsPath = [.devices]
@@ -483,11 +568,30 @@ final class AppModel {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { @Sendable _, _ in }
     }
 
-    private func notify(title: String, body: String) {
+    private func notify(pane: UInt64, title: String, body: String) {
         let content = UNMutableNotificationContent()
         content.title = title.isEmpty ? "PyTTY" : title
         content.body = body
         content.sound = .default
+        if pane != 0 { content.userInfo["pane"] = pane }
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+    }
+}
+
+private final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification
+    ) async -> UNNotificationPresentationOptions {
+        [.banner, .sound]
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse
+    ) async {
+        let pane = (response.notification.request.content.userInfo["pane"] as? NSNumber)?.uint64Value ?? 0
+        guard pane != 0 else { return }
+        await MainActor.run { AppModel.shared.open(pane: pane) }
     }
 }

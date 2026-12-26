@@ -71,3 +71,6 @@ RUN dnf -y install --setopt=install_weak_deps=False \
 
 # Benchmark (`scripts/linux.sh bench`): script(1) runs the PTY floor, a PTY with no terminal.
 RUN dnf -y install --setopt=install_weak_deps=False util-linux-script && dnf clean all
+
+# WebKitGTK 6.0 for the native conversation view (apps/linux/src/ui/read_view.rs).
+RUN dnf -y install --setopt=install_weak_deps=False webkitgtk6.0-devel && dnf clean all

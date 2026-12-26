@@ -3,8 +3,36 @@ import UIKit
 
 /// The row above the keyboard with the keys that a phone keyboard does not have.
 final class KeyBar: UIInputView {
+    private static var instance: KeyBar?
+    private static var isInitializing = false
+    /// Called when the bar enters a window or lays out so `PagerView` keeps terminal rows clear.
+    static var onFrameChange: (() -> Void)?
+
     /// One for all terminals: it stays where it is when another one gets the keyboard.
-    static let shared = KeyBar()
+    /// Avoids Swift's `dispatch_once` because iOS 27's `UIInputView.init` can re-enter
+    /// `TerminalView.inputAccessoryView` while constructing `UITextEffectsWindow`.
+    static var shared: KeyBar {
+        if let instance { return instance }
+        isInitializing = true
+        let bar = KeyBar()
+        isInitializing = false
+        instance = bar
+        return bar
+    }
+
+    /// Returns true once the shared bar has been constructed.
+    static var isReady: Bool { instance != nil }
+
+    /// Returns the shared bar if it already exists, without constructing it.
+    static var current: KeyBar? { instance }
+
+    /// Returns the shared bar, or nil if UIKit re-entered `inputAccessoryView` while
+    /// `KeyBar.init()` is still running.
+    static var sharedIfReady: KeyBar? {
+        if let instance { return instance }
+        guard !isInitializing else { return nil }
+        return shared
+    }
 
     weak var terminal: TerminalView? {
         didSet { paste.target = terminal }
@@ -42,7 +70,6 @@ final class KeyBar: UIInputView {
             press(image: "arrow.left", "Left", Key.left, repeats: true), press(image: "arrow.down", "Down", Key.down, repeats: true),
             press(image: "arrow.up", "Up", Key.up, repeats: true), press(image: "arrow.right", "Right", Key.right, repeats: true),
             type("/"), type("|"), type("~"), type("-"), type("_"), type("`"),
-            attach,
         ]
         let row = UIStackView(arrangedSubviews: keys)
         row.spacing = 6
@@ -52,14 +79,19 @@ final class KeyBar: UIInputView {
         let hide = key(image: "keyboard.chevron.compact.down", name: "Hide Keyboard") { [weak self] in
             self?.terminal?.hideKeyboard(byUser: true)
         }
-        for view in [row, scroll, paste, hide] { view.translatesAutoresizingMaskIntoConstraints = false }
+        for view in [row, scroll, attach, paste, hide] { view.translatesAutoresizingMaskIntoConstraints = false }
         scroll.addSubview(row)
         addSubview(scroll)
+        addSubview(attach)
         addSubview(paste)
         addSubview(hide)
         NSLayoutConstraint.activate([
             scroll.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: paste.leadingAnchor, constant: -6),
+            scroll.trailingAnchor.constraint(equalTo: attach.leadingAnchor, constant: -6),
+            attach.trailingAnchor.constraint(equalTo: paste.leadingAnchor, constant: -6),
+            attach.topAnchor.constraint(equalTo: scroll.topAnchor),
+            attach.heightAnchor.constraint(equalTo: scroll.heightAnchor),
+            attach.widthAnchor.constraint(equalToConstant: 38),
             paste.trailingAnchor.constraint(equalTo: hide.leadingAnchor, constant: -6),
             paste.topAnchor.constraint(equalTo: scroll.topAnchor),
             paste.heightAnchor.constraint(equalTo: scroll.heightAnchor),
@@ -75,6 +107,16 @@ final class KeyBar: UIInputView {
             hide.topAnchor.constraint(equalTo: scroll.topAnchor),
             hide.heightAnchor.constraint(equalTo: scroll.heightAnchor),
         ])
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        Self.onFrameChange?()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        Self.onFrameChange?()
     }
 
     @available(*, unavailable)
