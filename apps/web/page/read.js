@@ -328,7 +328,7 @@ export class View {
 
   showsLog() { return this.state === "log" || this.state === "empty"; }
 
-  question({ text, choices }) {
+  question({ text, choices, cancels }) {
     const buttons = choices.map((choice, to) => el("button.choice", {
       onclick: () => {
         // The same question can come again: then the server sends another status before it.
@@ -339,7 +339,8 @@ export class View {
         if (choice.writes) this.host.write();
       },
     }, el("b", {}, choice.text), choice.about ? el("small", {}, choice.about) : null));
-    return [el("div.asks", {}, el("b", {}, `${this.host.name} asks`), text ? el("div.words.pans", {}, text) : null, buttons)];
+    return [el("div.asks", {}, el("b", {}, `${this.host.name} asks`), text ? el("div.words.pans", {}, text) : null, buttons,
+      cancels && this.host.stop ? el("button.pill", { onclick: () => this.host.stop() }, "Cancel") : null)];
   }
 
   drawStatus() {

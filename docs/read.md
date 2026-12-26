@@ -32,6 +32,11 @@ or gives way to another file starts the view again.
 - `answer(texts, to)` for a button. The mark of the terminal moves one step for each `screen` call, and Enter
   goes out only when the mark is on the answer and the question is still the same.
 
+`screen.rs` finds a question in the rows of the terminal: a list with numbers, also with a second column and a row
+that opens more (`/model` of Claude Code), or a list where only the mark shows it and the last rows name the keys
+(`/resume`, *Trust this folder?*). The view has the answers that are on the screen: a long list goes on in the
+terminal. Where the screen says that Esc ends the question, it has *Cancel* too.
+
 Messages to the page, each with `pane`:
 
 | `t` | Has |

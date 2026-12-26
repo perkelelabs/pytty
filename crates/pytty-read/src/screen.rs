@@ -243,11 +243,20 @@ pub struct Question {
     pub rows: Vec<String>,
     pub choices: Vec<Choice>,
     pub marked: usize,
+    /// Esc ends it without an answer, as its screen says.
+    pub cancels: bool,
 }
 
 impl Question {
+    /// What explains an answer can change while the question stays, such as `5 seconds ago`.
     pub fn same(&self, other: &Self) -> bool {
-        self.choices == other.choices
+        let texts = |of: &Self| {
+            of.choices
+                .iter()
+                .map(|c| c.text.clone())
+                .collect::<Vec<_>>()
+        };
+        texts(self) == texts(other)
     }
 
     pub fn json(&self) -> Value {
@@ -257,14 +266,14 @@ impl Question {
                 .any(|start| choice.text.starts_with(start));
             json!({ "text": choice.text, "about": choice.about, "writes": writes })
         });
-        json!({ "text": self.rows.join("\n"), "choices": choices.collect::<Vec<_>>(), "marked": self.marked })
+        json!({ "text": self.rows.join("\n"), "choices": choices.collect::<Vec<_>>(), "marked": self.marked, "cancels": self.cancels })
     }
 }
 
 /// A row that is only a line or an empty part of a box.
 fn is_rule(row: &str) -> bool {
     let row = row.trim();
-    row.chars().count() > 5 && row.chars().all(|c| "─━═╌┄-╭╮╰╯┌┐└┘├┤".contains(c))
+    row.chars().count() > 5 && row.chars().all(|c| "─━═╌┄▔-╭╮╰╯┌┐└┘├┤".contains(c))
 }
 
 /// Without the sides of a box.
@@ -290,81 +299,226 @@ fn numbered(row: &str) -> Option<(bool, usize, &str, usize)> {
     (!text.is_empty()).then_some((marked, number, text, before))
 }
 
+/// The two columns of a row: what is after two spaces or more explains what is before them.
+fn columns_of(text: &str) -> (&str, &str) {
+    let (name, about) = text.split_once("  ").unwrap_or((text, ""));
+    (name.trim_end(), about.trim_start())
+}
+
+/// `▸   More models`: a row in a list of numbered answers that opens or closes a part of it. The
+/// marked sign, the text, and the column of its sign.
+fn fold(row: &str) -> Option<(bool, &str, usize)> {
+    let start = row.trim_start();
+    let rest = start.strip_prefix('❯').map(str::trim_start);
+    let sign = rest.unwrap_or(start);
+    let text = sign.strip_prefix(['▸', '▾'])?.strip_prefix("  ")?.trim();
+    let column = row.chars().count() - sign.chars().count();
+    (!text.is_empty()).then_some((rest.is_some(), text, column))
+}
+
+fn indent(row: &str) -> usize {
+    row.chars().take_while(|c| c.is_whitespace()).count()
+}
+
+fn join(to: &mut String, text: &str) {
+    if !to.is_empty() && !text.is_empty() {
+        to.push(' ');
+    }
+    to.push_str(text);
+}
+
+/// Whether the screen says that Esc ends the question.
+fn cancels(rows: &[&str]) -> bool {
+    let rows = rows.iter().rev().take(8).rev().map(|row| row.trim());
+    let text = rows.collect::<Vec<_>>().join(" ").to_lowercase();
+    text.contains("esc to cancel") || text.contains("esc to close")
+}
+
 /// The question at the end of the screen. `None` also when there is one that this cannot read
 /// surely, such as one with several answers to tick. `columns` is the width of the terminal.
 pub fn question(screen: &str, columns: usize) -> Option<Question> {
     let rows: Vec<&str> = screen.trim_end().lines().map(inner).collect();
+    with_numbers(&rows, columns).or_else(|| without_numbers(&rows))
+}
+
+fn with_numbers(rows: &[&str], columns: usize) -> Option<Question> {
     let first = rows
         .iter()
         .rposition(|row| numbered(row).is_some_and(|(_, number, ..)| number == 1))?;
     // A question is the last thing on the screen.
-    if rows.len() - first > 40 {
+    if rows.len() - first > 80 {
         return None;
     }
     let mut choices: Vec<Choice> = Vec::new();
     let mut marked = None;
+    let mut numbers = 0;
+    // Where the numbers, the text and what explains it start.
+    let mut sign = 0;
     let mut column = 0;
+    let mut second = None;
     let mut after = 0;
     let mut broken = false;
     let mut width = 0;
     for row in &rows[first..] {
         let before_it = std::mem::replace(&mut width, row.trim_end().chars().count());
-        if let Some((mark, number, text, before)) = numbered(row) {
-            if number != choices.len() + 1 || broken {
+        let part = fold(row).filter(|(.., at)| *at == sign && numbers > 0 && after == 0);
+        let (mark, text) = if let Some((mark, text, _)) = part {
+            (mark, text)
+        } else if let Some((mark, number, text, before)) = numbered(row) {
+            if number != numbers + 1 || broken {
                 return None;
             }
-            if mark && marked.replace(choices.len()).is_some() {
-                return None;
-            }
-            let ticks = ["[ ]", "[x]", "[✓]", "[✔]", "☐", "☑", "☒"];
-            if ticks.iter().any(|tick| text.starts_with(tick)) {
-                return None;
-            }
+            numbers = number;
+            let start = row.trim_start().trim_start_matches(MARKS).trim_start();
+            sign = row.chars().count() - start.chars().count();
             column = before;
-            choices.push(Choice {
-                text: text.to_owned(),
-                about: String::new(),
-            });
-            after = 0;
+            (mark, text)
+        } else {
+            let start = indent(row);
+            let text = row.trim();
+            if text.is_empty() || is_rule(row) {
+                after += 1;
+                continue;
+            }
+            // The place for a message is there again: the list above it is a part of the text.
+            if text.starts_with(MARKS) {
+                return None;
+            }
+            if after == 0 && start + 1 >= column {
+                let last = choices.last_mut()?;
+                // A text that did not fit goes on at the same column, and so does what explains it.
+                if let Some(second) = second {
+                    let (name, about) = if start + 1 >= second {
+                        ("", text)
+                    } else {
+                        columns_of(text)
+                    };
+                    join(&mut last.text, name);
+                    join(&mut last.about, about);
+                    continue;
+                }
+                // The agents leave some columns free at the side.
+                let word = text.split(' ').next().unwrap_or("").chars().count();
+                let wrapped = last.about.is_empty() && before_it + 1 + word + 3 > columns;
+                let to = if wrapped {
+                    &mut last.text
+                } else {
+                    &mut last.about
+                };
+                join(to, text);
+            } else {
+                broken = true;
+                after += 1;
+                // Hints for the keys, not a text that goes on.
+                if after > 8 {
+                    return None;
+                }
+            }
             continue;
-        }
-        let start = row.chars().take_while(|c| c.is_whitespace()).count();
-        let text = row.trim();
-        if text.is_empty() || is_rule(row) {
-            after += 1;
-            continue;
-        }
-        // The place for a message is there again: the list above it is a part of the text.
-        if text.starts_with(MARKS) {
+        };
+        if mark && marked.replace(choices.len()).is_some() {
             return None;
         }
-        if after == 0 && start + 1 >= column {
-            let last = choices.last_mut()?;
-            // A text that did not fit goes on at the same column, and so does what explains it.
-            // The agents leave some columns free at the side.
-            let word = text.split(' ').next().unwrap_or("").chars().count();
-            let wrapped = last.about.is_empty() && before_it + 1 + word + 3 > columns;
-            let to = if wrapped {
-                &mut last.text
-            } else {
-                &mut last.about
-            };
-            if !to.is_empty() {
-                to.push(' ');
-            }
-            to.push_str(text);
-        } else {
-            broken = true;
-            after += 1;
-            // Hints for the keys, not a text that goes on.
-            if after > 8 {
-                return None;
-            }
+        let ticks = ["[ ]", "[x]", "[✓]", "[✔]", "☐", "☑", "☒"];
+        if ticks.iter().any(|tick| text.starts_with(tick)) {
+            return None;
         }
+        let (name, about) = columns_of(text);
+        let end = row.trim_end().chars().count();
+        second = (!about.is_empty()).then(|| end - about.chars().count());
+        choices.push(Choice {
+            text: name.to_owned(),
+            about: about.to_owned(),
+        });
+        after = 0;
     }
     if choices.len() < 2 {
         return None;
     }
+    Some(Question {
+        rows: text_above(rows, first),
+        choices,
+        marked: marked?,
+        cancels: cancels(rows),
+    })
+}
+
+/// A list where only the mark shows that it is one, so its last rows must name the keys for it:
+/// `enter to confirm · esc to cancel`. One with a place to search, such as `/resume` of Claude
+/// Code, has an empty row between its answers, and what explains each one is below it.
+fn without_numbers(rows: &[&str]) -> Option<Question> {
+    let end = rows.iter().rposition(|row| row.trim().is_empty())?;
+    let hint: Vec<&str> = rows[end..].iter().map(|row| row.trim()).collect();
+    let hint = hint.join(" ").to_lowercase();
+    if !hint.contains("esc to ") {
+        return None;
+    }
+    let text_of = |row: &str| {
+        let text = row
+            .trim_start()
+            .strip_prefix('❯')?
+            .strip_prefix(' ')?
+            .trim();
+        (!text.is_empty()).then(|| text.to_owned())
+    };
+    let mark = rows[..end].iter().rposition(|row| text_of(row).is_some())?;
+    let column = indent(rows[mark]) + 2;
+    let from = mark.saturating_sub(80);
+    let search = rows[from..mark]
+        .iter()
+        .rposition(|row| row.trim_start().starts_with('⌕'))
+        .map(|at| from + at);
+    // A narrow terminal has no room for all keys.
+    if search.is_none() && !hint.contains("enter to ") {
+        return None;
+    }
+    let mut choices: Vec<Choice> = Vec::new();
+    let mut marked = None;
+    let is_answer =
+        |at: usize| at == mark || (!rows[at].trim().is_empty() && indent(rows[at]) == column);
+    let mut add = |at: usize, choices: &mut Vec<Choice>| {
+        if at == mark {
+            marked = Some(choices.len());
+        }
+        choices.push(Choice {
+            text: text_of(rows[at]).unwrap_or_else(|| rows[at].trim().to_owned()),
+            about: String::new(),
+        });
+    };
+    let first = if let Some(search) = search {
+        let mut starts = true;
+        for (at, row) in rows.iter().enumerate().take(end).skip(search + 1) {
+            if row.trim().is_empty() {
+                starts = true;
+            } else if starts && is_answer(at) {
+                add(at, &mut choices);
+                starts = false;
+            } else if !starts {
+                join(&mut choices.last_mut()?.about, row.trim());
+            }
+        }
+        search
+    } else {
+        let first = (0..mark).rev().take_while(|&at| is_answer(at)).last();
+        let first = first.unwrap_or(mark);
+        for at in (first..end).take_while(|&at| is_answer(at)) {
+            add(at, &mut choices);
+        }
+        first
+    };
+    if choices.len() < 2 {
+        return None;
+    }
+    Some(Question {
+        rows: text_above(rows, first),
+        choices,
+        marked: marked?,
+        cancels: cancels(rows),
+    })
+}
+
+/// What the question says above its answers, which start at `first`.
+fn text_above(rows: &[&str], first: usize) -> Vec<String> {
     let from = first.saturating_sub(24);
     let above = &rows[from..first];
     let start = above.iter().rposition(|row| is_rule(row)).map(|at| at + 1);
@@ -386,11 +540,7 @@ pub fn question(screen: &str, columns: usize) -> Option<Question> {
     while above.last().is_some_and(blank) {
         above.pop();
     }
-    Some(Question {
-        rows: above,
-        choices,
-        marked: marked?,
-    })
+    above
 }
 
 /// Whether the place for a message is at the end of the screen. A message that was sent looks
@@ -636,6 +786,58 @@ mod tests {
 
         let codex = "  Would you like to run the following command?\n\n  $ touch x\n\n› 1. Yes, proceed (y)\n  2. No (esc)\n\n  Press enter to confirm or esc to cancel";
         assert_eq!(question(codex, 80).unwrap().marked, 0);
+    }
+
+    #[test]
+    fn the_models_of_claude() {
+        let wide = "❯ /model\n▔▔▔▔▔▔▔▔▔▔▔▔\n  Select model\n  Your pick is the default.\n\n    1.  Default (recommended)  Opus 5.6 · For everyday tasks\n  ❯ 2.  Opus 5.6 ✔             For everyday tasks\n    ▸   More models\n\n  ◐ Medium effort (default) ←/→ to adjust\n\n  ↑/↓ to navigate · enter to save · esc to cancel";
+        let is = question(wide, 80).unwrap();
+        assert_eq!(
+            texts(&is),
+            ["Default (recommended)", "Opus 5.6 ✔", "More models"]
+        );
+        assert_eq!(is.choices[0].about, "Opus 5.6 · For everyday tasks");
+        assert_eq!((is.marked, is.cancels), (1, true));
+        assert_eq!(is.rows, ["Select model", "Your pick is the default."]);
+
+        let open = "    1.  Default  For all\n  ❯ ▾   More models\n    2.  Opus 5   For more\n\n  esc to cancel";
+        let is = question(open, 80).unwrap();
+        assert_eq!(texts(&is), ["Default", "More models", "Opus 5"]);
+        assert_eq!(is.marked, 1);
+
+        let narrow = "  Select model\n\n    1.  Default        Opus 5.6\n        (recommended)\n  ❯ 2.  Opus 5.6 ✔     For complex\n                       work\n    ▸   More models\n\n  enter to save · esc to\n  cancel";
+        let is = question(narrow, 37).unwrap();
+        assert_eq!(
+            texts(&is),
+            ["Default (recommended)", "Opus 5.6 ✔", "More models"]
+        );
+        assert_eq!(is.choices[1].about, "For complex work");
+        assert!(is.cancels);
+    }
+
+    #[test]
+    fn a_list_without_numbers() {
+        let resume = "❯ /resume\n▔▔▔▔▔▔▔▔▔▔▔▔\n  Resume session\n\n  ⌕ type to search\n\n    Water the tomatoes\n    3 seconds ago · main\n\n  ❯ A new fence\n    1 day ago · main ·\n    /garden\n\n    Seeds\n    2 days ago · main\n\n  ↑/↓ to navigate · enter to resume · esc\n  to close";
+        let is = question(resume, 80).unwrap();
+        assert_eq!(texts(&is), ["Water the tomatoes", "A new fence", "Seeds"]);
+        assert_eq!(is.choices[1].about, "1 day ago · main · /garden");
+        assert_eq!((is.marked, is.cancels), (1, true));
+        assert_eq!(is.rows, ["Resume session"]);
+        let later = question(&resume.replace("3 seconds", "4 seconds"), 80).unwrap();
+        assert!(is.same(&later));
+        let one =
+            "  ⌕ type to search\n\n  ❯ Seeds\n    2 days ago\n\n  enter to resume · esc to close";
+        assert_eq!(question(one, 80), None, "its time is no answer");
+
+        let trust = " Trust this folder?\n\n Files here can run code.\n\n ❯ No, exit\n   Yes, I trust this folder\n\n enter to confirm · esc to cancel";
+        let is = question(trust, 80).unwrap();
+        assert_eq!(texts(&is), ["No, exit", "Yes, I trust this folder"]);
+        assert_eq!(is.marked, 0);
+
+        let message = "❯ a message\n  its second row\n\n  Press any key";
+        assert_eq!(question(message, 80), None);
+        let place = "────────\n❯ a draft\n  goes on\n────────\n  ~ │ Opus";
+        assert_eq!(question(place, 80), None);
     }
 
     #[test]
