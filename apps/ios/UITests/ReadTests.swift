@@ -193,8 +193,6 @@ extension UseTests {
         newTab()
         app.buttons.matching(NSPredicate(format: "isSelected == true")).firstMatch.press(forDuration: 1)
         app.buttons["Close Tab"].firstMatch.tap()
-        driver.wait(1)
-        app.buttons["Close Tab"].firstMatch.tap()
         XCTAssert(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         driver.wait(2)
         driver.shot("keyboard-after-close")

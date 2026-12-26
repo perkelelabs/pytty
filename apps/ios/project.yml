@@ -40,6 +40,7 @@ targets:
       - path: build/guest
         type: folder
         buildPhase: resources
+        optional: true
     dependencies:
       - framework: build/PyTTYCore.xcframework
         embed: false
@@ -66,7 +67,11 @@ targets:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
-        UISupportedInterfaceOrientations~ipad: *orientations
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
         NSLocalNetworkUsageDescription: PyTTY connects to your other computers directly when they are near.
         # The server with the system for the Linux is a computer of the user, in the tailnet.
         NSAppTransportSecurity: { NSAllowsArbitraryLoads: true }
@@ -124,7 +129,11 @@ targets:
         UILaunchScreen: {}
         CADisableMinimumFrameDurationOnPhone: true
         UISupportedInterfaceOrientations: *orientations
-        UISupportedInterfaceOrientations~ipad: *orientations
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
         NSLocalNetworkUsageDescription: PyTTY connects to your other computers directly when they are near.
         NSAppTransportSecurity: { NSAllowsLocalNetworking: true }
         ITSAppUsesNonExemptEncryption: false

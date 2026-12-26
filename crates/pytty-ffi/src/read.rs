@@ -120,6 +120,7 @@ pub unsafe extern "C" fn pytty_app_read_message(
     match message["t"].as_str() {
         Some("read_screen") => show_screen(app, pane),
         Some("read_older") => reader.older(),
+        Some("read_box") => reader.change_box(&message),
         Some("read_answer") => {
             let choices = message["choices"].as_array().into_iter().flatten();
             let choices: Vec<&str> = choices.filter_map(Value::as_str).collect();

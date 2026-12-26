@@ -416,7 +416,7 @@ final class MessageField: UITextView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("not supported") }
 
-    override var inputAccessoryView: UIView? { nil }
+    override var inputAccessoryView: UIView? { get { nil } set {} }
 
     override func layoutSubviews() {
         super.layoutSubviews()

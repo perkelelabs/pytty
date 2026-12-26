@@ -63,16 +63,29 @@ fn codex(row: &str) -> Option<(String, String)> {
     whole(text, &without_hint(about))
 }
 
-/// `⣾ Running command... 18s`
+/// `⣾ Running command... 18s` or `⋮ Reading file...`
 fn antigravity(row: &str) -> Option<(String, String)> {
-    let row = after_sign(row, |c| !c.is_alphanumeric()).unwrap_or(row);
+    let (had_sign, row) = match after_sign(row, |c| !c.is_alphanumeric()) {
+        Some(rest) => (true, rest),
+        None => (false, row),
+    };
     let (text, about) = row.split_once("...").or_else(|| row.split_once('…'))?;
+    let text = text.trim();
     let about = about.trim().trim_matches(['(', ')']);
     let is_time = |word: &str| {
         word.ends_with(['h', 'm', 's']) && word.starts_with(|c: char| c.is_ascii_digit())
     };
-    let is_work = text.starts_with(char::is_uppercase) && about.split(' ').all(is_time);
-    (is_work || (about.is_empty() && WAITS.contains(&text))).then_some(())?;
+    let is_work = !about.is_empty()
+        && text.starts_with(char::is_uppercase)
+        && about.split_whitespace().all(is_time);
+    let is_plain_wait = about.is_empty()
+        && (WAITS.contains(&text)
+            || (had_sign
+                && text.starts_with(char::is_uppercase)
+                && !text.is_empty()
+                && text.chars().all(|c| c.is_alphabetic() || c == ' ')
+                && text.split_whitespace().count() <= 4));
+    (is_work || is_plain_wait).then_some(())?;
     whole(&format!("{text}…"), about)
 }
 
@@ -490,6 +503,18 @@ mod tests {
         assert_eq!(
             work(Agent::Antigravity, "Generating..."),
             pair("Generating…", "")
+        );
+        assert_eq!(
+            work(Agent::Antigravity, "⋮ Reading file..."),
+            pair("Reading file…", "")
+        );
+        assert_eq!(
+            work(Agent::Antigravity, "⋮ Running command..."),
+            pair("Running command…", "")
+        );
+        assert_eq!(
+            work(Agent::Antigravity, "⋮ Loading..."),
+            pair("Loading…", "")
         );
         assert_eq!(work(Agent::Antigravity, "Wait... what is this"), None);
     }

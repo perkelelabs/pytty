@@ -211,6 +211,7 @@ On Linux the desktop limits some options; the settings window says so on each ro
 | Option | Type | Default | Description |
 |---|---|---|---|
 | `desktop` | bool | `true` | Show desktop notifications programs send (OSC 9, OSC 777). |
+| `agent_finished` | bool | `false` | Notify when an agent finishes (OSC 7501 `done`). |
 | `long_command_seconds` | integer, 0 to 86400 | `10` | Notify when a command that ran at least this many seconds finishes; 0 is off. Needs shell integration. |
 | `only_when_unfocused` | bool | `true` | Only notify while the pane is not focused. |
 | `bell` | `sound`, `visual`, `both`, `none` | `"sound"` | What the bell does. |

@@ -44,6 +44,13 @@ impl AnyMaster {
         }
     }
 
+    pub(crate) fn foreground_command_names(&self, shell: u32) -> Option<Vec<String>> {
+        match self {
+            Self::ConPty(master) => master.foreground_command_process(shell).map(|p| p.names()),
+            Self::Tyttyy(master) => master.foreground_command_names(),
+        }
+    }
+
     pub(crate) fn process_cwd(&self, pid: u32, deadline: Instant) -> Option<PathBuf> {
         match self {
             Self::ConPty(master) => master.process_cwd(pid, deadline),
@@ -104,6 +111,12 @@ impl AnyMaster {
         match self {
             Self::ConPty(_) => None,
             Self::Tyttyy(master) => Some(master.size()),
+        }
+    }
+
+    pub(crate) fn clear_tyttyy_size(&self) {
+        if let Self::Tyttyy(master) = self {
+            master.clear_size();
         }
     }
 

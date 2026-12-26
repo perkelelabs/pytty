@@ -213,6 +213,45 @@ impl TabContent {
             .collect()
     }
 
+    pub fn is_reading(&self, pane: PaneId) -> bool {
+        self.imp()
+            .panes
+            .borrow()
+            .get(&pane)
+            .is_some_and(PaneView::is_reading)
+    }
+
+    pub fn focus_read(&self, pane: PaneId) {
+        if let Some(view) = self.imp().panes.borrow().get(&pane) {
+            view.focus_read();
+        }
+    }
+
+    pub fn notify_read_screen(&self, pane: PaneId) {
+        if let Some(view) = self.imp().panes.borrow().get(&pane) {
+            view.notify_read_screen();
+        }
+    }
+
+    pub fn set_reading(&self, pane: PaneId, agent: Option<pytty_read::Agent>) {
+        if let Some(view) = self.imp().panes.borrow().get(&pane) {
+            view.set_reading(agent);
+        }
+    }
+
+    pub fn all_read_views(&self) -> Vec<Rc<super::read_view::ReadView>> {
+        self.imp()
+            .panes
+            .borrow()
+            .values()
+            .filter_map(PaneView::read_view)
+            .collect()
+    }
+
+    pub fn pane_ids(&self) -> Vec<PaneId> {
+        self.imp().panes.borrow().keys().copied().collect()
+    }
+
     /// Title bar height (logical px) above `pane`'s terminal widget.
     pub fn pane_bar_height(&self, pane: PaneId) -> i32 {
         self.imp()

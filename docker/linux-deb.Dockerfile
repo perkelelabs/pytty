@@ -8,7 +8,7 @@ FROM ${BASE}
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
         build-essential pkg-config curl ca-certificates xz-utils git dpkg-dev file \
-        libgtk-4-dev libadwaita-1-dev libgtk4-layer-shell-dev libfontconfig-dev libfreetype-dev \
+        libgtk-4-dev libadwaita-1-dev libgtk4-layer-shell-dev libfontconfig-dev libfreetype-dev libwebkitgtk-6.0-dev \
         libvulkan-dev librsvg2-bin appstream desktop-file-utils \
     && rm -rf /var/lib/apt/lists/*
 

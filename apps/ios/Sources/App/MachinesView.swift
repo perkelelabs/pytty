@@ -9,9 +9,10 @@ struct MachinesView: View {
     @Environment(\.dismiss) private var dismiss
     /// The spaces that show their tabs, besides the active one, or do not.
     @State private var toggled: Set<UInt64> = []
-    @State private var closing: Core.Tab?
     @State private var renaming: Core.Space?
     @State private var name = ""
+    @State private var renamingTab: Core.Tab?
+    @State private var tabTitle = ""
 
     var body: some View {
         NavigationStack {
@@ -66,16 +67,26 @@ struct MachinesView: View {
                     }
                 }
                 if isSheet {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Search", systemImage: "magnifyingglass") {
+                            dismiss()
+                            model.showsSearch = true
+                        }
+                    }
                     ToolbarItem(placement: .confirmationAction) { Button("Done", systemImage: "checkmark") { dismiss() } }
                 }
             }
         }
         // Larger, the symbols cover the names.
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
-        .closesTab($closing, model: model)
         .alert("Rename Space", isPresented: Binding { renaming != nil } set: { if !$0 { renaming = nil } }, presenting: renaming) { space in
             TextField("Name", text: $name)
             Button("Rename") { model.rename(space, to: name) }
+            Button("Cancel", role: .cancel) {}
+        }
+        .alert("Rename Tab", isPresented: Binding { renamingTab != nil } set: { if !$0 { renamingTab = nil } }, presenting: renamingTab) { tab in
+            TextField("Title (empty resets)", text: $tabTitle)
+            Button("Rename") { model.rename(tab, to: tabTitle) }
             Button("Cancel", role: .cancel) {}
         }
     }
@@ -142,10 +153,15 @@ struct MachinesView: View {
         .buttonStyle(.plain)
         .contextMenu {
             NewItems(model: model, machine: space.machine, space: space, done: { if isSheet { dismiss() } })
+            Divider()
             Button("Rename Space", systemImage: "pencil") {
                 name = space.name
                 renaming = space
             }
+            Button("Move Space Up", systemImage: "arrow.up") { model.move(space, by: -1) }
+                .disabled(!model.canMove(space, by: -1))
+            Button("Move Space Down", systemImage: "arrow.down") { model.move(space, by: 1) }
+                .disabled(!model.canMove(space, by: 1))
         }
     }
 
@@ -163,7 +179,14 @@ struct MachinesView: View {
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(isActive ? .isSelected : [])
-        .swipeActions { Button("Close", systemImage: "xmark", role: .destructive) { closing = tab }.tint(.red) }
+        .contextMenu {
+            TabMenu(model: model, tab: tab, space: space) {
+                tabTitle = $0.title
+                renamingTab = $0
+            }
+        }
+        // It asks nothing, so a long swipe alone must not close it.
+        .swipeActions(allowsFullSwipe: false) { Button("Close", systemImage: "xmark", role: .destructive) { model.close(tab) }.tint(.red) }
         .id(tab.id)
     }
 }
@@ -264,6 +287,44 @@ private struct NewItems: View {
     }
 }
 
+/// Actions for a tab in the tab bar or machines list context menu.
+struct TabMenu: View {
+    let model: AppModel
+    let tab: Core.Tab
+    let space: Core.Space
+    let onRename: (Core.Tab) -> Void
+
+    var body: some View {
+        let index = space.tabs.firstIndex { $0.id == tab.id }
+        let count = space.tabs.count
+        let otherSpaces = model.spaces.filter {
+            $0.machine == space.machine && $0.id != space.id && model.canMove(tab, to: $0)
+        }
+        Button("Rename Tab", systemImage: "pencil") { onRename(tab) }
+        if let index, count > 1 {
+            Section {
+                Button("Move Tab Left", systemImage: "arrow.left") { model.move(tab, to: index - 1) }
+                    .disabled(index == 0)
+                Button("Move Tab Right", systemImage: "arrow.right") { model.move(tab, to: index + 1) }
+                    .disabled(index >= count - 1)
+                Button("Move Tab to First", systemImage: "arrow.left.to.line") { model.move(tab, to: 0) }
+                    .disabled(index == 0)
+                Button("Move Tab to Last", systemImage: "arrow.right.to.line") { model.move(tab, to: count - 1) }
+                    .disabled(index >= count - 1)
+            }
+        }
+        if !otherSpaces.isEmpty {
+            Menu("Move to Space", systemImage: "folder") {
+                ForEach(otherSpaces) { target in
+                    Button(target.name) { model.move(tab, to: target) }
+                }
+            }
+        }
+        Divider()
+        Button("Close Tab", systemImage: "xmark", role: .destructive) { model.close(tab) }
+    }
+}
+
 /// How to see the other computers, until the phone is in the tailnet.
 private struct TailnetSection: View {
     private let tailnet = Tailnet.shared
@@ -295,17 +356,6 @@ struct TailnetLogin: View {
         }
         if !tailnet.status.error.isEmpty {
             Text(tailnet.status.error).font(.footnote).foregroundStyle(.red).textSelection(.enabled)
-        }
-    }
-}
-
-extension View {
-    /// Asks before `tab` closes.
-    func closesTab(_ tab: Binding<Core.Tab?>, model: AppModel) -> some View {
-        confirmationDialog("Close this tab? Its programs end.", isPresented: Binding { tab.wrappedValue != nil } set: { if !$0 { tab.wrappedValue = nil } },
-                           titleVisibility: .visible, presenting: tab.wrappedValue) { closing in
-            Button("Close Tab", role: .destructive) { model.close(closing) }
-            Button("Cancel", role: .cancel) {}
         }
     }
 }

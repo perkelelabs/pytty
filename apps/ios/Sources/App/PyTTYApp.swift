@@ -54,6 +54,7 @@ struct MainView: View {
             .onChange(of: scheme) { _, scheme in model.appearanceChanged(dark: scheme == .dark) }
             .sheet(isPresented: $model.showsMachines) { MachinesView(model: model, isSheet: true) }
             .sheet(item: $model.page) { PageView(page: $0).interactiveDismissDisabled() }
+            .sheet(isPresented: $model.showsSearch) { SearchView(model: model) }
             .sheet(isPresented: $model.showsSettings) { SettingsView() }
             .modifier(Attachments(model: model))
             .alert("Paste this text?", isPresented: .init { model.unsafePaste != nil } set: { if !$0 { model.unsafePaste = nil } },
@@ -165,8 +166,9 @@ private struct PortsMenu: View {
 private struct TabBar: View {
     let model: AppModel
     let space: Core.Space
-    @State private var closing: Core.Tab?
     @State private var frames: [UInt64: CGRect] = [:]
+    @State private var renamingTab: Core.Tab?
+    @State private var tabTitle = ""
 
     var body: some View {
         HStack(spacing: 4) {
@@ -200,6 +202,9 @@ private struct TabBar: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(isReading ? "Show the Terminal" : "Show the Conversation")
             }
+            Button { model.showsSearch = true } label: { Image(systemName: "magnifyingglass").frame(width: 36, height: 36) }
+                .keyboardShortcut("p", modifiers: [.command, .shift])
+                .accessibilityLabel("Search")
             NewMenu(model: model, machine: space.machine, space: space) {
                 Image(systemName: "plus").frame(width: 40, height: 36)
             }
@@ -211,7 +216,11 @@ private struct TabBar: View {
         .padding(.vertical, 4)
         // A bar does not grow without a limit, as those of iOS.
         .dynamicTypeSize(...DynamicTypeSize.xLarge)
-        .closesTab($closing, model: model)
+        .alert("Rename Tab", isPresented: Binding { renamingTab != nil } set: { if !$0 { renamingTab = nil } }, presenting: renamingTab) { tab in
+            TextField("Title (empty resets)", text: $tabTitle)
+            Button("Rename") { model.rename(tab, to: tabTitle) }
+            Button("Cancel", role: .cancel) {}
+        }
     }
 
     private var tabs: some View {
@@ -235,7 +244,10 @@ private struct TabBar: View {
                         .foregroundStyle(isActive ? .primary : .secondary)
                         .accessibilityAddTraits(isActive ? .isSelected : [])
                         .contextMenu {
-                            Button("Close Tab", systemImage: "xmark", role: .destructive) { closing = tab }
+                            TabMenu(model: model, tab: tab, space: space) {
+                                tabTitle = $0.title
+                                renamingTab = $0
+                            }
                         }
                         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("tabs")) } action: { frames[tab.id] = $0 }
                         .id(tab.id)

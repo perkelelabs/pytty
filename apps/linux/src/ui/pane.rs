@@ -17,6 +17,7 @@ use pytty_core::{Action, Axis, Direction, PaneId, PaneRect, Rect};
 use super::app::{PyTTYApplication, with_ws};
 use super::composer::ComposerBar;
 use super::menus;
+use super::read_view::ReadView;
 use super::split::allocation;
 use super::terminal::TerminalWidget;
 
@@ -240,6 +241,8 @@ pub struct PaneView {
     offload: gtk::GraphicsOffload,
     strip: VerticalStrip,
     composer: RefCell<Option<Rc<ComposerBar>>>,
+    read_view: RefCell<Option<Rc<ReadView>>>,
+    reading: Cell<bool>,
     collapsed: Rc<Cell<Option<Axis>>>,
     ignore_double: Rc<Cell<bool>>,
     terminal: TerminalWidget,
@@ -321,6 +324,8 @@ impl PaneView {
             offload,
             strip,
             composer: RefCell::new(None),
+            read_view: RefCell::new(None),
+            reading: Cell::new(false),
             collapsed: Rc::new(Cell::new(None)),
             ignore_double: Rc::new(Cell::new(false)),
             terminal,
@@ -595,6 +600,71 @@ impl PaneView {
         self.composer.borrow().clone()
     }
 
+    pub fn is_reading(&self) -> bool {
+        self.reading.get() && self.collapsed.get().is_none()
+    }
+
+    pub fn read_view(&self) -> Option<Rc<ReadView>> {
+        self.read_view.borrow().clone()
+    }
+
+    pub fn focus_read(&self) {
+        if let Some(view) = self.read_view.borrow().as_ref() {
+            view.grab_focus();
+        }
+    }
+
+    pub fn notify_read_screen(&self) {
+        if self.is_reading()
+            && let Some(view) = self.read_view.borrow().clone()
+        {
+            view.screen_changed();
+        }
+    }
+
+    pub fn set_reading(&self, agent: Option<pytty_read::Agent>) {
+        let show = self.collapsed.get().is_none() && agent.is_some();
+        self.reading.set(agent.is_some());
+        if let Some(agent) = agent
+            && show
+        {
+            let mut slot = self.read_view.borrow_mut();
+            let view = if let Some(existing) = slot.as_ref() {
+                existing.set_agent(agent);
+                existing.clone()
+            } else {
+                let pane = self.id;
+                let root_for_term = self.root.clone();
+                let view = ReadView::new(pane, agent, move || {
+                    if let Some(win) = root_for_term
+                        .root()
+                        .and_downcast::<super::window::PyTTYWindow>()
+                    {
+                        win.set_reading_for(pane, false);
+                    }
+                });
+                self.column.append(&view.root);
+                slot.replace(view.clone());
+                view
+            };
+            drop(slot);
+            self.offload.set_visible(false);
+            if let Some(bar) = self.composer.borrow().as_ref() {
+                bar.set_visible(false);
+            }
+            view.root.set_visible(true);
+        } else {
+            if let Some(view) = self.read_view.borrow_mut().take() {
+                view.close();
+                self.column.remove(&view.root);
+            }
+            if self.collapsed.get().is_none() {
+                self.offload.set_visible(true);
+            }
+            self.sync_composer();
+        }
+    }
+
     pub fn focus_composer(&self) {
         self.sync_composer();
         if let Some(bar) = self.composer.borrow().as_ref() {
@@ -606,7 +676,9 @@ impl PaneView {
     /// pane's terminal upward without changing sibling splits.
     pub fn sync_composer(&self) {
         let pane = self.id;
-        let open = self.collapsed.get().is_none() && with_ws(|ws| ws.composer_open(pane));
+        let open = self.collapsed.get().is_none()
+            && !self.reading.get()
+            && with_ws(|ws| ws.composer_open(pane));
         if open {
             let mut slot = self.composer.borrow_mut();
             let bar = slot
@@ -671,7 +743,11 @@ impl PaneView {
                 self.bar.set_vexpand(false);
                 self.bar.set_visible(title_bar);
                 self.bar.set_tooltip_text(None);
-                self.offload.set_visible(true);
+                let reading = self.reading.get() && self.read_view.borrow().is_some();
+                self.offload.set_visible(!reading);
+                if let Some(view) = self.read_view.borrow().as_ref() {
+                    view.root.set_visible(reading);
+                }
                 self.strip.set_visible(false);
             }
             Some(Axis::Vertical) => {
@@ -679,6 +755,9 @@ impl PaneView {
                 self.bar.set_vexpand(true);
                 self.bar.set_visible(true);
                 self.offload.set_visible(false);
+                if let Some(view) = self.read_view.borrow().as_ref() {
+                    view.root.set_visible(false);
+                }
                 self.strip.set_visible(false);
             }
             Some(Axis::Horizontal) => {
@@ -686,6 +765,9 @@ impl PaneView {
                 self.bar.set_vexpand(false);
                 self.bar.set_visible(false);
                 self.offload.set_visible(false);
+                if let Some(view) = self.read_view.borrow().as_ref() {
+                    view.root.set_visible(false);
+                }
                 self.strip.set_visible(true);
             }
         }

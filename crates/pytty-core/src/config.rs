@@ -533,6 +533,8 @@ section! {
     pub struct NotificationsConfig {
         /// Show desktop notifications programs send (OSC 9, OSC 777).
         desktop: bool = true, "Program notifications";
+        /// Notify when an agent finishes (OSC 7501 `done`).
+        agent_finished: bool = false, "Agent finished";
         /// Notify when a command that ran at least this many seconds finishes; 0 is off. Needs shell integration.
         long_command_seconds: u32 = 10, "Long command finished (s)", int(0, 86_400);
         /// Only notify while the pane is not focused.
@@ -1966,6 +1968,7 @@ impl Config {
             grapheme_clustering: terminal.grapheme_clustering,
             link_rules: self.link_rules(),
             notify_long_commands: self.long_command_threshold(),
+            notify_agent_finished: self.notifications.agent_finished,
             notify_only_unfocused: self.notifications.only_when_unfocused,
             clipboard_read: self.clipboard.osc52_read,
             clipboard_write: self.clipboard.osc52_write,

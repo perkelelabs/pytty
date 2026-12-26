@@ -275,6 +275,19 @@ final class UseTests: XCTestCase {
         XCTAssert(shows("back-2"))
     }
 
+    /// As an agent does it: the tap that opened the keyboard was below the end of the terminal now.
+    func testScrollInAProgramAboveTheKeyboard() {
+        app.buttons["Hide Keyboard"].firstMatch.tap()
+        driver.wait(1)
+        terminal.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)).tap()
+        driver.wait(1)
+        run("printf '\\033[?1000h\\033[?1006h'; cat -v")
+        driver.wait(1)
+        driver.drag(terminal, from: CGVector(dx: 0.5, dy: 0.2), to: CGVector(dx: 0.5, dy: 0.8), speed: .fast)
+        XCTAssert(shows("[<64;"), "the program hears of the scroll")
+        driver.shot("scroll-above-keyboard")
+    }
+
     func testScrollSelectAndLinks() {
         run("cat long.txt")
         XCTAssert(shows("line 400"))
@@ -360,9 +373,6 @@ final class UseTests: XCTestCase {
         // Close the tab by its menu.
         app.buttons.matching(NSPredicate(format: "isSelected == true")).firstMatch.press(forDuration: 1)
         driver.wait(1)
-        app.buttons["Close Tab"].firstMatch.tap()
-        driver.wait(1)
-        driver.shot("close-question")
         app.buttons["Close Tab"].firstMatch.tap()
         driver.wait(2)
         driver.shot("closed")

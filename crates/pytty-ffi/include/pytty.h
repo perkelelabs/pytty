@@ -2077,6 +2077,15 @@ bool pytty_app_focus_pane(PyTTYApp *app, uint64_t pane);
 bool pytty_app_select_tab(PyTTYApp *app, uint64_t window, uint64_t tab);
 
 /**
+ * Sets the custom title of `tab`. NULL or an empty/whitespace-only string resets the
+ * tab to follow its focused pane's title again. Returns whether anything changed.
+ *
+ * # Safety
+ * `app` is a live `PyTTYApp` (main thread); `title` is NULL or a valid string.
+ */
+bool pytty_app_set_tab_title(PyTTYApp *app, uint64_t tab, const char *title);
+
+/**
  * Hold automatic tab ordering until the native tab drag ends or is cancelled.
  *
  * # Safety

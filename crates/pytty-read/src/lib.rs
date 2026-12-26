@@ -43,8 +43,8 @@ pub enum Agent {
 
 impl Agent {
     pub fn named(name: &str) -> Option<Self> {
-        match name {
-            "claude" => Some(Self::Claude),
+        match name.trim().to_ascii_lowercase().as_str() {
+            "claude" | "claude code" => Some(Self::Claude),
             "codex" => Some(Self::Codex),
             "agy" | "antigravity" => Some(Self::Antigravity),
             _ => None,
@@ -58,6 +58,11 @@ pub trait Source: Send + Sync {
     fn log(&self, hint: &str, known: &AgentLog, wait: Duration) -> io::Result<AgentLog>;
     /// Up to `len` bytes of the `file` of the last [`Self::log`].
     fn read(&self, file: &str, from: u64, len: u64) -> io::Result<Vec<u8>>;
+    /// A line for the program that keeps the agent in a box, and its answer, which can come
+    /// `wait` later. Empty: there is no box.
+    fn control(&self, _text: &str, _wait: Duration) -> io::Result<String> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
 }
 
 /// A session of `tyttyy`, on this machine or on another one.
@@ -77,6 +82,10 @@ impl Source for Session {
         let mut data = Vec::new();
         stream.take(len).read_to_end(&mut data)?;
         Ok(data)
+    }
+
+    fn control(&self, text: &str, wait: Duration) -> io::Result<String> {
+        self.connection.control(&self.id, text, wait)
     }
 }
 
@@ -172,6 +181,8 @@ impl Reader {
             std::thread::spawn(move || follow.follow());
             let older = shared.clone();
             std::thread::spawn(move || older.send_older());
+            let boxed = shared.clone();
+            std::thread::spawn(move || boxed.follow_box());
         } else {
             shared.show_text("old");
         }
@@ -238,6 +249,31 @@ impl Reader {
     pub fn send_now(&self) -> Option<Vec<SendKey>> {
         let screen = lock(&self.0.screen);
         screen::send_now(self.0.agent, &screen.text)
+    }
+
+    /// The user answers a question of the box, gives it a right or ends it: `message` of the page.
+    pub fn change_box(&self, message: &Value) {
+        let mut request = json!({});
+        for key in ["do", "number", "yes", "always", "right", "what"] {
+            if let Some(value) = message.get(key) {
+                request[key] = value.clone();
+            }
+        }
+        // The state is only for `follow_box`.
+        if !matches!(request["do"].as_str(), Some("answer" | "give" | "kill")) {
+            return;
+        }
+        let shared = self.0.clone();
+        std::thread::spawn(move || {
+            let problem = match shared.ask_box(&request, Duration::ZERO) {
+                Ok(None) => Some("The box has ended.".to_owned()),
+                Ok(Some(answer)) => answer["error"].as_str().map(str::to_owned),
+                Err(err) => Some(err.to_string()),
+            };
+            (shared.send)(json!({
+                "t": "read_box_done", "pane": shared.pane, "problem": problem,
+            }));
+        });
     }
 
     /// The page wants what was before the messages that it has.
@@ -460,6 +496,52 @@ impl Shared {
                     self.rest(Duration::from_millis(300));
                 }
             }
+        }
+    }
+
+    /// `None`: the agent is in no box.
+    fn ask_box(&self, request: &Value, wait: Duration) -> io::Result<Option<Value>> {
+        let answer = self.source.control(&request.to_string(), wait)?;
+        if answer.is_empty() {
+            return Ok(None);
+        }
+        let answer: Value = serde_json::from_str(&answer)?;
+        Ok(answer.is_object().then_some(answer))
+    }
+
+    /// Sends what the box of the agent asks and may do.
+    fn follow_box(&self) {
+        let mut known = Value::Null;
+        while !self.ended() {
+            let wait = if known.is_null() {
+                Duration::ZERO
+            } else {
+                WAIT
+            };
+            let request = json!({ "do": "state", "known": known, "wait": wait.as_millis() as u64 });
+            let state = match self.ask_box(&request, wait) {
+                Ok(state) => state.filter(|state| state["is"].is_string()),
+                Err(err) => {
+                    ::log::debug!("the box of an agent: {err}");
+                    // Each question of the page can be old then.
+                    None
+                }
+            };
+            let is = state.as_ref().map_or(Value::Null, |s| s["is"].clone());
+            if is != known {
+                let mut state = state;
+                if let Some(state) = state.as_mut().and_then(Value::as_object_mut) {
+                    state.remove("is");
+                }
+                (self.send)(json!({ "t": "read_box", "pane": self.pane, "box": state }));
+                known = is;
+            }
+            // An agent can go into a box later.
+            self.rest(if known.is_null() {
+                OFFLINE
+            } else {
+                SHORT_WAIT / 4
+            });
         }
     }
 
