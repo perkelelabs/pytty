@@ -277,6 +277,21 @@ phase C ran with 7 panes (the 4 of phase B and its 3 splits) and phase D with 10
 phase C and its 3 splits), not with the 4 panes that the table says. Each launch now has a
 new state directory. It is not known if the results above have this fault.
 
+### tyttyy and pytty-ptyd
+
+`BENCH_KEEPER=ptyd just linux bench` measures without tyttyy, the default is with it.
+2026-12-26, Intel Core Ultra 5 325 (8 CPUs, x86_64), Fedora 44 container, headless weston,
+tyttyy 97c69f3, phase A, three runs of each in turn:
+
+| | tyttyy | ptyd | PTY floor |
+|---|---|---|---|
+| `cat` 100 MB ANSI | 1.46 to 1.66 s | 1.00 to 1.02 s | 0.60 to 0.62 s |
+| `seq 1 5000000` | 1.47 to 1.49 s | 1.52 to 1.58 s | 1.58 to 1.71 s |
+
+tyttyy is about 1.5x slower for a large `cat`: its holder reads the output and sends it through
+`tyttyy serve` to the app, and ptyd gives the app the PTY itself. `seq`, where the PTY is the
+limit, shows no difference.
+
 ## vtebench
 
 [vtebench](https://github.com/alacritty/vtebench) measures how fast a terminal reads from
