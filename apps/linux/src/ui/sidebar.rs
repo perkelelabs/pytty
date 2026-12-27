@@ -45,7 +45,7 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk::{gdk, gio, glib, graphene};
 use pytty_core::{
-    AgentPaneRow, AgentPaneState, AgentsHeading, AgentsListRow, AgentsSort, MachineLink,
+    AgentPaneRow, AgentPaneState, AgentsHeading, AgentsListRow, AgentsSort, Direction, MachineLink,
     MachineRow, PaneId, SIDEBAR_WIDTH_MIN, SidebarItem, SidebarNavigation, SpaceId, TabId,
     WindowId, Workspace,
 };
@@ -90,6 +90,9 @@ const TIER_SEPARATOR_CLASS: &str = "pytty-tier-separator";
 pub enum SpaceDropTarget {
     Space(SpaceId),
     Tab(TabId),
+    /// The side of a pane of another tab: the tab becomes a split there. Its page goes back to
+    /// the view where the drag started, and closes.
+    Pane(PaneId, Direction),
 }
 
 #[derive(Clone, Debug)]
@@ -112,7 +115,7 @@ struct SpaceDrag(u64);
 /// The content of the drag of a non-pinned agent row: the id of its tab.
 #[derive(Clone, Copy, Debug, glib::Boxed)]
 #[boxed_type(name = "PyTTYAgentTabDrag")]
-struct AgentTabDrag(u64);
+pub(super) struct AgentTabDrag(u64);
 
 /// The widgets of one row.
 struct Row {
@@ -1888,7 +1891,7 @@ fn machine_row_at(
 }
 
 /// The tab that a drag of `value` moves, if it is one.
-fn dragged_tab(value: &glib::Value) -> Option<TabId> {
+pub(super) fn dragged_tab(value: &glib::Value) -> Option<TabId> {
     if let Ok(page) = value.get::<adw::TabPage>() {
         return page.child().downcast::<TabContent>().ok()?.tab();
     }
@@ -2225,6 +2228,37 @@ fn drop_tab(page: adw::TabPage, space: Option<SpaceId>) {
         to,
         transfer: false,
     }));
+}
+
+/// A drag of `tab` with `value` dropped on the `side` of `target`. Returns whether it lands.
+pub(super) fn drop_tab_on_pane(
+    value: &glib::Value,
+    tab: TabId,
+    target: PaneId,
+    side: Direction,
+) -> bool {
+    let Some(app) = PyTTYApplication::get() else {
+        return false;
+    };
+    if !with_ws(|ws| ws.can_merge_tab(tab, target)) {
+        return false;
+    }
+    if let Ok(page) = value.get::<adw::TabPage>() {
+        // The core moves the panes when the page is back in its view.
+        app.set_space_drop(Some(SpaceDrop {
+            page,
+            to: Some(SpaceDropTarget::Pane(target, side)),
+            transfer: false,
+        }));
+        return true;
+    }
+    // The new layout arrives after the drop has finished.
+    glib::idle_add_local_once(move || {
+        if with_ws(|ws| ws.merge_tab(tab, target, side)) {
+            app.pump();
+        }
+    });
+    true
 }
 
 /// A space row dropped on row `index` of `list`: the space goes to that place. Only a space

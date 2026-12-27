@@ -130,7 +130,7 @@
 //! | `row-click space\|machine\|agent <n> <button>` | Click row `n` (from 1) of a list of the sidebar with the X pointer (xdotool; `button` 3 is a right click) |
 //! | `agent-menu <n> [<item>]` | Open the context menu of row `n` (from 1) of the agents list; with `item`, run the item of its submenus with this label as a click on it does |
 //! | `agent-menu-items <what> <n> = <items>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the context menu of row `n` (from 1) of the agents list has the submenus `items`, separated by `\|`, each as `<label>: <item>, <item>` with a dimmed item in brackets, or `none` for a row with no menu |
-//! | `tab-menu <n> [<item>]` | Fill the tab context menu for tab `n` (from 1) of the space on screen, as a right click does; with `item`, run the item of its submenu "Move to Space" with this label |
+//! | `tab-menu <n> [<item>]` | Fill the tab context menu for tab `n` (from 1) of the space on screen, as a right click does; with `item`, run the item of its submenu "Move to Space" with this label (`split right\|below <n>`: item `n` of "Move to Split") |
 //! | `favorite` | Run "Favorite" of the tab context menu for the selected tab |
 //! | `tab-menu-items <what> = <items>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the submenu "Move to Space" of the tab context menu, as it was filled last, has the item labels `items`, as `space-menu-items` writes them |
 //! | `drag <what> tab\|space\|agent <n> space\|machine <m>` | Drag tab `n` (from 1) of the tab bar or row `n` of the spaces or agents list with the mouse onto the row of machine `m` or space `m` (`0`: the heading of the agents list) through `docker/mouse-drag.sh` (COMPOSITOR=x11), and print `<stem>-check <what>-window: ok\|FAIL`: ok when the window kept its place (the press did not drag the window) |
@@ -975,6 +975,20 @@ async fn run(win: &PyTTYWindow, script: &str, screenshot: Option<&std::path::Pat
                     let widget = match kind {
                         "tab" => win.debug_tab_widget(number),
                         "space" => win.sidebar().debug_row(number),
+                        // The lower part of a pane on screen, in the order of the pane ids.
+                        "pane-below" => {
+                            let mut terminals = win.terminals();
+                            terminals.retain(|t| t.is_mapped());
+                            terminals.sort_by_key(super::terminal::TerminalWidget::pane);
+                            let terminal = terminals.get(number.wrapping_sub(1))?;
+                            let (x, y) =
+                                win.debug_surface_point(terminal.upcast_ref(), 0.5, 0.9)?;
+                            return Some(format!(
+                                "{} {}",
+                                (x - FRAME).round(),
+                                (y - FRAME).round()
+                            ));
+                        }
                         "machine" => win.sidebar().debug_list_row(true, number),
                         "agent" => win.sidebar().debug_list_row(false, number),
                         _ => None,
@@ -1358,20 +1372,6 @@ async fn run(win: &PyTTYWindow, script: &str, screenshot: Option<&std::path::Pat
                 }
                 app.pump();
             }
-            "dialog-response" => match win
-                .visible_dialog()
-                .or_else(|| preferences::debug_window().and_then(|p| p.visible_dialog()))
-                .and_downcast::<adw::AlertDialog>()
-            {
-                Some(dialog) => {
-                    dialog.emit_by_name::<()>("response", &[&arg]);
-                    dialog.close();
-                }
-                None => eprintln!("PYTTY_DEBUG_SCRIPT: no alert dialog open"),
-            },
-            "dialog-text" => match gtk::prelude::RootExt::focus(win)
-                .and_downcast::<gtk::Text>()
-                .or_else(|| {
             "file-menu" => {
                 let words: Vec<&str> = arg.split_whitespace().collect();
                 let cell = words
@@ -1387,6 +1387,20 @@ async fn run(win: &PyTTYWindow, script: &str, screenshot: Option<&std::path::Pat
                     _ => eprintln!("PYTTY_DEBUG_SCRIPT: file-menu <what> <c> <r> <items> [item]"),
                 }
             }
+            "dialog-response" => match win
+                .visible_dialog()
+                .or_else(|| preferences::debug_window().and_then(|p| p.visible_dialog()))
+                .and_downcast::<adw::AlertDialog>()
+            {
+                Some(dialog) => {
+                    dialog.emit_by_name::<()>("response", &[&arg]);
+                    dialog.close();
+                }
+                None => eprintln!("PYTTY_DEBUG_SCRIPT: no alert dialog open"),
+            },
+            "dialog-text" => match gtk::prelude::RootExt::focus(win)
+                .and_downcast::<gtk::Text>()
+                .or_else(|| {
                     let prefs = preferences::debug_window()?;
                     gtk::prelude::RootExt::focus(&prefs).and_downcast::<gtk::Text>()
                 }) {

@@ -316,6 +316,17 @@ and the session resizes with it.
   the pinned pane show no highlight and refuse the drop (the core refuses them too).
   Hovering a tab in the tab bar selects it (`AdwTabBar` extra drop target), to drop on a
   pane of another tab.
+- **Drop of a tab on a pane**: the same drop target takes the only tab of a space
+  (`PyTTYSingleTabDrag`) and a row of the agents list. An `AdwTabPage` has a drop target on the
+  stack of the tab views (`setup_tab_drop`), which finds the pane under the pointer, because
+  libadwaita gives the pointer to no child of a tab view during a transfer. It is in the
+  capture phase: libadwaita has a drop target of its own on the tab view, which opens a new window. Both take the tab when `can_merge_tab` allows it, and the
+  drop calls `merge_tab`. libadwaita detaches the page of a dragged tab, so the drop goes
+  through `PyTTYApplication::space_drop` as a drop on a space row does (see "Spaces"): the
+  page returns to its view, `page-attached` calls `merge_tab`, and the next `sync` closes the
+  page and gives its pane views to the other tab. A pane that cannot take the tab refuses the
+  drop, and libadwaita opens a new window. "Move to Split" in the menu of a tab and of an
+  agent row does the same without a drag (the window action `tab-to-split`).
 
 ### Pinned pane
 
@@ -1427,6 +1438,8 @@ the bell (the debug step `bells` counts the sounds), the two dialogs and the ind
 - **Links.** While the link modifier (`ws.link_modifier()`, Ctrl) is held, motion calls
   `set_hover(pane, cell)` so the link under the pointer is underlined (pressing or
   releasing Ctrl updates it in place); Ctrl-click calls `open_link` instead of selecting.
+  A right click on a file adds a section to the context menu (`menus::file_context`): Run in
+  Split Pane and Open in Text Editor. With Ctrl it opens also when the program reports the mouse.
   The core starts the program of a rule (`[[links.open]]`) and the editor. `OpenUrl` goes to
   `GtkUriLauncher`; `OpenFile` (the default application) goes to `GtkFileLauncher`, and inside
   Flatpak to `xdg-open` on the host. `ShowInFileManager` calls the D-Bus service
@@ -1438,8 +1451,6 @@ the bell (the debug step `bells` counts the sounds), the two dialogs and the ind
   show a toast with the reason. See "Links in the Flatpak". The
   pointer follows `session.mouse_shape()`: a hand over links, else the program's
   OSC 22 shape, else the arrow while the program has mouse reporting on, else the I-beam.
-  A right click on a file adds a section to the context menu (`menus::file_context`): Run in
-  Split Pane and Open in Text Editor. With Ctrl it opens also when the program reports the mouse.
 - **Scroll.** Touchpad pixels x 2.5 / cell height and wheel notches x 3 go to
   `Workspace::scroll` as fractional lines; the core routes them (scrollback, mouse
   reporting, alternate-screen arrows). The gain 2.5 (`TOUCHPAD_GAIN` in
@@ -2605,6 +2616,12 @@ COMPOSITOR=x11 scripts/linux.sh screenshot top-row-mouse  # drags with the mouse
                                              # tab of a second window onto the first, a tab
                                              # reorder, a pane over a tab; the wheel over 20
                                              # tabs; prints "top-row-mouse-check <name>: ok|FAIL"
+COMPOSITOR=x11 scripts/linux.sh screenshot tab-to-split  # a tab dropped on a pane with the mouse,
+                                             # and "Move to Split"; prints
+                                             # "tab-to-split-check <name>: ok|FAIL"
+COMPOSITOR=x11 scripts/linux.sh screenshot run-file  # a rule for executable files, and the items
+                                             # for a file in the context menu; prints
+                                             # "run-file-check <name>: ok|FAIL"
 COMPOSITOR=x11 scripts/linux.sh screenshot pane-menu  # the right-click menu of a pane, with the
                                              # mouse: full screen and back, the keys reach the
                                              # shell, a program with mouse reporting gets the

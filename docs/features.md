@@ -9,6 +9,8 @@ on macOS, Windows and Linux. Tiers drive milestone order (see [roadmap.md](roadm
   rest as thin strips, keyboard navigation, dim inactive pane,
   undo close for panes, tabs and windows within `window.undo_close_seconds`, Last Focused
   Pane goes back to the pane before in any tab or window)
+- A tab as a split of another tab: drag it onto a pane, or use Move to Split in its context
+  menu (Linux)
 - Hotkey window (global shortcut, dropdown/quake style), reliable on every OS
 - Profiles: made, edited, renamed, reset and deleted on the Profiles page of the settings
   or in the text config; automatic reload on file change; per-profile send-to-terminal
@@ -31,10 +33,10 @@ on macOS, Windows and Linux. Tiers drive milestone order (see [roadmap.md](roadm
 - Rules that select the program for each kind of link, such as a browser for some web addresses or
   a viewer for images: Open Links on the Links page of the settings, with the installed programs to
   select from (`[[links.open]]` in the config file); folders open in the file manager
-- Shell integration: OSC 133 A/B/C/D (+ iTerm2 `aid=`, `k=`), jump to previous/next prompt,
-  select command output, copy last command and output, exit status marks; OSC 7 and
 - Executable files as a kind of link of these rules, to run them in a pane. The context menu
   of a file link has Run in Split Pane and Open in Text Editor (Linux)
+- Shell integration: OSC 133 A/B/C/D (+ iTerm2 `aid=`, `k=`), jump to previous/next prompt,
+  select command output, copy last command and output, exit status marks; OSC 7 and
   OSC 1337 CurrentDir/RemoteHost
 - Notifications: OSC 9, OSC 777, bell, "long command finished"; OSC 9;4 progress
 - Truecolor, ligatures, emoji, minimum contrast, light/dark dual-mode colours

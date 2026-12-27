@@ -318,6 +318,8 @@ when a window opens or comes back, and at the end of full screen.
 
 To move the window, drag its title, the empty space to the right of the tabs, or one of
 the buttons. To move a tab, drag it: in the row, to another window, or out of the window.
+On Linux, a tab can also become a split of another tab ([Moving and zooming
+panes](#moving-and-zooming-panes)).
 
 Full screen hides the row. The keyboard shortcuts, the command palette (`Ctrl+Shift+P`) and
 the right-click menu of a pane still work. To end full screen and show the row again, press
@@ -557,8 +559,6 @@ ends by default (**When the program ends**: `close`), or stays open when it ends
 after it starts (Ctrl+D closes it). Set **When the program ends**
 to `stay` to always keep the output open, or `shell` to start your login shell below the output.
 
-In the file the rules are `[[links.open]]`:
-
 Without a rule, a click never runs a file. To run each executable file in a pane below, add a rule
 with the kind **Executable file** and the program **Run the file**. A rule for `*.sh` does not match a
 script without an extension, but this rule does.
@@ -566,6 +566,8 @@ script without an extension, but this rule does.
 On Linux, right-click a file in a terminal to choose each time: **Run in Split Pane** (for an
 executable file or a shell script; the pane stays open until Ctrl+D) or **Open in Text Editor**. When
 the program in the pane uses the mouse, hold Ctrl and right-click.
+
+In the file the rules are `[[links.open]]`:
 
 ```toml
 # Some web pages in another browser. The other pages open in the browser of the system.
@@ -1242,6 +1244,12 @@ onto another pane, in this tab, in another tab or in another window. The half of
 that you drop on lights up, and the dragged pane goes into that half. The pin in the bar
 shows the pane in every tab (below). `window.pane_title_bars` shows the bars always or
 never.
+
+On Linux, to make a tab a split of another tab, right-click the tab and select Move to
+Split > To the Right of or Below, and then the other tab. Or use the mouse: drag the tab
+down onto a pane, or show the other tab and drag the row of an agent from the sidebar onto
+a pane. The half that lights up is the place. A tab with more panes keeps its splits, and
+its programs run on. A tab of tmux or of another machine cannot move this way.
 
 To make one pane large, double-click its title bar, or use Zoom Pane (`⇧⌘↩` on macOS,
 `Ctrl+Shift+Enter` elsewhere). The other panes of the tab stay visible as thin strips:
