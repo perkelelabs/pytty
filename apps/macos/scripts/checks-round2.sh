@@ -103,7 +103,7 @@ b8() {
   # asked again (Cancel) until it has the core's text of the new default, 10 s at most.
   local try
   for try in $(seq 20); do
-    ui press 3  # Delete... the selected profile
+    ui press 4  # Delete... the selected profile (3 resets it)
     texts > "$tmp/p-delete.txt"
     { grep -q 'It is the default profile' "$tmp/p-delete.txt" || ((try == 20)); } && break
     ui press 0  # Cancel
