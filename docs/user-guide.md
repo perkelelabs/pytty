@@ -725,8 +725,9 @@ heading of the hotkey window is Hotkey Window. Under the heading Pinned, a row s
 title of its pinned pane. The row of the focused agent pane of the window has the same
 highlight as the current space (none when the focused pane is not an agent pane). Click a row
 to go to its pane, also in a space that does not show, in another window or in the hotkey
-window. Click a heading row to show its space. On Linux, right-click a row to move its tab
-with "Move to Space", or with "Move to Machine" when there are other machines. Windows does not show the list yet: use Next
+window. Click a heading row to show its space. On Linux and macOS, right-click a row to move its tab
+with "Move to Space", or drag the row onto a space. On Linux, the menu also has "Move to Machine" when there are
+other machines. Windows does not show the list yet: use Next
 Agent and Previous Agent.
 
 The state of an agent pane comes from its reports: Needs you, Failed, Finished, Working,
