@@ -939,6 +939,10 @@ impl Shared {
         }
     }
 
+    fn expect_output(&self) {
+        self.dirty_notified.store(false, Ordering::SeqCst);
+    }
+
     /// Both readers of the frames have something to draw. Wakes nobody.
     fn set_dirty(&self) {
         self.render_dirty.store(true, Ordering::SeqCst);
@@ -3594,6 +3598,12 @@ impl Session {
         self.shared.render_dirty.load(Ordering::Acquire)
     }
 
+    /// The next output wakes the frontend again. For a reader of the text of the screen, call it
+    /// before the read: while a conversation covers the terminal, no frame does that.
+    pub fn expect_output(&self) {
+        self.shared.expect_output();
+    }
+
     /// Drain pending events.
     pub fn poll_events(&self) -> Vec<Event> {
         self.shared.wakeup_pending.store(false, Ordering::Release);
@@ -4832,6 +4842,26 @@ mod tests {
         shared.dirty_notified.store(false, Ordering::SeqCst);
         shared.mark_dirty();
         assert_eq!(count.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn a_reader_of_the_text_hears_of_each_output_without_frames() {
+        let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let wakeup: Wakeup = Arc::new({
+            let count = count.clone();
+            move || {
+                count.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        let shared = Shared::new(Vt::new(10, 2).unwrap(), Some(wakeup));
+        for n in 1..4 {
+            shared.mark_dirty();
+            shared.mark_dirty();
+            assert_eq!(count.load(Ordering::SeqCst), n);
+            shared.expect_output();
+        }
+        let waits = shared.render_dirty.load(Ordering::SeqCst);
+        assert!(waits, "a frame still has it to draw");
     }
 
     #[test]

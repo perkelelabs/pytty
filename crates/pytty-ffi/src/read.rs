@@ -146,6 +146,7 @@ fn show_screen(app: &mut PyTTYApp, pane: PaneId) {
     let (Some(reader), Some(session)) = (app.readers.get(&pane), app.ws.session(pane)) else {
         return;
     };
+    session.expect_output();
     let state = app.ws.agent_pane(pane).map(|a| a.state);
     let blocked = state == Some(AgentPaneState::Blocked);
     let working = state == Some(AgentPaneState::Working);
