@@ -495,13 +495,13 @@ STEPS
   echo "checks: the repeats of a held second key stop before the menu bar ok"
 }
 
-# Settings > Keys shows the prefix (⌃F) with the hint about Delete, and not the problem of the
+# Settings > Keyboard Shortcuts shows the prefix (⌃F) with the hint about Delete, and not the problem of the
 # hotkey; Delete gives `prefix = ""`, Ctrl+F reaches the shell again, and Send Prefix Key in the
 # Edit menu (no key equivalent: it has only a key sequence) is disabled then. A shortcut on the
 # prefix key, or an unbind of it, is a problem whose fix "Turn the Prefix Off" writes
 # `prefix = ""`.
 kp1() {
-  "$ui_tool" labels Keys > "$tmp/kp-labels.txt"
+  "$ui_tool" labels "Keyboard Shortcuts" > "$tmp/kp-labels.txt"
   dumped > "$tmp/kp-dump.txt"
 }
 check keys prefix-settings

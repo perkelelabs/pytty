@@ -46,6 +46,9 @@ step_gui() {
     # zsh first), and it has tmux.
     sudo chsh -s /bin/zsh "$USER"
     export SHELL=/bin/zsh
+    # The default prompt has the name of the runner, about 60 characters: the command line then
+    # wraps, and the checks that read it from the screen do not find it.
+    echo "PS1='%1~ %# '" >>~/.zshrc
     command -v tmux >/dev/null || brew install --quiet tmux
   fi
   mkdir -p "$out"

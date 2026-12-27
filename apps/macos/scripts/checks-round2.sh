@@ -131,15 +131,15 @@ check_profiles_tab() {
 }
 
 b9() {
-  ui press 4; ui type 0 /bin/zsh  # Command: Add Path to Command
-  ui press 5; ui type 1 -l  # Add Argument
+  ui press 5; ui type 0 /bin/zsh  # Command: Add Path to Command
+  ui press 6; ui type 1 -l  # Add Argument
   cp "$PYTTY_CONFIG" "$tmp/q-command.toml"
   ui type 3 16  # Font size
   cp "$PYTTY_CONFIG" "$tmp/q-size.toml"
   ui items 2 > "$tmp/q-light.txt"; ui items 1 > "$tmp/q-dark.txt"
   texts > "$tmp/q-texts.txt"
-  ui press 11; cp "$PYTTY_CONFIG" "$tmp/q-reset-size.toml"  # Reset of the font size
-  ui press 7; cp "$PYTTY_CONFIG" "$tmp/q-reset-command.toml"  # Reset of the command
+  ui press 12; cp "$PYTTY_CONFIG" "$tmp/q-reset-size.toml"  # Reset of the font size
+  ui press 8; cp "$PYTTY_CONFIG" "$tmp/q-reset-command.toml"  # Reset of the command
 }
 check round2 profile-fields
 check_profile_fields() {
@@ -166,7 +166,7 @@ check_manage_profiles() {
   drive ui press 0                       # General > Default profile: Manage Profiles…
   settings_run general
   grep -q '^profiles: home, work' "$tmp/last-options.txt" || fail "B11: Manage Profiles… of General did not select the Profiles tab: $(head -3 "$tmp/last-options.txt")"
-  drive ui press 3                       # Hotkey Window > Profile: Manage Profiles… (after the recorder and the stepper)
+  drive ui press 8                       # Hotkey Window > Profile: Manage Profiles… (after the 2 recorders and 3 steppers)
   settings_run hotkey
   grep -q '^profiles: home, work' "$tmp/last-options.txt" || fail "B11: Manage Profiles… of Hotkey Window did not select the Profiles tab: $(head -3 "$tmp/last-options.txt")"
   "$here/smoke.sh" - <<STEPS
@@ -208,7 +208,7 @@ check_color_overrides() {
 # --- A12, A7: the hotkey animation help and the repeat mark switch -------------------------
 b12() {
   texts > "$tmp/h-texts.txt"
-  ui type 2 0  # Animation (ms) = 0 (after the height and width fields)
+  ui type 4 0  # Animation (ms) = 0 (after 2 fields of the visor, the height and the width)
   cfg animation_ms > "$tmp/h-animation.txt"
 }
 check round2 hotkey-animation
@@ -224,8 +224,8 @@ check_hotkey_animation() {
 # ADR 0001: the number fields of height and width write a percentage as a string when the
 # row shows a share (the default: 80 % both ways, ADR 0025; typing it writes nothing).
 bh() {
-  ui type 0 30; cfg height > "$tmp/h-height.txt"
-  ui type 1 60; cfg width > "$tmp/h-width.txt"
+  ui type 2 30; cfg height > "$tmp/h-height.txt"
+  ui type 3 60; cfg width > "$tmp/h-width.txt"
 }
 check round2 hotkey-percent
 check_hotkey_percent() {
