@@ -2197,6 +2197,11 @@ fn a_client_with_no_size_does_not_resize_the_session() {
     viewer.fill_frame(&mut Default::default()).unwrap();
     viewer.write(b"\n");
     wait_for_count(&owner, "size 40 140", 4);
+    // Nor does it send its old size when its connection comes back.
+    viewer.tyttyy_reconnect().unwrap();
+    thread::sleep(Duration::from_millis(300));
+    viewer.write(b"\n");
+    wait_for_count(&owner, "size 40 140", 5);
 }
 
 /// The same when the machine answers only after the terminal is there: until then the client

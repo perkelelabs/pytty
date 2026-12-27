@@ -2003,6 +2003,9 @@ impl TyttyyMaster {
         let mut st = self.bridge.state.lock();
         st.size = size;
         st.push_size = Some(size);
+        if st.role == Role::Writer {
+            st.server_size = size;
+        }
         drop(st);
         let mut e = Enc::new();
         e.str(&self.bridge.id);

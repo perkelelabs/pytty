@@ -2532,15 +2532,18 @@ impl Session {
         Ok((times, grid, Some(grid)))
     }
 
+    /// Whether a view gave the session its size, and did not release it since.
+    pub(crate) fn gave_size(&self) -> bool {
+        self.sent_size.lock().is_some()
+    }
+
     /// Whether the program has the size of this pane. A tyttyy session can be on the screen of
     /// another client at the same time: until a view here gives it a size
     /// ([`Session::resize`]), and after [`Session::release_size`], this one only shows it in
     /// the size that it has. `pane` is then no size of a view, but the default one or an old one.
     fn gives_size(&self) -> bool {
         match &self.program {
-            Program::Pty { master, .. } => {
-                self.sent_size.lock().is_some() || master.tyttyy_size().is_none()
-            }
+            Program::Pty { master, .. } => self.gave_size() || master.tyttyy_size().is_none(),
             Program::Tmux => false,
         }
     }
