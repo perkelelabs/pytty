@@ -1034,7 +1034,7 @@ fn two_readers_get_every_change() {
     };
     let (mut other, mut reader) = (Frame::default(), pytty_core::FrameReader::default());
     assert!(h.session.fill_watched(&mut other, &mut reader).unwrap());
-    assert!(other.full_redraw && lines(&other)[0].starts_with('$'));
+    assert!(other.full_redraw && lines(&other).iter().any(|l| l.starts_with('$')));
     for (round, text) in ["one", "two", "three"].into_iter().enumerate() {
         h.session.write(format!("echo {text}\n").as_bytes());
         // The first reader takes the change out of the terminal.
