@@ -28,7 +28,7 @@ use super::notice_rows::{NoticeRows, RowActions};
 use super::pane::PaneView;
 use super::pane_status::{self, StatusMark};
 use super::pinned::PinnedSplit;
-use super::sidebar::{Sidebar, SpaceDrop, SpaceDropTarget};
+use super::sidebar::{Sidebar, SpaceDrop, SpaceDropTarget, move_tab_to_space_async};
 use super::split::{GAP, allocation};
 use super::swipe_overlay::{PaneVisual, SwipeOverlay, TabVisual};
 use super::tab::TabContent;
@@ -1916,7 +1916,9 @@ impl PyTTYWindow {
                 if view.is_transferring_page() {
                     win.set_tab_dragging(true);
                     // A drop on a space row of an earlier drag that did not land.
-                    if let Some(app) = PyTTYApplication::get() {
+                    if let Some(app) = PyTTYApplication::get()
+                        && !app.space_drop().is_some_and(|drop| drop.transfer)
+                    {
                         app.set_space_drop(None);
                     }
                     // Reconcile selection and any layout updates once the transfer ends,
@@ -3282,31 +3284,26 @@ impl PyTTYWindow {
         ) else {
             return;
         };
-        let machines = with_ws(|ws| machine_moves(ws, id, tab));
-        let (spaces, reason) = with_ws(|ws| {
-            let all = ws.spaces(id)?;
-            let has_tab = |space: &&SpaceSnapshot| space.tabs.iter().any(|t| t.id == tab);
-            let here = all.spaces.iter().find(has_tab)?;
-            let others: Vec<(String, u64)> = all
-                .spaces
-                .iter()
-                .filter(|space| space.id != here.id && space.machine == here.machine)
-                .map(|space| (format!("{} {}", space.number, space.name), space.id.get()))
-                .collect();
-            // With one space, the reason of Move Tab to Space 2: the window needs a second
-            // space, or cannot have one (the hotkey window).
-            let reason = match others.first() {
-                Some(&(_, space)) => {
-                    ws.move_tab_to_space_unavailable(tab, SpaceId::from_raw(space))
-                }
-                None => ws.action_info(Action::MoveTabToSpace(2), pane).unavailable,
-            };
-            Some((others, reason.map(|r| r.to_string())))
-        })
-        .unwrap_or_default();
+        let ((spaces, reason), machines) =
+            with_ws(|ws| (space_moves(ws, id, tab, pane), machine_moves(ws, id, tab)));
         let menu = self.imp().move_to_space.get_or_init(gio::Menu::new);
-        menus::fill_move_to_space(menu, &spaces, reason.as_deref());
-        menus::append_machine_moves(menu, &machines);
+        menus::fill_move_to_space(menu, &spaces, reason.as_deref(), None);
+        menus::append_machine_moves(menu, &machines, None);
+    }
+
+    /// The context menu of the row of `pane`, in `tab`, of the agents list of this window. The
+    /// tab can be in another window: it moves to a space or a machine of this one, as a drag
+    /// of the row does.
+    pub fn agent_menu(&self, tab: TabId, pane: PaneId) -> Option<gio::Menu> {
+        let id = self.id()?;
+        let ((spaces, reason), machines) =
+            with_ws(|ws| (space_moves(ws, id, tab, pane), machine_moves(ws, id, tab)));
+        Some(menus::agent_context(
+            tab.get(),
+            &spaces,
+            reason.as_deref(),
+            &machines,
+        ))
     }
 
     /// The tab of the open tab context menu (else of the selected page) goes to `machine`.
@@ -3559,6 +3556,26 @@ impl PyTTYWindow {
                     }
                 })
                 .build(),
+            // The items of the context menu of a row of the agents list.
+            Entry::builder(menus::AGENT_TO_SPACE)
+                .parameter_type(Some(&<(u64, u64)>::static_variant_type()))
+                .activate(|_: &Self, _, param| {
+                    if let Some((tab, space)) = param.and_then(|p| p.get::<(u64, u64)>()) {
+                        move_tab_to_space_async(TabId::from_raw(tab), SpaceId::from_raw(space));
+                    }
+                })
+                .build(),
+            Entry::builder(menus::AGENT_TO_MACHINE)
+                .parameter_type(Some(&<(u64, String, u64)>::static_variant_type()))
+                .activate(|win: &Self, _, param| {
+                    let target = param.and_then(|p| p.get::<(u64, String, u64)>());
+                    if let Some((tab, machine, space)) = target {
+                        let machine = Some(machine).filter(|m| !m.is_empty());
+                        let space = (space != 0).then(|| SpaceId::from_raw(space));
+                        win.move_tab_to_machine(TabId::from_raw(tab), machine, space);
+                    }
+                })
+                .build(),
             Entry::builder("space-close")
                 .parameter_type(Some(glib::VariantTy::UINT64))
                 .activate(|win: &Self, _, param| {
@@ -3742,14 +3759,47 @@ fn start_tab_move(tab: TabId, window: WindowId, machine: Option<&str>, space: Op
     }
 }
 
-/// The other machines in "Move to Space" for `tab`, with their spaces. A machine with no space
-/// that has the name of the space of the tab also has an item that makes one.
-fn machine_moves(ws: &Workspace, window: WindowId, tab: TabId) -> Vec<menus::MachineMoves> {
-    let Some(all) = ws.spaces(window) else {
-        return Vec::new();
+/// The space of `tab`, in the window of the tab.
+fn space_with_tab(ws: &Workspace, tab: TabId) -> Option<SpaceSnapshot> {
+    let (window, id) = ws.space_of_tab(tab)?;
+    let spaces = ws.spaces(window)?.spaces;
+    spaces.into_iter().find(|space| space.id == id)
+}
+
+/// The other spaces of `window` on the machine of `tab` (the labels and the ids), and the
+/// reason why the tab, with `pane` in it, cannot move there.
+fn space_moves(
+    ws: &Workspace,
+    window: WindowId,
+    tab: TabId,
+    pane: PaneId,
+) -> (Vec<(String, u64)>, Option<String>) {
+    let (Some(all), Some(here)) = (ws.spaces(window), space_with_tab(ws, tab)) else {
+        return Default::default();
     };
-    let has_tab = |space: &&SpaceSnapshot| space.tabs.iter().any(|t| t.id == tab);
-    let Some(here) = all.spaces.iter().find(has_tab) else {
+    let others: Vec<(String, u64)> = all
+        .spaces
+        .iter()
+        .filter(|space| space.id != here.id && space.machine == here.machine)
+        .map(|space| (format!("{} {}", space.number, space.name), space.id.get()))
+        .collect();
+    let reason = match others.first() {
+        Some(&(_, space)) => ws.move_tab_to_space_unavailable(tab, SpaceId::from_raw(space)),
+        // With one space, the reason of Move Tab to Space 2: the window needs a second space,
+        // or cannot have one (the hotkey window). A tab of another window can have no reason
+        // there: then this window shows only spaces of other machines.
+        None => ws
+            .action_info(Action::MoveTabToSpace(2), pane)
+            .unavailable
+            .or(Some(Unavailable::OtherMachine)),
+    };
+    (others, reason.map(|r| r.to_string()))
+}
+
+/// The other machines in "Move to Space" for `tab`, with their spaces in `window`. A machine
+/// with no space that has the name of the space of the tab also has an item that makes one.
+fn machine_moves(ws: &Workspace, window: WindowId, tab: TabId) -> Vec<menus::MachineMoves> {
+    let (Some(all), Some(here)) = (ws.spaces(window), space_with_tab(ws, tab)) else {
         return Vec::new();
     };
     let others = ws.machines(window).into_iter();
@@ -3945,8 +3995,11 @@ pub(super) fn transfer_single_tab_to_target(
     app.set_space_drop(Some(SpaceDrop {
         page: page.clone(),
         to: Some(target),
+        transfer: true,
     }));
     source_view.transfer_page(&page, &dest_view, dest_view.n_pages());
+    // The page landed (`on_page_attached`), which takes the drop.
+    app.set_space_drop(None);
 }
 
 /// Drains workspace events on the next main-loop turn (from inside view signal handlers).

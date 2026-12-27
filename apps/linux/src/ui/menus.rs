@@ -602,28 +602,36 @@ pub const NOT_AVAILABLE: &str = "not-available";
 /// of the space of the tab).
 pub const TAB_TO_MACHINE: &str = "tab-to-machine";
 
-/// Another machine in the submenu "Move to Space".
+/// The same actions for the context menu of a row of the agents list, which can be a tab of
+/// another window: the first part of the target is the id of the tab.
+pub const AGENT_TO_SPACE: &str = "agent-to-space";
+pub const AGENT_TO_MACHINE: &str = "agent-to-machine";
+
+/// Another machine in "Move to Space" or "Move to Machine".
 pub struct MachineMoves {
     /// The heading.
     pub name: String,
-    /// The first part of the target of [`TAB_TO_MACHINE`].
+    /// The name in the target of [`TAB_TO_MACHINE`] and [`AGENT_TO_MACHINE`].
     pub machine: String,
     /// The labels and the ids of the spaces, or the reason why the tab cannot move there.
     pub spaces: Result<Vec<(String, u64)>, String>,
 }
 
-/// Adds a section to the submenu "Move to Space" for each machine in `machines`.
-pub fn append_machine_moves(menu: &gio::Menu, machines: &[MachineMoves]) {
+/// Adds a section to `menu` for each machine in `machines`. The items move the tab of the tab
+/// context menu, or `agent_tab`, the tab of a row of the agents list.
+pub fn append_machine_moves(menu: &gio::Menu, machines: &[MachineMoves], agent_tab: Option<u64>) {
     for machine in machines {
         let section = gio::Menu::new();
         match &machine.spaces {
             Ok(spaces) => {
                 for (label, space) in spaces {
                     let item = gio::MenuItem::new(Some(&menu_label(label)), None);
-                    item.set_action_and_target_value(
-                        Some(&format!("win.{TAB_TO_MACHINE}")),
-                        Some(&(machine.machine.as_str(), *space).to_variant()),
-                    );
+                    let name = machine.machine.as_str();
+                    let (action, target) = match agent_tab {
+                        Some(tab) => (AGENT_TO_MACHINE, (tab, name, *space).to_variant()),
+                        None => (TAB_TO_MACHINE, (name, *space).to_variant()),
+                    };
+                    item.set_action_and_target_value(Some(&format!("win.{action}")), Some(&target));
                     section.append_item(&item);
                 }
             }
@@ -636,10 +644,16 @@ pub fn append_machine_moves(menu: &gio::Menu, machines: &[MachineMoves]) {
     }
 }
 
-/// Fills the submenu "Move to Space" of the tab context menu: an item for each space in
-/// `spaces` (the label and the id), or, when `reason` says why the tab cannot move, one
-/// dimmed item with the reason.
-pub fn fill_move_to_space(menu: &gio::Menu, spaces: &[(String, u64)], reason: Option<&str>) {
+/// Fills the submenu "Move to Space": an item for each space in `spaces` (the label and the
+/// id), or, when `reason` says why the tab cannot move, one dimmed item with the reason. The
+/// items move the tab of the tab context menu, or `agent_tab`, the tab of a row of the agents
+/// list.
+pub fn fill_move_to_space(
+    menu: &gio::Menu,
+    spaces: &[(String, u64)],
+    reason: Option<&str>,
+    agent_tab: Option<u64>,
+) {
     menu.remove_all();
     if let Some(reason) = reason {
         menu.append(
@@ -650,12 +664,33 @@ pub fn fill_move_to_space(menu: &gio::Menu, spaces: &[(String, u64)], reason: Op
     }
     for (label, space) in spaces {
         let item = gio::MenuItem::new(Some(&menu_label(label)), None);
-        item.set_action_and_target_value(
-            Some(&format!("win.{TAB_TO_SPACE}")),
-            Some(&space.to_variant()),
-        );
+        let (action, target) = match agent_tab {
+            Some(tab) => (AGENT_TO_SPACE, (tab, *space).to_variant()),
+            None => (TAB_TO_SPACE, space.to_variant()),
+        };
+        item.set_action_and_target_value(Some(&format!("win.{action}")), Some(&target));
         menu.append_item(&item);
     }
+}
+
+/// The context menu of a row of the agents list for its tab `tab`: "Move to Space", and "Move
+/// to Machine" when there are other machines.
+pub fn agent_context(
+    tab: u64,
+    spaces: &[(String, u64)],
+    reason: Option<&str>,
+    machines: &[MachineMoves],
+) -> gio::Menu {
+    let menu = gio::Menu::new();
+    let to_space = gio::Menu::new();
+    fill_move_to_space(&to_space, spaces, reason, Some(tab));
+    menu.append_submenu(Some("Move to _Space"), &to_space);
+    if !machines.is_empty() {
+        let to_machine = gio::Menu::new();
+        append_machine_moves(&to_machine, machines, Some(tab));
+        menu.append_submenu(Some("Move to _Machine"), &to_machine);
+    }
+    menu
 }
 
 #[cfg(test)]

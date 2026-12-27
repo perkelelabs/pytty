@@ -812,7 +812,8 @@ and no sidebar.
   needs a `tyttyy` binary, see the file).
 - **Move to a machine** (ADR 0038): the drop target of the sidebar takes a tab or an agent row on a
   row of the machines list. The page of a dragged tab goes back to its view first (`drop_tab` with no
-  space), because the tab stays until the core sends `TabMove`. "Move to Space" of the tab menu has a
+  space), because the tab stays until the core sends `TabMove`. "Move to Machine" of the menu of an
+  agent row and "Move to Space" of the tab menu have a
   section for each other machine. `PyTTYWindow::tab_move` shows a toast until the move ends, then a
   toast with Show, or a dialog with the reason of a failure. The preset `machines-move` checks it.
 - **Look**: the sidebar looks like a part of the terminal, as the sidebar of herdr. The
@@ -1013,6 +1014,13 @@ agents" in the dim colour.
   activatable. The row of the focused pane of the window has the selection colour, as the
   row of the space on screen does (no row is selected when the focused pane is not an agent
   pane); heading rows are not selectable. The rows do not take the keyboard focus.
+- **Right-click menu** (`PyTTYWindow::agent_menu`): moves the tab of the row, also a tab that
+  does not show. "Move to Space" has the other spaces of this window on the machine of the
+  tab, or one dimmed item with the reason. "Move to Machine" shows only with other machines,
+  and has a section for each: its spaces, or the reason (for example no move command). The
+  window actions are `agent-to-space` and `agent-to-machine`, with the id of the tab in the
+  target. A tab of another window comes to this window, as with a drag of the row. A heading
+  row and the row of a pinned pane, which is in no tab, have no menu.
 - **Sort label**: at the right of the heading `agents`, a flat button with the text of
   `AgentsSort::label` for the window (`grouped` or `priority`), in the dim colour and the
   font of the sidebar. A click runs `toggle_agents_sort` (`win.do`), the same action as
@@ -2633,6 +2641,10 @@ COMPOSITOR=x11 scripts/linux.sh screenshot agents-sidebar  # the agents list: ro
                                              # of in the settings window, a program that ends,
                                              # an OSC 21337 label;
                                              # prints "agents-sidebar-check <name>: ok|FAIL"
+COMPOSITOR=x11 scripts/linux.sh screenshot agents-menu  # the right-click menu of an agent row:
+                                             # "Move to Space" for a tab of a hidden space and
+                                             # of another window;
+                                             # prints "agents-menu-check <name>: ok|FAIL"
 COMPOSITOR=x11 scripts/linux.sh screenshot navigation-mode  # navigation mode with real
                                              # keys: the sidebar of one space, the frame of the
                                              # selection and the text of the screen reader,
@@ -3073,6 +3085,8 @@ none|pressed|released <tooltip>` (the Show Spaces button of the top row),
 ` / <title>` when the title shows, and ends with the state id, and `bold` when its heading
 is bold: `2 · alpha · codex / alpha (blocked, bold)`; the highlighted row of the focused
 pane is in brackets), `agent-label <what> <n> <label>`, `agent-click <n>`,
+`agent-menu <n> [<item>]`, `agent-menu-items <what> <n> = <submenus>`, `row-click space|machine|agent
+<n> <button>` (the X pointer),
 `navigation <what> none|space <n>: <text>|agent <n>: <text>` (the selection of navigation
 mode that the sidebar draws, and the text of the screen reader),
 `view-mark` / `view-same <what>` (a pane keeps its `TerminalWidget`),

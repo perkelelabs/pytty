@@ -21,8 +21,9 @@
 //! actions `space-rename`, `space-move-up`, `space-move-down` and `space-close`). A drag of a
 //! space row changes the order of the spaces. A tab that the user drops on a space row moves
 //! to that space ([`SpaceDrop`]). A click on an agent row gives the focus to its pane, also in
-//! another space or window, and a click on a heading row shows its space. The rows do not
-//! take the keyboard focus: it stays in the terminal.
+//! another space or window, and a click on a heading row shows its space. The context menu of
+//! an agent row moves its tab to another space or machine (`PyTTYWindow::agent_menu`). The rows
+//! do not take the keyboard focus: it stays in the terminal.
 //!
 //! The sort label at the right of the `agents` heading shows the order of the agents list of
 //! the window (`Workspace::agents_sort`); a click changes it (`toggle_agents_sort`).
@@ -97,6 +98,9 @@ pub struct SpaceDrop {
     /// The target space or tab slot, when the tab can move there
     /// (`Workspace::move_tab_to_space_unavailable` / `Workspace::can_reorder_tab_to_tab`).
     pub to: Option<SpaceDropTarget>,
+    /// The app moves the page itself (`transfer_page`), with no drag: the start of that
+    /// transfer does not forget the drop.
+    pub transfer: bool,
 }
 
 /// The content of the drag of a space row: the id of its space. It is a type of its own, so
@@ -379,6 +383,29 @@ impl Sidebar {
             }
         ));
         list.add_controller(menu_click);
+        let agent_menu_click = gtk::GestureClick::builder()
+            .button(gdk::BUTTON_SECONDARY)
+            .build();
+        agent_menu_click.connect_pressed(glib::clone!(
+            #[strong(rename_to = targets)]
+            agents.targets,
+            #[strong]
+            menu,
+            move |gesture, _, x, y| {
+                let Some(list) = gesture.widget().and_downcast::<gtk::ListBox>() else {
+                    return;
+                };
+                let target = list
+                    .row_at_y(y as i32)
+                    .and_then(|row| usize::try_from(row.index()).ok())
+                    .and_then(|i| targets.borrow().get(i).copied());
+                if let Some(model) = target.and_then(|target| agent_menu(&list, target)) {
+                    gesture.set_state(gtk::EventSequenceState::Claimed);
+                    pop_up(&menu, &list, &model, x, y);
+                }
+            }
+        ));
+        agents.list.add_controller(agent_menu_click);
         list.add_controller(drag_source(&spaces));
         agents
             .list
@@ -781,6 +808,50 @@ impl Sidebar {
             .checked_sub(1)
             .and_then(|i| Some(self.agents.rows.borrow().get(i)?.row.clone()));
         row.is_some_and(|row| row.activate())
+    }
+
+    /// Opens the context menu of row `number` (from 1) of the agents list, or with `item` runs
+    /// the item of its submenus with this label, for a debug script.
+    pub fn debug_agent_menu(&self, number: usize, item: Option<&str>) -> bool {
+        let Some((model, row)) = self.debug_agent_model(number) else {
+            return false;
+        };
+        let list = &self.agents.list;
+        if let Some(label) = item {
+            return (0..model.n_items())
+                .filter_map(|i| model.item_link(i, gio::MENU_LINK_SUBMENU))
+                .any(|submenu| activate_item(list, &submenu, label));
+        }
+        let Some(bounds) = row.compute_bounds(list) else {
+            return false;
+        };
+        let y = bounds.y() + bounds.height() / 2.0;
+        pop_up(&self.menu, list, &model, 40.0, f64::from(y));
+        true
+    }
+
+    /// The submenus of the context menu of row `number` (from 1) of the agents list, each as
+    /// `<label>: <items>` with a dimmed item in brackets (debug scripts).
+    pub fn debug_agent_menu_items(&self, number: usize) -> Vec<String> {
+        let Some((model, _)) = self.debug_agent_model(number) else {
+            return vec!["none".to_owned()];
+        };
+        (0..model.n_items())
+            .filter_map(|i| {
+                let submenu = model.item_link(i, gio::MENU_LINK_SUBMENU)?;
+                let label = model.item_attribute_value(i, "label", None)?;
+                let label = label.get::<String>()?.replace('_', "");
+                let items = item_labels(&self.agents.list, &submenu).join(", ");
+                Some(format!("{label}: {items}"))
+            })
+            .collect()
+    }
+
+    fn debug_agent_model(&self, number: usize) -> Option<(gio::Menu, gtk::ListBoxRow)> {
+        let i = number.checked_sub(1)?;
+        let target = self.agents.targets.borrow().get(i).copied()?;
+        let row = self.agents.rows.borrow().get(i)?.row.clone();
+        Some((agent_menu(&self.agents.list, target)?, row))
     }
 
     /// The items of the context menu of the row of space `number` (from 1), a dimmed item in
@@ -2065,7 +2136,8 @@ fn accepts_agent_drop(tab: TabId, target: Target, priority: bool) -> bool {
     }
 }
 
-fn move_tab_to_space_async(tab: TabId, space: SpaceId) {
+/// Moves `tab` to the end of `space`, which can be in another window.
+pub(super) fn move_tab_to_space_async(tab: TabId, space: SpaceId) {
     if with_ws(|ws| ws.move_tab_to_space_unavailable(tab, space)).is_some() {
         return;
     }
@@ -2146,7 +2218,11 @@ fn drop_tab(page: adw::TabPage, space: Option<SpaceId>) {
             })
         })
         .map(SpaceDropTarget::Space);
-    app.set_space_drop(Some(SpaceDrop { page, to }));
+    app.set_space_drop(Some(SpaceDrop {
+        page,
+        to,
+        transfer: false,
+    }));
 }
 
 /// A space row dropped on row `index` of `list`: the space goes to that place. Only a space
@@ -2169,14 +2245,33 @@ fn drop_space(space: SpaceId, index: usize, list: &gtk::ListBox) -> bool {
 
 /// Opens `menu` for the row of `space`, at `x`, `y` of `list`.
 fn show_menu(menu: &gtk::PopoverMenu, list: &gtk::ListBox, space: SpaceId, x: f64, y: f64) {
+    enable_moves(list, space);
+    pop_up(menu, list, &row_menu(space), x, y);
+}
+
+/// The context menu of a row of the agents list. A heading row and a pinned pane, which is in
+/// no tab, have none.
+fn agent_menu(list: &gtk::ListBox, target: Target) -> Option<gio::Menu> {
+    let Target::Pane {
+        pane,
+        tab: Some(tab),
+    } = target
+    else {
+        return None;
+    };
+    let window = list.root().and_downcast::<PyTTYWindow>()?;
+    window.agent_menu(tab, pane)
+}
+
+/// Opens `menu` with the items of `model` at `x`, `y` of `list`.
+fn pop_up(menu: &gtk::PopoverMenu, list: &gtk::ListBox, model: &gio::Menu, x: f64, y: f64) {
     let Some(parent) = menu.parent() else {
         return;
     };
     let at = list
         .compute_point(&parent, &gtk::graphene::Point::new(x as f32, y as f32))
         .unwrap_or_else(|| gtk::graphene::Point::new(x as f32, y as f32));
-    enable_moves(list, space);
-    menu.set_menu_model(Some(&row_menu(space)));
+    menu.set_menu_model(Some(model));
     let rect = gdk::Rectangle::new(at.x() as i32, at.y() as i32, 1, 1);
     menu.set_pointing_to(Some(&rect));
     menu.popup();

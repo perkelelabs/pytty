@@ -725,7 +725,8 @@ heading of the hotkey window is Hotkey Window. Under the heading Pinned, a row s
 title of its pinned pane. The row of the focused agent pane of the window has the same
 highlight as the current space (none when the focused pane is not an agent pane). Click a row
 to go to its pane, also in a space that does not show, in another window or in the hotkey
-window. Click a heading row to show its space. Windows does not show the list yet: use Next
+window. Click a heading row to show its space. On Linux, right-click a row to move its tab
+with "Move to Space", or with "Move to Machine" when there are other machines. Windows does not show the list yet: use Next
 Agent and Previous Agent.
 
 The state of an agent pane comes from its reports: Needs you, Failed, Finished, Working,
@@ -1146,7 +1147,8 @@ Each machine has its own spaces, and the spaces list shows those of the selected
 - On Linux, to move a tab to another machine, drag it onto the machine. A row of the agents list moves its
   tab in the same way. The tab goes to the space with the same name, and pytty makes the space when
   the machine has none. A tab of a space that you gave no name goes to the space that you used last
-  there. "Move to Space" in the menu of the tab lists the spaces of all machines, to choose one.
+  there. "Move to Space" in the menu of the tab lists the spaces of all machines, to choose one. For a row of
+  the agents list, right-click it and use "Move to Machine".
 - A program does not move while it runs. A tab with a shell gets a new shell in the same folder. For a
   tab with a program, the machine needs a
   [move command](config.md#the-move-command) (on the Machines page of the settings): it ends the
