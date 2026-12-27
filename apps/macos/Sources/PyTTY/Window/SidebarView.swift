@@ -88,6 +88,8 @@ final class SidebarView: NSView {
     /// (window coordinates).
     private var press: (row: SidebarListRow, item: SidebarListRow.Item?, at: NSPoint)?
     private var dragging = false
+    /// The picture of a dragged agent row at the pointer, over the lists.
+    private var dragImage: SidebarDragImage?
     /// Under 4 pt of motion a press is a click.
     static let dragDistance: CGFloat = 4
     private static let headingTop: CGFloat = 6
@@ -229,6 +231,7 @@ final class SidebarView: NSView {
         machinesScroll.isHidden = machines.isEmpty
         fill(&rows, in: spacesDoc, spaces)
         fill(&agentRows, in: agentsDoc, agents)
+        dimDraggedAgent()
         noAgents.isHidden = !agents.isEmpty
         needsLayout = true
         layoutSubtreeIfNeeded()
@@ -440,7 +443,11 @@ final class SidebarView: NSView {
         if !dragging, hypot(point.x - press.at.x, point.y - press.at.y) < Self.dragDistance { return }
         dragging = true
         if case .agent(let pane)? = press.item {
-            setTabDropTarget(agentDropSpace(pane, at: point))
+            let target = agentDropSpace(pane, at: point)
+            setTabDropTarget(target)
+            showAgentDrag(of: press.row, at: point)
+            // A space that does not take the tab says so, too.
+            (target == nil && space(at: point) != nil ? NSCursor.operationNotAllowed : .closedHand).set()
             return
         }
         // Of the other rows, only a space row moves.
@@ -454,6 +461,7 @@ final class SidebarView: NSView {
             press = nil
             dragging = false
             rows.forEach { $0.isDropTarget = false }
+            endAgentDrag()
         }
         // By the pane: an agent can change its state, and so the order of the rows, in the drag.
         if dragging, case .agent(let pane)? = press?.item, let space = agentDropSpace(pane, at: point) {
@@ -470,6 +478,42 @@ final class SidebarView: NSView {
         }
         // A release beside the rows (or over the agents section) changes nothing.
         if let target = index(at: point), target != from { onMove?(from, target) }
+    }
+
+    /// Shows the picture of the dragged agent row at a point in window coordinates.
+    private func showAgentDrag(of row: SidebarListRow, at point: NSPoint) {
+        if dragImage == nil {
+            // The picture is of the row before it dims.
+            guard let look, let image = SidebarDragImage(of: row, look: look) else { return }
+            addSubview(image)
+            dragImage = image
+            dimDraggedAgent()
+        }
+        guard let dragImage else { return }
+        // Below the pointer: the space row under it, and its highlight, stay in view.
+        let at = convert(point, from: nil)
+        dragImage.setFrameOrigin(NSPoint(x: min(max(0, at.x + 8), bounds.width / 3), y: at.y + 14))
+    }
+
+    private func endAgentDrag() {
+        guard let image = dragImage else { return }
+        image.removeFromSuperview()
+        dragImage = nil
+        dimDraggedAgent()
+        NSCursor.arrow.set()
+    }
+
+    /// Dims the row of the dragged agent, also after the rows changed their order.
+    private func dimDraggedAgent() {
+        let dragged = dragImage == nil ? nil : press?.item
+        for row in agentRows { row.alphaValue = dragged != nil && row.data?.item == dragged ? 0.4 : 1 }
+    }
+
+    /// What a drag of an agent row shows (debug runs).
+    var agentDragInfo: String {
+        let dimmed = agentRows.indices.filter { agentRows[$0].alphaValue < 1 }.map { $0 + 1 }
+        let target = rows.indices.filter { rows[$0].isDropTarget }.map { $0 + 1 }
+        return "image \(dragImage != nil) dimmed \(dimmed) target \(target)"
     }
 
     func rowMenu(of row: SidebarListRow) -> NSMenu? {
@@ -1035,6 +1079,32 @@ final class SidebarListRow: NSView {
         list.activate(self)
         return true
     }
+}
+
+/// The picture of an agent row that follows the pointer in a drag. It takes no events.
+private final class SidebarDragImage: NSView {
+    init?(of row: SidebarListRow, look: SidebarLook) {
+        guard let picture = row.bitmapImageRepForCachingDisplay(in: row.bounds) else { return nil }
+        row.cacheDisplay(in: row.bounds, to: picture)
+        let image = NSImage(size: row.bounds.size)
+        image.addRepresentation(picture)
+        super.init(frame: NSRect(origin: .zero, size: row.bounds.size))
+        wantsLayer = true
+        layer?.backgroundColor = look.background.withAlphaComponent(0.9).cgColor
+        layer?.borderColor = NSColor.controlAccentColor.cgColor
+        layer?.borderWidth = 1
+        layer?.cornerRadius = 4
+        layer?.masksToBounds = true
+        let view = NSImageView(image: image)
+        view.frame = bounds
+        addSubview(view)
+        setAccessibilityElement(false)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("not supported") }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
 /// Flat borderless button showing the agents sort order (`grouped` or `priority`) on the
