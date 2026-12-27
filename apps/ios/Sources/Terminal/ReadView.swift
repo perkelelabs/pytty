@@ -148,6 +148,13 @@ final class ReadView: UIView, WKNavigationDelegate, WKScriptMessageHandler, UITe
         send.accessibilityLabel = "Send"
         send.addAction(UIAction { [weak self] _ in self?.submit() }, for: .primaryActionTriggered)
 
+        web.scrollView.panGestureRecognizer.addTarget(self, action: #selector(scrolled))
+        bar.addGestureRecognizer(PullDownRecognizer { [weak self] in
+            // A long message scrolls first.
+            guard let self, field.isFirstResponder, field.contentOffset.y <= 0 else { return }
+            terminal.hideKeyboard(byUser: true)
+        })
+
         let leadingStack = UIStackView(arrangedSubviews: [attach, paste])
         leadingStack.spacing = 6
         let trailingStack = UIStackView(arrangedSubviews: [hideKeyboard, send])
@@ -193,6 +200,13 @@ final class ReadView: UIView, WKNavigationDelegate, WKScriptMessageHandler, UITe
             send.widthAnchor.constraint(equalToConstant: 36),
             send.heightAnchor.constraint(equalToConstant: 36),
         ])
+    }
+
+    /// The finger comes from the conversation and pulls the keyboard down with it.
+    @objc private func scrolled(_ pan: UIPanGestureRecognizer) {
+        guard field.isFirstResponder, pan.state == .changed, pan.velocity(in: self).y > 0,
+              pan.location(in: self).y > bar.frame.minY + 12 else { return }
+        terminal.hideKeyboard(byUser: true)
     }
 
     /// Shows the dismiss button while the keyboard is open.

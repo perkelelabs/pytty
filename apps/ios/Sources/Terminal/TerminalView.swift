@@ -574,6 +574,10 @@ final class TerminalView: UIView, UIGestureRecognizerDelegate, UIEditMenuInterac
     }
 
     @objc private func panned(_ pan: UIPanGestureRecognizer) {
+        // The finger pulls the keyboard down with it.
+        if hasKeyboard, pan.state == .changed, pan.location(in: self).y > bounds.height + 12, pan.velocity(in: self).y > 0 {
+            hideKeyboard(byUser: true)
+        }
         if pan.state == .began {
             stopGlide()
             // A program that scrolls itself wants to know where.
