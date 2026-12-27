@@ -164,8 +164,8 @@ config. The Swift side mirrors it and does platform work only:
   space row (same window or another window) highlights the row when
   `pytty_app_move_tab_to_space_unavailable` allows it and moves the tab there on drop
   (`pytty_app_move_tab_to_space`). A drag of an agent row does the same with the tab of the row:
-  a picture of the row follows the pointer and the row dims. The spaces that take the tab get a
-  light accent colour, the one at the pointer the full one, and the others dim; over them the
+  a picture of the row follows the pointer and the row dims. The space at the pointer gets
+  the accent colour when it takes the tab. The spaces that do not take it dim, and over them the
   pointer is the not-allowed one.
 - **Agents list** (ADR 0031): the rows of `pytty_app_agents_list` for the window (or `no
   agents` in `dim`), with a flat borderless sort button (`grouped` or `priority`,

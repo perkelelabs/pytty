@@ -444,7 +444,7 @@ final class SidebarView: NSView {
         dragging = true
         if case .agent(let pane)? = press.item {
             let target = agentDropSpace(pane, at: point)
-            // All the spaces that take the tab show in the drag, that at the pointer the most.
+            // The space at the pointer stands out, and those that do not take the tab dim.
             for row in rows {
                 guard case .space(let id)? = row.data?.item else { continue }
                 row.drop = id == target ? .target : canMoveAgent?(pane, id) == true ? .takes : .refuses
@@ -634,7 +634,7 @@ final class SidebarListRow: NSView {
     enum Drop {
         /// The drop goes here.
         case target
-        /// Takes the dragged agent row, which is not over it.
+        /// Takes the dragged agent row, which is not over it: looks as always.
         case takes
         /// Does not take it: its own space, a space of another machine.
         case refuses
@@ -649,8 +649,8 @@ final class SidebarListRow: NSView {
         }
     }
 
-    /// In a drag only the spaces that take the drop stand out, not the space on screen.
-    private var showsCurrent: Bool { data?.isCurrent == true && drop == nil }
+    /// The space on screen does not stand out in a drag that it does not take.
+    private var showsCurrent: Bool { data?.isCurrent == true && (drop == nil || drop == .takes) }
 
     private let symbolLabel = NSTextField(labelWithString: "")
     private let numberLabel = NSTextField(labelWithString: "")
@@ -1065,8 +1065,8 @@ final class SidebarListRow: NSView {
             (look?.selected ?? .unemphasizedSelectedContentBackgroundColor).setFill()
             bounds.fill()
         }
-        if drop == .target || drop == .takes {
-            NSColor.controlAccentColor.withAlphaComponent(drop == .target ? 1 : 0.3).setFill()
+        if drop == .target {
+            NSColor.controlAccentColor.setFill()
             bounds.fill()
         }
         if data?.isSelected == true {
