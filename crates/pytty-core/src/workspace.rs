@@ -6380,6 +6380,7 @@ mod tests {
             {
                 break;
             }
+            render_all(&ws);
             signal.wait_past(seen, deadline);
         }
 
