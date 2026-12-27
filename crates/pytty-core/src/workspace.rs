@@ -256,6 +256,7 @@ pub use broadcast::Broadcast;
 pub use insert_path::{
     InsertPath, MAX_PATH_ITEMS, PathCompletion, PathItem, PathItemKind, PathList,
 };
+pub use link_opening::FileLink;
 pub use machines::{MachineLink, MachineRow, OwnMachine};
 pub use move_machine::TabMoveState;
 pub use navigation::{SidebarItem, SidebarNavigation};

@@ -1438,6 +1438,8 @@ the bell (the debug step `bells` counts the sounds), the two dialogs and the ind
   show a toast with the reason. See "Links in the Flatpak". The
   pointer follows `session.mouse_shape()`: a hand over links, else the program's
   OSC 22 shape, else the arrow while the program has mouse reporting on, else the I-beam.
+  A right click on a file adds a section to the context menu (`menus::file_context`): Run in
+  Split Pane and Open in Text Editor. With Ctrl it opens also when the program reports the mouse.
 - **Scroll.** Touchpad pixels x 2.5 / cell height and wheel notches x 3 go to
   `Workspace::scroll` as fractional lines; the core routes them (scrollback, mouse
   reporting, alternate-screen arrows). The gain 2.5 (`TOUCHPAD_GAIN` in

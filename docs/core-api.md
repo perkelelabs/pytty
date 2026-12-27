@@ -2471,7 +2471,7 @@ ws.move_entry(kind, from, to)?      // the entries between move by one
 - Triggers have `regex`, `action` (highlight, notify, send_text, set_user_var, mark), `color`,
   `text_color`, `text`, `var`, `instant` and `profile`; link rules have `name`, `regex`,
   `url` and `action` (select, url, email, file); the rules of Open Links
-  (`LinkOpen`) have `name`, `kind` (web, folder, image, file_line, file), `pattern`, `open`
+  (`LinkOpen`) have `name`, `kind` (web, folder, image, file_line, executable, file), `pattern`, `open`
   (program, window, tab, editor, file_manager, system) and `program`, which shows only for
   `open` program, window and tab. `LinkKind::from_value` turns the value of `kind` (`None`: the
   default `web`) into the kind for `link_programs`. `check_entry` does not look for the program:

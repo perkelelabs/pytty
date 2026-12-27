@@ -80,7 +80,7 @@ pub use theme::{Theme, ThemePreview};
 pub use workspace::{
     ActionInfo, ActivityEntry, ActivityGroup, AgentPane, AgentPaneRow, AgentPaneState,
     AgentsHeading, AgentsListRow, AppUi, Broadcast, ChordUse, ClosePrompt, CloseRequest,
-    CloseRequestId, FileToSend, InsertPath, MachineLink, MachineRow, MigrationReport,
+    CloseRequestId, FileLink, FileToSend, InsertPath, MachineLink, MachineRow, MigrationReport,
     NotificationId, Notifier, Notify, OpenedTab, OwnMachine, PaneMatches, PaneScope,
     PathCompletion, PathItem, PathItemKind, PathList, SIDEBAR_SPLIT_MAX, SIDEBAR_SPLIT_MIN,
     SIDEBAR_WIDTH, SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN, STATE_CONTRAST, SavedSession,

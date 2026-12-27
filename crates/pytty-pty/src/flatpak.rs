@@ -103,6 +103,19 @@ pub(crate) fn path_kind(path: &Path) -> Option<io::Result<PathKind>> {
     Some(agent.as_ref()?.path_kind(path, PATH_TIMEOUT))
 }
 
+/// Whether the program of `command` can run; waits as [`path_kind`] does.
+pub(crate) fn is_executable(command: &Command) -> Option<bool> {
+    if !in_sandbox() {
+        return None;
+    }
+    let Some(agent) = AGENT.get() else {
+        std::thread::spawn(agent);
+        return Some(false);
+    };
+    let found = agent.as_ref()?.find_program_within(command, PATH_TIMEOUT);
+    Some(found.is_ok())
+}
+
 /// Starts the agent when it does not run: call it on a worker thread.
 pub(crate) fn list_dir(path: &Path) -> Option<io::Result<Vec<(OsString, PathKind)>>> {
     agent().map(|client| client.list_dir(path))

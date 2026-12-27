@@ -549,7 +549,8 @@ another. Remove asks first. A program from the list also sets **Open with**: a p
 terminal such as Glow opens in a new pytty window. (On Linux a tab that you selected stays.)
 
 The kinds of link are: **Web address**, **Folder**, **Image** (by the extension of the file), **File
-with a line number** (such as `main.rs:12`) and **Other file**. **Open with** can also be a pane
+with a line number** (such as `main.rs:12`), **Executable file** (a file that you can run, also without
+an extension) and **Other file**. **Open with** can also be a pane
 to the right or below, the editor (for a file or a folder), the file manager or the default of the
 system. A new window, tab or split pane starts in the folder of the file and closes when the program
 ends by default (**When the program ends**: `close`), or stays open when it ends with an error right
@@ -557,6 +558,14 @@ after it starts (Ctrl+D closes it). Set **When the program ends**
 to `stay` to always keep the output open, or `shell` to start your login shell below the output.
 
 In the file the rules are `[[links.open]]`:
+
+Without a rule, a click never runs a file. To run each executable file in a pane below, add a rule
+with the kind **Executable file** and the program **Run the file**. A rule for `*.sh` does not match a
+script without an extension, but this rule does.
+
+On Linux, right-click a file in a terminal to choose each time: **Run in Split Pane** (for an
+executable file or a shell script; the pane stays open until Ctrl+D) or **Open in Text Editor**. When
+the program in the pane uses the mouse, hold Ctrl and right-click.
 
 ```toml
 # Some web pages in another browser. The other pages open in the browser of the system.
@@ -583,7 +592,7 @@ open = "window"
 program = "glow -p {path}"
 ```
 
-`kind` is `web`, `folder`, `image`, `file_line` or `file`. `open` is `program`, `window`, `tab`,
+`kind` is `web`, `folder`, `image`, `file_line`, `executable` or `file`. `open` is `program`, `window`, `tab`,
 `split_right` or `split_down` (the program in a new pytty window, tab or split pane), `editor`,
 `file_manager` or `system`. `on_exit` is `close` (default), `stay` or `shell` for `window`, `tab`,
 `split_right` and `split_down`. The patterns and placeholders are in

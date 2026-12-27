@@ -41,6 +41,7 @@
 //! | `glide <lines per second>` | Start the glide of the focused pane as the fingers that lift from a touchpad at this velocity do (negative: up), with the ticks on the frame clock |
 //! | `check-selection <what> <min lines>` | Print `<stem>-check <what>: ok\|FAIL`: the selection has at least that many lines |
 //! | `hover <c> <r>` / `ctrl-click <c> <r>` | Hover a cell with Ctrl held / Ctrl-click it (links) |
+//! | `file-menu <what> <c> <r> <items> [item]` | Print `<stem>-check <what>: ok\|FAIL`: ok when the context menu at a cell has these items for the file there (`edit,run`, `edit` or `none`); then run `item` |
 //! | `dialog-text <text>` | Type into the focused text field (palette, find dialogs, a dialog of the preferences) |
 //! | `dialog-shows <what> = <text>` / `... != <text>` | Print `<PYTTY_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the open alert dialog (of a window or the preferences) shows `text` in a mapped label (or does not) |
 //! | `expect-dialog <what> = <text>` / `... != <text>` | The same as `dialog-shows`, but it waits up to 15 s until the check is ok (the result of a reload or of a key) |
@@ -1371,6 +1372,21 @@ async fn run(win: &PyTTYWindow, script: &str, screenshot: Option<&std::path::Pat
             "dialog-text" => match gtk::prelude::RootExt::focus(win)
                 .and_downcast::<gtk::Text>()
                 .or_else(|| {
+            "file-menu" => {
+                let words: Vec<&str> = arg.split_whitespace().collect();
+                let cell = words
+                    .get(1..3)
+                    .and_then(|w| Some((w[0].parse::<u16>().ok()?, w[1].parse::<u16>().ok()?)));
+                match (win.focused_terminal(), cell, words.as_slice()) {
+                    (Some(term), Some((col, row)), [what, _, _, want, run @ ..]) => {
+                        let items = term.debug_file_menu(col, row, run.first().copied());
+                        let shown = items.map_or("none".to_owned(), |items| items.join(","));
+                        check(screenshot, what, shown == *want, &shown);
+                        app.pump();
+                    }
+                    _ => eprintln!("PYTTY_DEBUG_SCRIPT: file-menu <what> <c> <r> <items> [item]"),
+                }
+            }
                     let prefs = preferences::debug_window()?;
                     gtk::prelude::RootExt::focus(&prefs).and_downcast::<gtk::Text>()
                 }) {

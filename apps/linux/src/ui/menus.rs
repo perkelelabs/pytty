@@ -9,7 +9,9 @@ use gtk::gio;
 use gtk::prelude::*;
 use pytty_core::config::{Config, color_schemes};
 use pytty_core::menu_bar::{Item, MENU_BAR, Menu, Slot};
-use pytty_core::{Action, Appearance, KeyBindings, KeyChord, PaneId, Platform};
+use pytty_core::{
+    Action, Appearance, FileLink, KeyBindings, KeyChord, PaneId, Platform, Workspace,
+};
 
 use super::app::with_ws;
 use super::keys;
@@ -491,6 +493,38 @@ fn append_schemes(section: &gio::Menu) {
         };
         section.append_section(Some(title), &list);
     }
+}
+
+/// The action group prefix of the items for the file under the pointer in the context menu of a
+/// terminal.
+pub const FILE_GROUP: &str = "file";
+
+/// The context menu of a terminal for a right click on the file `link`: first what to do with
+/// the file, then the items of [`terminal_context`].
+pub fn file_context(pane: PaneId, link: &FileLink) -> (gio::Menu, gio::SimpleActionGroup) {
+    let actions = gio::SimpleActionGroup::new();
+    let section = gio::Menu::new();
+    let add = |name: &str, title: &str, act: fn(&mut Workspace, PaneId, &FileLink)| {
+        let action = gio::SimpleAction::new(name, None);
+        let link = link.clone();
+        action.connect_activate(move |_, _| {
+            with_ws(|ws| act(ws, pane, &link));
+            if let Some(app) = super::app::PyTTYApplication::get() {
+                app.pump();
+            }
+        });
+        actions.add_action(&action);
+        section.append(Some(title), Some(&format!("{FILE_GROUP}.{name}")));
+    };
+    if link.run.is_some() {
+        add("run", "_Run in Split Pane", Workspace::run_file_link);
+    }
+    add("edit", "Open in Text _Editor", Workspace::edit_file_link);
+    let menu = gio::Menu::new();
+    let name = link.path.file_name().unwrap_or(link.path.as_os_str());
+    menu.append_section(Some(&menu_label(&name.to_string_lossy())), &section);
+    menu.append_section(None, &terminal_context());
+    (menu, actions)
 }
 
 pub fn terminal_context() -> gio::Menu {

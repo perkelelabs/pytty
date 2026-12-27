@@ -1,0 +1,26 @@
+# Files that can run: a rule of [[links.open]] with kind = "executable", and the items for a file
+# in the context menu of a terminal. Checks print "run-file-check <name>: ok|FAIL".
+exec mkdir -p ~/.config/pytty /tmp/bin && printf '[links]\neditor = "cp {path} /tmp/edited"\n[[links.open]]\nkind = "executable"\nopen = "split_down"\nprogram = "env {path}"\non_exit = "stay"\n' > ~/.config/pytty/config.toml && printf '#!/bin/sh\necho "it ra""n in $(pwd)"\n' > /tmp/bin/tool && chmod +x /tmp/bin/tool && cp /tmp/bin/tool /tmp/bin/plain.sh && chmod -x /tmp/bin/plain.sh && echo note > /tmp/bin/note && rm -f /tmp/edited
+do reload_config
+type PS1='$ '; clear; echo /tmp/bin/tool /tmp/bin/note /tmp/bin/plain.sh $((1+1))\n
+expect plain.sh 2
+file-menu tool-items 3 0 edit,run
+file-menu note-items 17 0 edit
+file-menu script-items 32 0 edit,run
+file-menu no-file 60 0 none
+file-menu edit 3 0 edit,run edit
+exec sleep 0.5; cmp -s /tmp/edited /tmp/bin/tool && echo "run-file-check edited: ok" || echo "run-file-check edited: FAIL"
+ctrl-click 3 0
+expect it ran in /tmp/bin
+check-window clicked windows=1 tabs=1 panes=2 size=912x582
+shot clicked
+do close_pane_now
+file-menu run 32 0 edit,run run
+expect it ran in /tmp/bin
+check-window ran windows=1 tabs=1 panes=2 size=912x582
+do close_pane_now
+exec rm -f /tmp/edited
+ctrl-click 17 0
+exec sleep 0.5; cmp -s /tmp/edited /tmp/bin/note && echo "run-file-check note-edited: ok" || echo "run-file-check note-edited: FAIL"
+exec /src/docker/mouse-click.sh 280 45 3
+exec xwd -root -silent | magick xwd:- /src/build/linux/run-file-menu.png; xdotool key Escape
