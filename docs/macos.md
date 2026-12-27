@@ -388,7 +388,10 @@ config. The Swift side mirrors it and does platform work only:
   `pytty_app_prefix_pending`, `performKeyEquivalent` of the terminal windows and the hotkey
   panel (`sendsSequenceKey`) gives the key to the terminal with the keyboard before the
   menu bar, so a menu key equivalent never takes the second key: Ctrl+F, then Cmd+T ends
-  the wait and opens no tab, as Ctrl+F, then Ctrl+Shift+T on Linux. A menu item ends the
+  the wait and opens no tab, as Ctrl+F, then Ctrl+Shift+T on Linux. Ctrl and a letter go to
+  the terminal before the menu bar too (`sendsControlKey`), except a letter that has a core
+  action in the menu: macOS puts Fill (fn+ctrl+f) and Center (fn+ctrl+c) in the Window menu,
+  and the menu bar can take the key without fn for them. A menu item ends the
   wait in the core (`pytty_app_perform`), and so does a terminal that gives up the keyboard
   (`resignFirstResponder`: a click in the find field). At
   `PYTTY_EVENT_KIND_PREFIX_PENDING` the active tab window of `event.window` shows the first
