@@ -138,7 +138,7 @@ on macOS, Windows and Linux. Tiers drive milestone order (see [roadmap.md](roadm
   `[[hosts]]` that run `tyttyy`. Each machine has its own spaces, and new tabs start on the
   machine on screen (ADR 0037). On Linux, a tab dropped on a machine, or sent with "Move to Machine"
   in the context menu of an agent row, moves there, and its agents
-  continue their conversations (ADR 0038).
+  continue their conversations (ADR 0038). The iPhone app has it in the menu of a tab.
   Below the spaces, the sidebar shows the agents list: one row for each agent pane, with
   its state, its place (on Linux the title of the tab has its own line in the priority
   order) and the name of its program, grouped under a heading row for each

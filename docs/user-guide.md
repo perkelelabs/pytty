@@ -1150,6 +1150,8 @@ Each machine has its own spaces, and the spaces list shows those of the selected
   the machine has none. A tab of a space that you gave no name goes to the space that you used last
   there. "Move to Space" in the menu of the tab lists the spaces of all machines, to choose one. For a row of
   the agents list, right-click it and use "Move to Machine".
+- On the iPhone, hold a tab in the tab bar or in Machines and use "Move to Machine". For a tab with an agent, one of your
+  computers with a move command must be on.
 - A program does not move while it runs. A tab with a shell gets a new shell in the same folder. For a
   tab with a program, the machine needs a
   [move command](config.md#the-move-command) (on the Machines page of the settings): it ends the

@@ -24,7 +24,7 @@ struct MachinesView: View {
                             ForEach(spaces) { space in
                                 row(space)
                                 if isOpen(space) {
-                                    ForEach(space.tabs) { row($0, in: space) }
+                                    ForEach(model.sorted(space)) { row($0, in: space) }
                                 }
                             }
                             if spaces.isEmpty {
@@ -62,6 +62,7 @@ struct MachinesView: View {
                         model.showsSettings = true
                     }
                 }
+                ToolbarItem(placement: .topBarTrailing) { SortMenu(model: model) }
                 if isSheet {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button("Search", systemImage: "magnifyingglass") {
@@ -73,6 +74,9 @@ struct MachinesView: View {
                 }
             }
         }
+        .safeAreaInset(edge: .bottom) { MovingNote(model: model) }
+        // The screen under a sheet cannot ask.
+        .modifier(MoveQuestions(model: model, isActive: isSheet))
         // Larger, the symbols cover the names.
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         .alert("Rename Space", isPresented: Binding { renaming != nil } set: { if !$0 { renaming = nil } }, presenting: renaming) { space in
@@ -135,10 +139,16 @@ struct MachinesView: View {
 
     private func row(_ tab: Core.Tab, in space: Core.Space) -> some View {
         let isActive = tab.id == model.activeTab?.id
+        let agent = model.agents[tab.id]
         return Button { go { model.select(tab, in: space) } } label: {
             HStack(spacing: 12) {
-                Image(systemName: "terminal").foregroundStyle(isActive ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary)).frame(width: 22)
-                Text(tab.title.isEmpty ? "Terminal" : tab.title).lineLimit(1).truncationMode(.middle)
+                if let agent {
+                    AgentIcon(state: agent.state).frame(width: 22)
+                    AgentText(tab: tab, number: (space.tabs.firstIndex { $0.id == tab.id } ?? 0) + 1, agent: agent)
+                } else {
+                    Image(systemName: "terminal").foregroundStyle(isActive ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary)).frame(width: 22)
+                    Text(tab.title.isEmpty ? "Terminal" : tab.title).lineLimit(1).truncationMode(.middle)
+                }
                 Spacer(minLength: 0)
                 if isActive { Image(systemName: "checkmark").foregroundStyle(.tint).fontWeight(.semibold) }
             }
@@ -156,6 +166,81 @@ struct MachinesView: View {
         // It asks nothing, so a long swipe alone must not close it.
         .swipeActions(allowsFullSwipe: false) { Button("Close", systemImage: "xmark", role: .destructive) { model.close(tab) }.tint(.red) }
         .id(tab.id)
+    }
+}
+
+/// What the agent works on, and below it the tab and the program, as in the sidebar of a computer.
+private struct AgentText: View {
+    let tab: Core.Tab
+    let number: Int
+    let agent: Core.Agent
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).lineLimit(2).fontWeight(agent.needsUser ? .semibold : .regular)
+            Text("\(place) · \(agent.program)").font(.footnote).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel([title, agent.stateText, agent.program].compactMap(\.self).joined(separator: ", "))
+    }
+
+    private var title: String { agent.title ?? (tab.title.isEmpty ? "Terminal" : tab.title) }
+
+    /// The number, with the directory when the title of the tab has it before that of the agent.
+    private var place: String {
+        guard let title = agent.title, tab.title.hasSuffix(": \(title)") else { return "\(number)" }
+        return "\(number) \(tab.title.dropLast(title.count + 2))"
+    }
+}
+
+private struct SortMenu: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        Menu("Order of Tabs", systemImage: "arrow.up.arrow.down") {
+            Picker("Order of Tabs", selection: $model.sortsByPriority) {
+                Label("Priority", systemImage: "exclamationmark.bubble").tag(true)
+                Label("Tab Order", systemImage: "list.number").tag(false)
+            }
+        }
+    }
+}
+
+/// A tab is on its way to another machine.
+struct MovingNote: View {
+    let model: AppModel
+
+    var body: some View {
+        if let moving = model.moving {
+            HStack(spacing: 10) {
+                ProgressView()
+                Text("Moving “\(moving.title)” to \(moving.machine)").font(.footnote).lineLimit(1).truncationMode(.middle)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .background(.regularMaterial, in: .capsule)
+            .padding(8)
+        }
+    }
+}
+
+/// Asks before a move that ends a program, and says why a tab did not move.
+struct MoveQuestions: ViewModifier {
+    @Bindable var model: AppModel
+    let isActive: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .alert("Move to \(model.asksMove?.machine.name ?? "")?",
+                   isPresented: Binding { isActive && model.asksMove != nil } set: { if !$0 { model.asksMove = nil } },
+                   presenting: model.asksMove) { move in
+                Button("Move") { model.move(move) }
+                Button("Cancel", role: .cancel) {}
+            } message: { Text($0.question) }
+            .alert("PyTTY", isPresented: Binding { isActive && model.problem != nil } set: { if !$0 { model.problem = nil } },
+                   presenting: model.problem) { _ in
+                Button("OK") { model.problem = nil }
+            } message: { Text($0) }
     }
 }
 
@@ -228,6 +313,19 @@ private struct StateIcon: View {
     }
 }
 
+/// The state of an agent at the start of its row. Also idle and unknown have a symbol there.
+private struct AgentIcon: View {
+    let state: Core.ProgramState
+
+    var body: some View {
+        switch state {
+        case .idle: Image(systemName: "circle").font(.footnote).foregroundStyle(.secondary)
+        case .none: Image(systemName: "circle.fill").font(.system(size: 5)).foregroundStyle(.secondary)
+        default: StateIcon(state: state)
+        }
+    }
+}
+
 /// A plus: a tap opens a terminal, a menu has the rest.
 struct NewMenu<Label: View>: View {
     let model: AppModel
@@ -288,8 +386,42 @@ struct TabMenu: View {
                 }
             }
         }
+        let machines = model.machines.filter { $0.id != space.machine && !$0.isOwn && !$0.isUnreachable }
+        if !machines.isEmpty {
+            Menu("Move to Machine", systemImage: "desktopcomputer") {
+                ForEach(machines) { machine in
+                    Section(machine.name) { MoveTargets(model: model, tab: tab, space: space, machine: machine) }
+                }
+            }
+        }
         Divider()
         Button("Close Tab", systemImage: "xmark", role: .destructive) { model.close(tab) }
+    }
+}
+
+/// The spaces of another machine where a tab can go, or the reason why it cannot.
+private struct MoveTargets: View {
+    let model: AppModel
+    let tab: Core.Tab
+    let space: Core.Space
+    let machine: Core.Machine
+
+    var body: some View {
+        if let problem = model.moveProblem(tab, to: machine) {
+            Button(problem) {}.disabled(true)
+        } else {
+            let there = model.spaces.filter { $0.machine == machine.id }
+            ForEach(there) { target in
+                Button(target.name) { model.move(tab, to: machine, space: target) }
+            }
+            if let name = space.customName {
+                if !there.contains(where: { $0.customName == name }) {
+                    Button("New Space “\(name)”", systemImage: "folder.badge.plus") { model.move(tab, to: machine, space: nil) }
+                }
+            } else if there.isEmpty {
+                Button("New Space", systemImage: "folder.badge.plus") { model.move(tab, to: machine, space: nil) }
+            }
+        }
     }
 }
 

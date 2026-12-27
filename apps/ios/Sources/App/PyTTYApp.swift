@@ -69,9 +69,8 @@ struct MainView: View {
                 Text("It can run commands:\n\(paste.text.prefix(300))")
             }
             .modifier(PathMenu(model: model))
-            .alert("PyTTY", isPresented: .constant(model.problem != nil), presenting: model.problem) { _ in
-                Button("OK") { model.problem = nil }
-            } message: { Text($0) }
+            .overlay(alignment: .bottom) { if model.activeTab != nil { MovingNote(model: model).allowsHitTesting(false) } }
+            .modifier(MoveQuestions(model: model, isActive: !model.showsMachines))
     }
 
     @ViewBuilder private var screen: some View {

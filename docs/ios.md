@@ -39,7 +39,15 @@ stops takes the keyboard and gives its size to the program. The magnifying glass
 on a keyboard) finds an open tab of any machine by its title, space, machine or folder, and some commands, such as
 *Undo Close*: it is the [command palette](core-api.md#command-palette) of the core. *New Agent* runs the
 command from the settings in a new tab. With *Close Keyboard After Return* in the settings, a Return without
-Control or Option closes the keyboard of iOS.
+Control or Option closes the keyboard of iOS. A finger that pulls the row of keys, the message bar or the text above them
+down closes the keyboard too.
+
+Each space lists its tabs. A tab with an agent has the state of the agent, what it works on, and below that the number and
+the name of the tab. With the order *Priority* (the button with the arrows, on without a choice) the tabs with an agent
+come first, in the order of the [agents list](core-api.md#agents-list) of the core; *Tab Order* is that of the tab bar.
+
+Hold a tab to rename it, to move it in the bar or to another space, or to move it to another machine. The phone cannot run
+a move command, so another pytty of the cluster does it ([cluster.md](cluster.md#moves)).
 
 The Linux of the app is an entry in `[[hosts]]` too, but the app has no other local machine. So the app
 tells the core that this entry is its own machine (`pytty_app_set_own_machine`), and gives it the name of the phone.
@@ -212,11 +220,12 @@ builds read these variables (`SIMCTL_CHILD_` in front, for `simctl launch`):
 
 | Variable | Effect |
 |---|---|
-| `PYTTY_STEPS` | Input, one step a line: `type:<text>`, `enter`, `ctrl:<letter>`, `shift-tab`, `new-tab`, `new-tab:<machine>`, `new-agent`, `new-space:<machine>`, `machine:<name>`, `space:<name>`, `tab:<index>`, `close-tab`, `keyboard:<on or off>`, `rotate:<landscape or portrait>`, `machines`, `search`, `search:<text>` (goes to the first result), `settings`, `devices`, `allow:<device>`, `forbid:<device>`, `login`, `logout`, `vm-stop`, `vm-start`, `vm-download:<url>`, `wait:<seconds>` |
+| `PYTTY_STEPS` | Input, one step a line: `type:<text>`, `enter`, `ctrl:<letter>`, `shift-tab`, `new-tab`, `new-tab:<machine>`, `new-agent`, `new-space:<machine>`, `machine:<name>`, `space:<name>`, `tab:<index>`, `close-tab`, `move-tab:<machine>`, `keyboard:<on or off>`, `rotate:<landscape or portrait>`, `machines`, `search`, `search:<text>` (goes to the first result), `settings`, `devices`, `allow:<device>`, `forbid:<device>`, `login`, `logout`, `vm-stop`, `vm-start`, `vm-download:<url>`, `wait:<seconds>` |
 | `PYTTY_SYSTEM` | The address of a system, downloaded when there is none |
 | `PYTTY_SLOW=1` | The interpreter |
 | `PYTTY_SETTINGS=1`, `PYTTY_MACHINES=1` | The settings or the machines are open at the start |
 | `PYTTY_KERNEL`, `PYTTY_CPU`, `PYTTY_ACCEL` | Replace these arguments of QEMU |
+| `PYTTY_PEERS` | Without a tailnet: the other pyttys as `127.0.0.1:<port>`, with a comma between them. All connections go to ports of the Mac |
 | `PYTTY_TAILNET_SERVER` | The control server instead of that of Tailscale, such as a Headscale for tests |
 | `PYTTY_TAILNET_PROBE` | `<host>:<port>` of an echo server: `probe.log` gets the time, the memory and the speed |
 
@@ -242,6 +251,9 @@ each build for a phone, and look at the pictures that it leaves. It needs no win
   with conversations that they make up, for the tests with `Conversation` in the name.
 - `PYTTY_UI_SHOTS`: the folder for the pictures. `PYTTY_UI_SLEEP`: seconds in the background, 90 without it. `PYTTY_UI_APPEARANCE=dark`.
 
-`just ios ui-test testPages testPaste` runs only these.
+`just ios ui-test testPages testPaste` runs only these. `MachinesTests` (`just ios ui-test MachinesTests/testPriorityAndMove`)
+needs no tailnet, but the machines of the test `machines_for_a_phone` of `pytty-core`, on the Mac or through
+`ssh -R 9091:127.0.0.1:19091 -R 9092:127.0.0.1:19092 -R 9093:127.0.0.1:19093`, and `main` in `[[hosts]]` of the app with
+`transport = ["tcp", "127.0.0.1:9093"]`. `PYTTY_UI_BUNDLE` is the identifier of the app.
 
 `just ios test` runs the tests of `tailnet/` on the Mac.

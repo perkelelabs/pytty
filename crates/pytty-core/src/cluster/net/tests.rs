@@ -69,6 +69,7 @@ fn node_of(owner: &str, name: &str, port: u16, dir: &Dir, peers: &[u16]) -> Node
             .map(|port| format!("127.0.0.1:{port}"))
             .collect(),
         address: Some(format!("127.0.0.1:{port}")),
+        movers: Vec::new(),
     };
     Node::start(setup, settings, || ())
 }
@@ -173,6 +174,7 @@ fn a_member_is_known_by_the_address_that_answered() {
         owner: "me".to_owned(),
         peers,
         address: None,
+        movers: Vec::new(),
     };
     let start = |port, dir: &Dir, settings| {
         let setup = ClusterSetup {
@@ -307,6 +309,7 @@ fn a_device_that_leaves_the_list_loses_its_connection() {
             owner: "me".to_owned(),
             peers,
             address: None,
+            movers: Vec::new(),
         };
         Node::start(setup, settings, || ())
     };

@@ -570,6 +570,7 @@ the other machine, and says how each one continues there. It gets one JSON objec
 
 - `from` and `to` are names of `[[hosts]]`, and `null` is this computer. Between two other machines,
   pytty uses the command of `to`.
+- Without a command here, another pytty of the [cluster](cluster.md#moves) that has one does the move.
 - `pid` is the first process of the pane, on the machine of the pane, or `null` when it ended. `session` is its `tyttyy`
   session or `null`. `cwd` can be `null`. `command` is empty when only a shell runs, and always for a
   pane of another machine.
