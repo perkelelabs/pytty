@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use pytty_core::{
     AgentPaneState, AgentsListRow, AgentsSort, MachineLink, MachineRow, MouseButton, PaneId,
-    STATE_CONTRAST, SidebarLook, SpaceId, TabId,
+    STATE_CONTRAST, SidebarLook, SpaceId, TabId, Unavailable,
 };
 use windows::Win32::Foundation::POINT;
 use windows::Win32::Graphics::Direct2D::ID2D1DeviceContext;
@@ -14,7 +14,7 @@ use windows::Win32::Graphics::DirectWrite::IDWriteFactory;
 use windows::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{PCWSTR, Result, w};
+use windows::core::{HSTRING, PCWSTR, Result, w};
 
 use super::super::paint::{self, SidebarAgent, SidebarFonts, SidebarRow, SidebarView};
 use super::super::theme::Color;
@@ -45,6 +45,8 @@ struct SpaceRow {
 struct AgentRow {
     /// Where a click goes; `None` for the heading of the pinned panes.
     pane: Option<PaneId>,
+    /// The tab that a drag of the row moves; `None` for a heading row and a pinned pane.
+    tab: Option<TabId>,
     /// `None` for a heading row.
     state: Option<AgentPaneState>,
     /// Where the agent is, or the text of a heading row.
@@ -56,8 +58,17 @@ struct AgentRow {
     focused: bool,
 }
 
+/// Where a dragged agent row is.
+#[derive(Clone, Debug)]
+struct AgentDrag {
+    /// Where the pointer is, in the content area.
+    at: (f32, f32),
+    /// The spaces that do not take the tab.
+    refuse: Vec<SpaceId>,
+}
+
 /// What a press on the sidebar moves.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 enum Drag {
     /// The edge; `grab` is where the pointer holds it.
     Width { grab: f32 },
@@ -69,12 +80,28 @@ enum Drag {
         start: (f32, f32),
         to: Option<usize>,
     },
+    /// The tab of an agent row, for a space row. `grab` is where the pointer holds the row.
+    Agent {
+        pane: PaneId,
+        tab: TabId,
+        start: (f32, f32),
+        grab: (f32, f32),
+        /// `None` until the pointer leaves the slop.
+        moved: Option<AgentDrag>,
+    },
 }
 
 /// A press that ended ([`Window::take_sidebar_press`]).
 pub(super) struct Press {
     hit: SidebarHit,
     drag: Option<Drag>,
+}
+
+/// Whether a press at `start` is a drag at `now` (client points).
+fn left_slop(start: (f32, f32), now: (f32, f32)) -> bool {
+    // SAFETY: plain metric queries.
+    let slop = unsafe { (GetSystemMetrics(SM_CXDRAG), GetSystemMetrics(SM_CYDRAG)) };
+    (now.0 - start.0).abs() >= slop.0 as f32 || (now.1 - start.1).abs() >= slop.1 as f32
 }
 
 #[derive(Default)]
@@ -207,11 +234,12 @@ impl Sidebar {
             })
         };
         // While something is dragged, only the place where it lands lights up.
-        let target = match self.drag {
-            Some(Drag::Space { to, .. }) => to,
+        let target = match &self.drag {
+            Some(Drag::Space { to, .. }) => *to,
             _ => self.tab_drop,
         };
-        let dragging = target.is_some();
+        let agent_drag = self.agent_drag();
+        let dragging = target.is_some() || agent_drag.is_some();
         let machines = self
             .machines
             .iter()
@@ -247,7 +275,7 @@ impl Sidebar {
                     number: Some(row.number),
                     name: &row.name,
                     word: "",
-                    dim: false,
+                    dim: agent_drag.is_some_and(|(_, _, d)| d.refuse.contains(&row.id)),
                 });
         let rows: Vec<SidebarRow<'_>> = machines.chain(spaces).collect();
         let agents: Vec<SidebarAgent<'_>> = self
@@ -264,8 +292,25 @@ impl Sidebar {
                 bold: row.state.is_some_and(AgentPaneState::needs_attention),
                 selected: row.focused,
                 hovered: !dragging && row.pane.is_some() && self.hover == SidebarHit::Agent(i),
+                dim: agent_drag
+                    .is_some_and(|(pane, ..)| row.tab.is_some() && row.pane == Some(pane)),
             })
             .collect();
+        // A picture of the dragged row follows the pointer.
+        let dragged = agent_drag.and_then(|(_, grab, drag)| {
+            let row = agents.iter().find(|row| row.dim)?;
+            let by = (
+                drag.at.0 - grab.0 - row.place.rect.x,
+                drag.at.1 - grab.1 - row.place.rect.y,
+            );
+            Some(SidebarAgent {
+                place: row.place.moved(by),
+                selected: true,
+                hovered: false,
+                dim: false,
+                ..*row
+            })
+        });
         paint::sidebar(
             dc,
             dwrite,
@@ -278,11 +323,34 @@ impl Sidebar {
                 rows: &rows,
                 new_space_hovered: !dragging && self.hover == SidebarHit::NewSpace,
                 agents: &agents,
+                dragged: dragged.as_ref(),
                 priority: self.sort == AgentsSort::Priority,
                 sort_label: self.sort.label(),
                 sort_hovered: !dragging && self.hover == SidebarHit::Sort,
             },
         )
+    }
+
+    /// A drag of an agent row that left the slop: its pane, where the pointer holds the row,
+    /// and where it is.
+    fn agent_drag(&self) -> Option<(PaneId, (f32, f32), &AgentDrag)> {
+        match &self.drag {
+            Some(Drag::Agent {
+                pane,
+                grab,
+                moved: Some(moved),
+                ..
+            }) => Some((*pane, *grab, moved)),
+            _ => None,
+        }
+    }
+
+    /// Whether a dragged agent row is over a space that does not take its tab.
+    pub fn refuses_drop(&self) -> bool {
+        self.agent_drag().is_some_and(|(_, _, drag)| {
+            matches!(self.layout.hit(drag.at.0, drag.at.1), SidebarHit::Space(i)
+                if self.spaces.get(i).is_some_and(|s| drag.refuse.contains(&s.id)))
+        })
     }
 
     /// For the log of a debug script: what a user sees.
@@ -365,6 +433,7 @@ impl Window {
                     .map(|row| match row {
                         AgentsListRow::Heading(heading) => AgentRow {
                             pane: heading.space.and_then(|space| ws.space_pane(space)),
+                            tab: None,
                             state: None,
                             heading: heading.title,
                             about: String::new(),
@@ -373,6 +442,7 @@ impl Window {
                         },
                         AgentsListRow::Agent(row) => AgentRow {
                             pane: Some(row.pane),
+                            tab: row.tab,
                             state: Some(row.agent.state),
                             about: row.agent.subtitle(),
                             heading: row.heading,
@@ -424,11 +494,18 @@ impl Window {
                 bar.tab_drop = None;
             }
         }
-        // The dragged space closed.
-        if let Some(Drag::Space { space, .. }) = bar.drag
-            && !bar.spaces.iter().any(|s| s.id == space)
-        {
+        // The dragged space or the pane of the dragged agent row closed.
+        let gone = match &bar.drag {
+            Some(Drag::Space { space, .. }) => !bar.spaces.iter().any(|s| s.id == *space),
+            Some(Drag::Agent { pane, tab, .. }) => {
+                let row = |a: &AgentRow| a.pane == Some(*pane) && a.tab == Some(*tab);
+                !bar.agents.iter().any(row)
+            }
+            _ => false,
+        };
+        if gone {
             bar.drag = None;
+            bar.tab_drop = None;
         }
         st.relayout_chrome(self.kind);
         // Another space on screen: its row scrolls into view.
@@ -478,6 +555,7 @@ impl Window {
             // SAFETY: capture for our own window so a drag keeps reporting outside it.
             unsafe { SetCapture(self.hwnd()) };
             let mut st = self.state.borrow_mut();
+            let top = st.chrome.height();
             let bar = &mut st.sidebar;
             bar.pressed = hit;
             bar.drag = match hit {
@@ -492,6 +570,20 @@ impl Window {
                     start: (x, y),
                     to: None,
                 }),
+                SidebarHit::Agent(i) => {
+                    bar.agents
+                        .get(i)
+                        .zip(bar.layout.agents.get(i))
+                        .and_then(|(row, place)| {
+                            Some(Drag::Agent {
+                                pane: row.pane?,
+                                tab: row.tab?,
+                                start: (x, y),
+                                grab: (x - place.rect.x, y - top - place.rect.y),
+                                moved: None,
+                            })
+                        })
+                }
                 _ => None,
             };
         }
@@ -503,7 +595,7 @@ impl Window {
     pub(super) fn sidebar_drag(&self, x: f32, y: f32) -> bool {
         let (pressed, drag, scale) = {
             let st = self.state.borrow();
-            (st.sidebar.pressed, st.sidebar.drag, st.scale())
+            (st.sidebar.pressed, st.sidebar.drag.clone(), st.scale())
         };
         match drag {
             Some(Drag::Width { grab }) => {
@@ -521,12 +613,7 @@ impl Window {
                 }
             }
             Some(Drag::Space { space, start, to }) => {
-                // SAFETY: plain metric queries.
-                let slop = unsafe { (GetSystemMetrics(SM_CXDRAG), GetSystemMetrics(SM_CYDRAG)) };
-                let moved = to.is_some()
-                    || (x - start.0).abs() >= slop.0 as f32
-                    || (y - start.1).abs() >= slop.1 as f32;
-                if moved {
+                if to.is_some() || left_slop(start, (x, y)) {
                     let changed = {
                         let mut st = self.state.borrow_mut();
                         let slot = st.sidebar.layout.space_slot(y - st.chrome.height());
@@ -542,9 +629,36 @@ impl Window {
                     }
                 }
             }
-            None => {}
+            Some(Drag::Agent {
+                tab, start, moved, ..
+            }) if moved.is_some() || left_slop(start, (x, y)) => self.drag_agent(tab, x, y),
+            Some(Drag::Agent { .. }) | None => {}
         }
         pressed != SidebarHit::None
+    }
+
+    /// An agent row is dragged to client point (x, y): the space there lights up when it takes
+    /// `tab`, and the spaces that do not take it dim.
+    fn drag_agent(&self, tab: TabId, x: f32, y: f32) {
+        self.drag_tab_over_sidebar(tab, x, y);
+        let spaces: Vec<SpaceId> = {
+            let st = self.state.borrow();
+            st.sidebar.spaces.iter().map(|s| s.id).collect()
+        };
+        let refuse = {
+            let ws = self.app.ws();
+            let refuses = |space: &SpaceId| ws.move_tab_to_space_unavailable(tab, *space).is_some();
+            spaces.into_iter().filter(refuses).collect()
+        };
+        {
+            let mut st = self.state.borrow_mut();
+            let at = (x, y - st.chrome.height());
+            if let Some(Drag::Agent { moved, .. }) = &mut st.sidebar.drag {
+                *moved = Some(AgentDrag { at, refuse });
+            }
+        }
+        self.invalidate();
+        self.update_cursor();
     }
 
     /// The pointer moved with no press. Returns whether it is over the sidebar.
@@ -592,6 +706,18 @@ impl Window {
             }) => {
                 self.app.ws().move_space_to(space, to);
                 self.app.pump();
+            }
+            Some(Drag::Agent {
+                tab,
+                moved: Some(_),
+                ..
+            }) => {
+                self.set_tab_drop(None);
+                if let SidebarHit::Space(i) = self.sidebar_hit(x, y)
+                    && let Some(space) = self.space_at_row(i)
+                {
+                    self.move_tab_to(tab, space);
+                }
             }
             _ if self.sidebar_hit(x, y) == press.hit => self.sidebar_click(press.hit),
             _ => {}
@@ -714,7 +840,7 @@ impl Window {
 
     // ---- the menu of a space, Rename Space -------------------------------------------------------
 
-    /// A right click at client point (x, y): the menu of the space there. Returns whether the
+    /// A right click at client point (x, y): the menu of the space or the agent there. Returns whether the
     /// sidebar took the click.
     pub(super) fn sidebar_menu(self: &Rc<Self>, x: f32, y: f32) -> bool {
         let hit = self.sidebar_hit(x, y);
@@ -723,6 +849,15 @@ impl Window {
         {
             self.show_space_menu(space, x, y);
         }
+        if let SidebarHit::Agent(i) = hit {
+            let tab = {
+                let st = self.state.borrow();
+                st.sidebar.agents.get(i).and_then(|row| row.tab)
+            };
+            if let Some(tab) = tab {
+                self.show_agent_menu(tab, x, y);
+            }
+        }
         hit != SidebarHit::None
     }
 
@@ -730,6 +865,72 @@ impl Window {
         let st = self.state.borrow();
         let snapshot = st.snapshot.as_ref()?;
         snapshot.tabs.get(snapshot.active_tab).map(|t| t.id)
+    }
+
+    /// The items of "Move to Space" for `tab`: the other spaces on its machine, or the reason
+    /// why it cannot move.
+    fn agent_menu_items(&self, tab: TabId) -> Vec<(Option<SpaceId>, String)> {
+        let rows: Vec<(SpaceId, String)> = {
+            let st = self.state.borrow();
+            let text = |s: &SpaceRow| (s.id, format!("{} {}", s.number, s.name));
+            st.sidebar.spaces.iter().map(text).collect()
+        };
+        let ws = self.app.ws();
+        let mut items = Vec::new();
+        for (space, text) in rows {
+            match ws.move_tab_to_space_unavailable(tab, space) {
+                None => items.push((Some(space), text)),
+                Some(Unavailable::SameSpace) => {}
+                Some(reason) => return vec![(None, reason.to_string())],
+            }
+        }
+        if items.is_empty() {
+            items.push((None, "Needs 2 or more spaces".to_owned()));
+        }
+        items
+    }
+
+    /// The menu of an agent row: "Move to Space".
+    fn show_agent_menu(self: &Rc<Self>, tab: TabId, x: f32, y: f32) {
+        let items = self.agent_menu_items(tab);
+        let mut at = POINT {
+            x: x as i32,
+            y: y as i32,
+        };
+        // SAFETY: a popup menu of our own for our own window, on the UI thread; no borrows
+        // held while it runs its message loop. DestroyMenu frees the submenu too.
+        let picked = unsafe {
+            let _ = ClientToScreen(self.hwnd(), &mut at);
+            let (Ok(menu), Ok(targets)) = (CreatePopupMenu(), CreatePopupMenu()) else {
+                return;
+            };
+            for (i, (space, text)) in items.iter().enumerate() {
+                let flags = if space.is_some() {
+                    MF_STRING
+                } else {
+                    MF_STRING | MF_GRAYED
+                };
+                // An ampersand in a name is no access key.
+                let text = HSTRING::from(text.replace('&', "&&"));
+                let _ = AppendMenuW(targets, flags, i + 1, &text);
+            }
+            let _ = AppendMenuW(menu, MF_POPUP, targets.0 as usize, w!("Move to Space"));
+            let picked = TrackPopupMenu(
+                menu,
+                TPM_RETURNCMD | TPM_RIGHTBUTTON,
+                at.x,
+                at.y,
+                None,
+                self.hwnd(),
+                None,
+            );
+            let _ = DestroyMenu(menu);
+            picked.0 as usize
+        };
+        let space = picked.checked_sub(1).and_then(|i| items.get(i)?.0);
+        if let Some(space) = space {
+            self.move_tab_to(tab, space);
+        }
     }
 
     fn show_space_menu(self: &Rc<Self>, space: SpaceId, x: f32, y: f32) {
@@ -847,6 +1048,13 @@ impl Window {
             let number: usize = text.parse().map_err(|_| "expected a row number")?;
             number.checked_sub(1).ok_or("rows start at 1")
         };
+        if what == "cancel" {
+            // Escape: the row of `hold` moves nothing.
+            self.cancel_sidebar_press();
+            // SAFETY: releasing the capture that the press took.
+            let _ = unsafe { ReleaseCapture() };
+            return Ok(());
+        }
         let (from, to) = {
             let st = self.state.borrow();
             let layout = &st.sidebar.layout;
@@ -888,6 +1096,14 @@ impl Window {
                         middle(layout.spaces.get(row(b)?))?,
                     )
                 }
+                "drag" | "hold" => {
+                    let (a, b) = rest.split_once(' ').ok_or("expected two rows")?;
+                    let place = layout.agents.get(row(a)?);
+                    (
+                        middle(place.map(|place| &place.rect))?,
+                        middle(layout.spaces.get(row(b)?))?,
+                    )
+                }
                 "width" => {
                     let width: f32 = rest.parse().map_err(|_| "expected a width")?;
                     let from = middle(st.sidebar.look.as_ref().map(|_| &layout.separator))?;
@@ -904,7 +1120,7 @@ impl Window {
                 }
                 _ => {
                     return Err(
-                        "expected space, machine, agent, new, sort, move, width, split or tab",
+                        "expected space, machine, agent, new, sort, move, drag, hold, cancel, width, split or tab",
                     );
                 }
             };
@@ -916,6 +1132,9 @@ impl Window {
         }
         if from != to {
             self.sidebar_drag(to.0, to.1);
+        }
+        if what == "hold" {
+            return Ok(());
         }
         let press = self.take_sidebar_press();
         // SAFETY: releasing the capture that the press took.

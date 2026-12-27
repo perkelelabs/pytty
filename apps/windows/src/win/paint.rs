@@ -840,6 +840,8 @@ pub struct SidebarAgent<'a> {
     pub bold: bool,
     pub selected: bool,
     pub hovered: bool,
+    /// The row is dragged: only its picture has the full colours.
+    pub dim: bool,
 }
 
 pub struct SidebarView<'a> {
@@ -851,6 +853,8 @@ pub struct SidebarView<'a> {
     pub rows: &'a [SidebarRow<'a>],
     pub new_space_hovered: bool,
     pub agents: &'a [SidebarAgent<'a>],
+    /// The picture of the dragged agent row.
+    pub dragged: Option<&'a SidebarAgent<'a>>,
     /// The agents are in the priority order.
     pub priority: bool,
     pub sort_label: &'a str,
@@ -865,9 +869,7 @@ fn sidebar_agents(
     v: &SidebarView<'_>,
 ) -> Result<()> {
     let s = fonts.scale;
-    let solid = |color| Color::from_rgb(color, 1.0);
-    let (text, dim) = (solid(v.look.foreground), solid(v.look.dim));
-    let selected = solid(v.look.selected);
+    let dim = Color::from_rgb(v.look.dim, 1.0);
     let size = sidebar::font_px(fonts.points, s);
     if v.agents.is_empty() {
         let row = Rect {
@@ -878,7 +880,23 @@ fn sidebar_agents(
         let rect = Rect::new(symbol.x, row.y, name.right() - symbol.x, row.h);
         p.text("no agents", &fonts.text, rect, dim);
     }
-    for row in v.agents {
+    agent_rows(p, dwrite, fonts, v, v.agents)
+}
+
+/// `rows`, each at its own place.
+fn agent_rows(
+    p: &Painter<'_>,
+    dwrite: &IDWriteFactory,
+    fonts: &SidebarFonts,
+    v: &SidebarView<'_>,
+    rows: &[SidebarAgent<'_>],
+) -> Result<()> {
+    let s = fonts.scale;
+    let solid = |color| Color::from_rgb(color, 1.0);
+    let (text, dim) = (solid(v.look.foreground), solid(v.look.dim));
+    let selected = solid(v.look.selected);
+    let size = sidebar::font_px(fonts.points, s);
+    for row in rows {
         if let Some(tier) = row.place.tier {
             p.fill(tier, v.divider);
         }
@@ -893,7 +911,9 @@ fn sidebar_agents(
             p.text(row.heading, &fonts.text, rect, dim);
             continue;
         };
-        let (color, dim) = if row.selected {
+        let (color, dim) = if row.dim {
+            (dim, dim)
+        } else if row.selected {
             let color = solid(v.look.selected_foreground);
             (color, color)
         } else {
@@ -1002,7 +1022,7 @@ pub fn sidebar(
             let mark = Rect::new(row.rect.x, row.rect.y, s.px(3.0), row.rect.h);
             p.fill(mark, super::theme::accent());
         }
-        let dim = if row.selected {
+        let dim = if row.selected && !row.dim {
             solid(v.look.selected_foreground)
         } else {
             dim
@@ -1044,6 +1064,12 @@ pub fn sidebar(
 
     for thumb in l.scroll_thumbs(s).into_iter().flatten() {
         p.fill_rounded(thumb, thumb.w / 2.0, dim.with_alpha(0.5));
+    }
+    if let Some(row) = v.dragged {
+        p.clip(Rect::new(0.0, 0.0, l.width(), l.rect.h));
+        let result = agent_rows(&p, dwrite, fonts, v, std::slice::from_ref(row));
+        p.unclip();
+        result?;
     }
     Ok(())
 }

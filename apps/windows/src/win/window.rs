@@ -3329,6 +3329,7 @@ impl Window {
                 // A dragged pane: whether it can land where the pointer is.
                 (_, Some(drag)) if drag.target().is_some() => IDC_SIZEALL,
                 (_, Some(_)) => IDC_NO,
+                _ if st.sidebar.refuses_drop() => IDC_NO,
                 _ if resizes && st.divider_drag.is_none() => IDC_SIZEWE,
                 _ if divides && st.divider_drag.is_none() => IDC_SIZENS,
                 (Some(d), _) if d.axis == pytty_core::Axis::Horizontal => IDC_SIZEWE,

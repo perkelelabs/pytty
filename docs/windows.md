@@ -496,6 +496,12 @@ sidebar, so the rectangles of panes, dividers and title bars have its width in t
   (`move_space_to`). A drag of the edge calls `set_sidebar_width`. Escape ends a drag.
 - A tab dropped on a space row goes there (`move_tab_to_space`), also from another window.
   Only a row that takes the tab lights up.
+- A drag of an agent row onto a space row does the same with the tab of the agent. A picture
+  of the row follows the pointer in the sidebar and the row dims. The spaces that do not take
+  the tab (`move_tab_to_space_unavailable`) dim too, and over them the pointer is the
+  not-allowed one. A drop in another window does nothing. A right-click on the row has
+  "Move to Space" with the other spaces of the machine on screen, or one dimmed item with the reason.
+  A heading row and a pinned pane, which is in no tab, have neither.
 - Right-click on a space: Rename Space…, Move Tab Here, Move Up, Move Down, Close Space.
   Rename Space (also `Ui { ui: RenameSpace }`) asks in a small dialog
   (`src/win/name_dialog.rs`); an empty name follows the directory again.
@@ -872,7 +878,7 @@ pane to show it, else the run fails), `expectlog <text>` (the same for a log lin
 log shell-integration marks, finished commands and bells), `select c1 r1 c2 r2`, `preedit <text>` / `commit <text>`, `resize <w> <h>`
 (DIPs), `bar pin` (click the pin on the focused pane's title bar) and `bar move <side>` (drag
 the focused pane by its title bar onto that side of the first other pane; the drop logs
-`pane drop moved: ...`; both go through the real press, move and release handlers), `sidebar space <n>`, `sidebar machine <n>`, `sidebar agent <n>`, `sidebar new`, `sidebar sort`, `sidebar move <n> <m>`, `sidebar width <dip>`, `sidebar split <dip>` and `sidebar tab <n>` (clicks and drags in the sidebar through the same handlers, and the active tab moved to space `n`; each change logs a line `sidebar width ... machines [...] spaces [...] agents <order> [...] split ...` for `expectlog`), `settle` (until no visible pane has anything left to draw), `shot <png>` and `quit`.
+`pane drop moved: ...`; both go through the real press, move and release handlers), `sidebar space <n>`, `sidebar machine <n>`, `sidebar agent <n>`, `sidebar new`, `sidebar sort`, `sidebar move <n> <m>`, `sidebar width <dip>`, `sidebar split <dip>`, `sidebar drag <n> <m>` (agent row to space row), `sidebar hold <n> <m>`, `sidebar cancel` and `sidebar tab <n>` (clicks and drags in the sidebar through the same handlers, and the active tab moved to space `n`; each change logs a line `sidebar width ... machines [...] spaces [...] agents <order> [...] split ...` for `expectlog`), `settle` (until no visible pane has anything left to draw), `shot <png>` and `quit`.
 `PYTTY_SCREENSHOT=<png>` adds a final settle, shot and quit. The process exits 1 when a step
 failed. While a script runs, release builds print their log to stderr too
 (`scripts/run-logged.ps1` starts either build with stderr in a file and waits for it). Shots use `PrintWindow(PW_RENDERFULLCONTENT)`, which includes DirectComposition content,

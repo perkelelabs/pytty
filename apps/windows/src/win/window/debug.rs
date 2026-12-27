@@ -14,6 +14,8 @@
 //! | `bar move <left/right/up/down>` | Drag the focused pane by its title bar onto that side of the first other pane on screen (not the pinned one); the drop is logged (`pane drop moved: pane N <side> of pane M`, or `refused`) |
 //! | `sidebar space <n>` / `sidebar machine <n>` / `sidebar agent <n>` / `sidebar new` / `sidebar sort` | Click row `n` (from 1) of the spaces, the machines or the agents (heading rows count), the New Space button, or the label with the order of the agents |
 //! | `sidebar move <n> <m>` / `sidebar width <dip>` / `sidebar split <dip>` | Drag space `n` onto row `m`, the edge of the sidebar to a width, or the divider above the agents down by a distance |
+//! | `sidebar drag <n> <m>` | Drag agent row `n` onto space row `m`; the drop is logged (`tab drop moved` or `refused`) |
+//! | `sidebar hold <n> <m>` / `sidebar cancel` | The same without the release, for a shot of the drag / end it as Escape does |
 //! | `sidebar tab <n>` | Move the active tab to space `n`, as a drop on its row does |
 //! | `find <text>` / `findnext` / `findprev` / `findclose` | Drive the find bar |
 //! | `settings` / `gear` / `shotsettings <png>` | Open the Settings window / open it with a click on the settings button of the tab strip / capture it |

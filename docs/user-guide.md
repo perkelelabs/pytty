@@ -736,7 +736,7 @@ heading of the hotkey window is Hotkey Window. Under the heading Pinned, a row s
 title of its pinned pane. The row of the focused agent pane of the window has the same
 highlight as the current space (none when the focused pane is not an agent pane). Click a row
 to go to its pane, also in a space that does not show, in another window or in the hotkey
-window. Click a heading row to show its space. On Linux and macOS, right-click a row to move its tab
+window. Click a heading row to show its space. Right-click a row to move its tab
 with "Move to Space", or drag the row onto a space. On Linux, the menu also has "Move to Machine" when there are
 other machines.
 
@@ -1058,7 +1058,8 @@ hide them. On Windows, the + button beside the `spaces` heading of the sidebar a
 Space** in the window menu (Alt+Space, or a right-click on the tab strip) make a space, and
 **Show or Hide Sidebar** in the same menu shows the sidebar also in a window with one space.
 On Windows you can also drag a tab onto a space row, of the same window or of another one,
-and a right-click on a row has Move Tab Here too.
+and a right-click on a row has Move Tab Here too. The row of an agent works the same: drag it
+onto a space row, or right-click it and choose Move to Space, to move the tab of the agent.
 
 Show Spaces shows and hides the sidebar, also in a window with one space,
 and stays pressed while the sidebar shows. New Space is also in the main menu on Linux and in

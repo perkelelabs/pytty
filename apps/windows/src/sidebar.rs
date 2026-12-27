@@ -74,6 +74,19 @@ pub struct AgentPlace {
     pub tier: Option<Rect>,
 }
 
+impl AgentPlace {
+    /// The place of a picture of the row, `by` away from it.
+    pub fn moved(&self, by: (f32, f32)) -> Self {
+        let moved = |r: Rect| Rect::new(r.x + by.0, r.y + by.1, r.w, r.h);
+        Self {
+            rect: moved(self.rect),
+            line: moved(self.line),
+            title: moved(self.title),
+            tier: None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct SidebarParams<'a> {
     /// The size of the content area.
@@ -643,6 +656,21 @@ mod tests {
         // The row under the heading is hidden, so it takes no clicks.
         assert_eq!(hit(&end, end.agents_heading), SidebarHit::Empty);
         assert_eq!(at(end.scroll_to_agent(0)).agents_scroll, 0.0);
+    }
+
+    #[test]
+    fn the_picture_of_a_dragged_agent_keeps_the_shape_of_its_row() {
+        let place = AgentPlace {
+            rect: Rect::new(0.0, 100.0, 200.0, 40.0),
+            line: Rect::new(4.0, 100.0, 196.0, 20.0),
+            title: Rect::new(4.0, 120.0, 196.0, 20.0),
+            tier: Some(Rect::new(0.0, 99.0, 200.0, 1.0)),
+        };
+        let moved = place.moved((10.0, -50.0));
+        assert_eq!(moved.rect, Rect::new(10.0, 50.0, 200.0, 40.0));
+        assert_eq!(moved.line, Rect::new(14.0, 50.0, 196.0, 20.0));
+        assert_eq!(moved.title, Rect::new(14.0, 70.0, 196.0, 20.0));
+        assert_eq!(moved.tier, None);
     }
 
     #[test]
