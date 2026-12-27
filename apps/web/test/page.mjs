@@ -324,6 +324,13 @@ await check("the split has two panes", async () => await state(desk, "S.layout.p
 await desk.keyboard.type("echo right side\n");
 await shot(desk, "desktop-split");
 
+// The + of the spaces heading on the desktop.
+await desk.locator("#sidebar").getByRole("button", { name: "New Space" }).click();
+await check("the + of the sidebar makes a space", async () => await state(desk, "S.spaces.length") === 2);
+await shot(desk, "desktop-new-space");
+await desk.evaluate(async () => { (await use("main.js")).run("close_space"); });
+await check("the space closes again", async () => await state(desk, "S.spaces.length") === 1);
+
 // Spaces and the drawer.
 await phone.getByRole("button", { name: "Machines, spaces and agents" }).tap();
 await shot(phone, "phone-drawer");

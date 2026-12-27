@@ -127,8 +127,9 @@ config. The Swift side mirrors it and does platform work only:
   shows, and the Dock progress counts all panes (a smoke run logs `dock progress <panes>`
   when the number changes).
 - **Sidebar** (`SidebarView.swift`, `SidebarLook.swift`, ADR 0030). One `SidebarView` for
-  each `WindowGroup`: the list of its spaces under the bold lowercase heading `spaces` and
-  the agents list under `agents`, each in its own `NSScrollView` with its heading fixed above
+  each `WindowGroup`: the list of its spaces under the bold lowercase heading `spaces`, which
+  has a `+` at its right (tooltip and accessibility label `"New Space"`, performs `new_space`),
+  and the agents list under `agents`, each in its own `NSScrollView` with its heading fixed above
   it and a 1 pt draggable horizontal divider between them, at the left edge of the tab window
   on screen. Each tab window has the slot (`TabRootView`: a plain `NSView` filled with
   `pytty_app_sidebar_look`'s `background` at `pytty_app_window_opacity`, over the window's

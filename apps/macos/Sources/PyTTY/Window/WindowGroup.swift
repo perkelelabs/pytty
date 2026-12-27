@@ -50,6 +50,7 @@ final class WindowGroup {
             return self.core.moveTabToSpaceUnavailable(row.tab, space: space) == nil
         }
         view.onMoveAgent = { [weak self] pane, space in self?.moveAgent(pane, to: space) }
+        view.onNewSpace = { [weak self] in self?.perform("new_space") }
         view.onToggleSort = { [weak self] in self?.perform("toggle_agents_sort") }
         view.onDragDivider = { [weak self] share in self?.dividerDragged(to: share) }
         view.onResetDivider = { [weak self] in self?.dividerReset() }

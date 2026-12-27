@@ -281,7 +281,9 @@ function drawSidebar() {
       (d.tab ? send("tab_to_space", { tab: d.tab, space: space.id }) : send("move_space", { space: d.space, index })));
     return row;
   });
-  parts.push(heading("spaces", isHand() ? el("button", { onclick: () => { run("new_space"); closeDrawer(); } }, "+ new") : null),
+  parts.push(heading("spaces", isHand()
+    ? el("button", { onclick: () => { run("new_space"); closeDrawer(); } }, "+ new")
+    : el("button", { title: "New Space", ariaLabel: "New Space", tabIndex: -1, onclick: () => { run("new_space"); focusInput(); } }, "+")),
     el("div.list.spaces", { "data-list": "spaces" }, spaces), el("div.rule"));
   const priority = S.sort === "priority";
   const agents = [];
