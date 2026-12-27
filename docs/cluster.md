@@ -76,7 +76,8 @@ both sides.
 
 A session has one size, that of the client that sent one last, and nobody hears of the change of another client. So the
 first input after a pause of a second sends the size of its view again: the program follows the pytty that the user
-types in.
+types in. A client whose view gave the session no size (a preview, a pytty without a window, a terminal that was made
+before its machine answered) sends none, and draws the terminal in the size that the session has.
 
 Version 1.3 has streams inside this one connection, for the links of programs on another machine.
 `TyttyyConnection` in `pytty-pty` (`tyttyy/streams.rs`) has them as calls that wait, so they are not for the UI
