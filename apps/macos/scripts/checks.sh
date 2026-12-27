@@ -1109,7 +1109,7 @@ paletterun
 ax:$tmp/activity-release.txt
 corefocus
 activity:
-paletteselect:4
+paletteselect:3
 paletterows:$tmp/activity-copy.txt
 paletterun
 until:log:withdraw pane-notification-
@@ -1202,7 +1202,7 @@ check_insert_path() {
   ip_files
   "$here/smoke.sh" - <<STEPS
 until:prompt
-type:cd '$tmp/ip' && echo ready-\$((6*7))
+type:PS1='%% '; cd '$tmp/ip' && echo ready-\$((6*7))
 enter
 until:text:ready-42
 menu:$tmp/ip-menu.txt
@@ -1795,7 +1795,8 @@ STEPS
     || fail "settings-search: scroll is not $want: $(paste -sd ';' "$tmp/search-scroll.txt")"
   grep -qx 'option terminal.scrollback_mb | Scrollback (MiB) | Terminal' "$tmp/search-scroll.txt" \
     || fail "settings-search: the first row of scroll: $(head -1 "$tmp/search-scroll.txt")"
-  want='hotkey.shortcut hotkey.position hotkey.screen hotkey.height hotkey.width hotkey.animation_ms'
+  want='visor.enabled visor.shortcut visor.show_ms visor.hide_ms'
+  want+=' hotkey.shortcut hotkey.position hotkey.screen hotkey.height hotkey.width hotkey.animation_ms'
   want+=' hotkey.hide_on_focus_loss hotkey.all_workspaces hotkey.profile'
   [[ $(keys "$tmp/search-quake.txt") == "$want" ]] \
     || fail "settings-search: quake is not $want: $(paste -sd ';' "$tmp/search-quake.txt")"
