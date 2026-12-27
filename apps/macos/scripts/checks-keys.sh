@@ -1125,8 +1125,10 @@ voiceover() {
 # not read: its AppleScript needs an Automation grant that the image does not have) and works as
 # without it: the keys go through the window server (ui-ax), so VoiceOver could take j, k and the
 # digits before the app. VoiceOver drops the keys of its first seconds (the keys of the mode and
-# text alike; seen in the VM), so the keys wait 3 s. VoiceOver is off again after the run, also
-# after a failure of the app.
+# text alike; seen in the VM), so the keys wait 3 s. Later keys can reach the app late and
+# together, and the app announces the row that is selected when it draws: so each key waits for
+# what the key before it did. VoiceOver is off again after the run, also after a failure of the
+# app.
 check navigation navigation-voiceover
 check_navigation_voiceover() {
   keyboard_vm navigation-voiceover || return 0
@@ -1141,8 +1143,10 @@ check_navigation_voiceover() {
       "$ui_tool" keys "${@:2}" >> "$tmp/nvo-driver.txt" 2>&1
       touch "$tmp/nvo-done$1"
     }
-    keys 1 ctrl+f w j k
-    keys 2 2
+    keys 1 ctrl+f w
+    keys 2 j
+    keys 3 k
+    keys 4 2
   ) &
   local driver=$!
   PYTTY_SMOKE_KEYBOARD=1 "$here/smoke.sh" - <<STEPS || status=$?
@@ -1151,14 +1155,21 @@ until:key:TerminalWindow
 core:new_space
 until:prompt
 core:select_space:1
+until:log:tab window of 2 to tab 1
 wait:3
 mark:$tmp/nvo-ready1
 waitfile:$tmp/nvo-done1
-wait:0.3
-sidebar:$tmp/nvo-rows.txt
+until:log:sidebar announces Navigate the sidebar
 mark:$tmp/nvo-ready2
 waitfile:$tmp/nvo-done2
-wait:0.3
+until:log:sidebar announces Space 2,
+mark:$tmp/nvo-ready3
+waitfile:$tmp/nvo-done3
+until:log:sidebar announces Space 1,
+sidebar:$tmp/nvo-rows.txt
+mark:$tmp/nvo-ready4
+waitfile:$tmp/nvo-done4
+until:logs:2:tab window of 1 to tab 2
 layout:$tmp/nv.txt
 focus:$tmp/nvo-focus.txt
 ax:$tmp/nvo-ax.txt
@@ -1171,7 +1182,7 @@ STEPS
   voiceover off
   ((status == 0)) || exit "$status"
   ! pgrep -qx VoiceOver || fail "voiceover: VoiceOver is still on"
-  [[ $(grep -c '^ok$' "$tmp/nvo-driver.txt") == 2 ]] || fail "voiceover: ui-ax did not type: $(cat "$tmp/nvo-driver.txt")"
+  [[ $(grep -c '^ok$' "$tmp/nvo-driver.txt") == 4 ]] || fail "voiceover: ui-ax did not type: $(cat "$tmp/nvo-driver.txt")"
   [[ $(nv_selected "$tmp/nvo-rows.txt") == 1 ]] && block "$tmp/nv.txt" 1 | grep -q 'core tabs \[2\]' \
     || fail "voiceover: the mode did not move and go to space 2: $(cat "$tmp/nvo-rows.txt") $(block "$tmp/nv.txt" 1) $(cat "$tmp/nvo-driver.txt" "$tmp/nvo-focus.txt" "$tmp/nvo-ax.txt" "$tmp/nvo-log.txt")"
   [[ $(nv_announced "$tmp/nvo-log.txt") == "S1 2 1 " ]] \

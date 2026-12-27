@@ -1393,7 +1393,7 @@ disabled.
 
 Test windows never appear on the user's screen: every GUI run (`smoke.sh`, `checks.sh`,
 `bench.sh`, `latency.sh`) happens in `pytty-vm`, a headless [Tart](https://tart.run) macOS
-VM (`tart run --no-graphics --vnc`: no window on the host). The scripts refuse to run on the host (`host-gui-guard.sh`:
+VM (`tart run --no-graphics --vnc --no-audio`: no window and no sound on the host). The scripts refuse to run on the host (`host-gui-guard.sh`:
 `sysctl kern.hv_vmm_present` is 1 only in a VM) unless `PYTTY_ALLOW_HOST_GUI=1`, which is
 set only with the user's OK.
 

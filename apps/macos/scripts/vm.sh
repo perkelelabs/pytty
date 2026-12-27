@@ -113,8 +113,9 @@ if [[ $mode == bench && ${BENCH_PHASES:-V} == *V* ]]; then
 fi
 display_tool=$repo/target/macos/vm/vm-display
 # --vnc only prints the guest's own Screen Sharing address (with --no-graphics it opens
-# nothing on the host).
-tart_boot "$VM" "$repo/target/macos/vm/$VM-run.log" --vnc
+# nothing on the host). --no-audio: no beep of a test on the speakers of the host, and without
+# it the first beep after a boot could stop the app under test for minutes.
+tart_boot "$VM" "$repo/target/macos/vm/$VM-run.log" --vnc --no-audio
 if [[ -n ${build_pid:-} ]]; then
   wait "$build_pid" || { tail -30 "$out/build.log" >&2; echo "vm: build failed, log $out/build.log" >&2; exit 1; }
 fi
