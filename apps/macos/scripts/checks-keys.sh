@@ -1125,7 +1125,8 @@ voiceover() {
 # not read: its AppleScript needs an Automation grant that the image does not have) and works as
 # without it: the keys go through the window server (ui-ax), so VoiceOver could take j, k and the
 # digits before the app. VoiceOver drops the keys of its first seconds (the keys of the mode and
-# text alike; seen in the VM), so the keys wait 3 s. Later keys can reach the app late and
+# text alike; seen in the VM; 3 s were not always enough), so the driver types text until some of
+# it is on screen. Later keys can reach the app late and
 # together, and the app announces the row that is selected when it draws: so each key waits for
 # what the key before it did. VoiceOver is off again after the run, also after a failure of the
 # app.
@@ -1143,6 +1144,8 @@ check_navigation_voiceover() {
       "$ui_tool" keys "${@:2}" >> "$tmp/nvo-driver.txt" 2>&1
       touch "$tmp/nvo-done$1"
     }
+    until [[ -e $tmp/nvo-listen ]]; do sleep 0.1; done
+    until [[ -e $tmp/nvo-heard ]]; do "$ui_tool" keys q q > /dev/null 2>&1; sleep 0.5; done
     keys 1 ctrl+f w
     keys 2 j
     keys 3 k
@@ -1156,7 +1159,9 @@ core:new_space
 until:prompt
 core:select_space:1
 until:log:tab window of 2 to tab 1
-wait:3
+mark:$tmp/nvo-listen
+until:text:qq
+mark:$tmp/nvo-heard
 mark:$tmp/nvo-ready1
 waitfile:$tmp/nvo-done1
 until:log:sidebar announces Navigate the sidebar
