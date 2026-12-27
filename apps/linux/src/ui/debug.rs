@@ -130,6 +130,7 @@
 //! | `agent-menu <n> [<item>]` | Open the context menu of row `n` (from 1) of the agents list; with `item`, run the item of its submenus with this label as a click on it does |
 //! | `agent-menu-items <what> <n> = <items>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the context menu of row `n` (from 1) of the agents list has the submenus `items`, separated by `\|`, each as `<label>: <item>, <item>` with a dimmed item in brackets, or `none` for a row with no menu |
 //! | `tab-menu <n> [<item>]` | Fill the tab context menu for tab `n` (from 1) of the space on screen, as a right click does; with `item`, run the item of its submenu "Move to Space" with this label |
+//! | `favorite` | Run "Favorite" of the tab context menu for the selected tab |
 //! | `tab-menu-items <what> = <items>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the submenu "Move to Space" of the tab context menu, as it was filled last, has the item labels `items`, as `space-menu-items` writes them |
 //! | `drag <what> tab\|space\|agent <n> space\|machine <m>` | Drag tab `n` (from 1) of the tab bar or row `n` of the spaces or agents list with the mouse onto the row of machine `m` or space `m` (`0`: the heading of the agents list) through `docker/mouse-drag.sh` (COMPOSITOR=x11), and print `<stem>-check <what>-window: ok\|FAIL`: ok when the window kept its place (the press did not drag the window) |
 //! | `drag-from-newest <what> tab <n> space\|tab <m>` | Put the newest window over this one, click its selected tab, drag its tab `n` with the mouse onto the row of space `m` or tab `m` of this window (`docker/mouse-drag-windows.sh`, COMPOSITOR=x11), and print `<stem>-check <what>-window: ok\|FAIL`: ok when the newest window kept its place or closed |
@@ -899,6 +900,9 @@ async fn run(win: &PyTTYWindow, script: &str, screenshot: Option<&std::path::Pat
                 if !done {
                     eprintln!("PYTTY_DEBUG_SCRIPT: {step} {arg:?}: no such row");
                 }
+            }
+            "favorite" => {
+                let _ = gtk::prelude::WidgetExt::activate_action(win, "win.tab-favorite", None);
             }
             "views" => {
                 let (what, want) = arg.split_once(' ').unwrap_or((arg, ""));

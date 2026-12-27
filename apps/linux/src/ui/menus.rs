@@ -585,7 +585,13 @@ pub fn tab_context(move_to_space: &gio::Menu) -> gio::Menu {
     );
     moves.insert_submenu(4, Some("Move to _Space"), move_to_space);
     menu(&[
-        section(&[Ui("_Rename Tab…", "win.tab-rename")], "win.tab-do"),
+        section(
+            &[
+                Ui("_Rename Tab…", "win.tab-rename"),
+                Ui("_Favorite", "win.tab-favorite"),
+            ],
+            "win.tab-do",
+        ),
         moves,
         section(&[Core("close_tab"), Core("undo_close")], "win.tab-do"),
     ])
@@ -673,10 +679,15 @@ pub fn fill_move_to_space(
     }
 }
 
-/// The context menu of a row of the agents list for its tab `tab`: "Move to Space", and "Move
-/// to Machine" when there are other machines.
+/// The window action of the item "Favorite" of a row of the agents list: its target is the id of
+/// the tab.
+pub const AGENT_FAVORITE: &str = "agent-favorite";
+
+/// The context menu of a row of the agents list for its tab `tab`: "Move to Space", "Move to
+/// Machine" when there are other machines, and the mark of a favorite.
 pub fn agent_context(
     tab: u64,
+    favorite: bool,
     spaces: &[(String, u64)],
     reason: Option<&str>,
     machines: &[MachineMoves],
@@ -690,6 +701,14 @@ pub fn agent_context(
         append_machine_moves(&to_machine, machines, Some(tab));
         menu.append_submenu(Some("Move to _Machine"), &to_machine);
     }
+    let label = match favorite {
+        true => "Remove from _Favorites",
+        false => "Add to _Favorites",
+    };
+    let item = gio::MenuItem::new(Some(label), None);
+    let action = format!("win.{AGENT_FAVORITE}");
+    item.set_action_and_target_value(Some(&action), Some(&tab.to_variant()));
+    menu.append_item(&item);
     menu
 }
 

@@ -10,7 +10,7 @@
 /**
  * Bumped on every breaking change to `pytty.h`; Swift checks it at startup.
  */
-#define PYTTY_ABI_VERSION 17
+#define PYTTY_ABI_VERSION 18
 
 /**
  * `kind` of the entry functions: `[[triggers]]`.
@@ -1643,6 +1643,10 @@ typedef struct {
   bool title_bars;
   const PyTTYLayoutNode *nodes;
   size_t node_count;
+  /**
+   * The user marked the tab as a favorite (`pytty_app_set_tab_favorite`).
+   */
+  bool favorite;
 } PyTTYTabSnapshot;
 
 typedef struct {
@@ -4251,6 +4255,14 @@ char *pytty_app_move_tab_to_space_unavailable(PyTTYApp *app, uint64_t tab, uint6
  * `app` is a live `PyTTYApp` (main thread).
  */
 bool pytty_app_move_tab_to_space(PyTTYApp *app, uint64_t tab, uint64_t space);
+
+/**
+ * Marks `tab` as a favorite, on all computers of the cluster. False when the tab is gone.
+ *
+ * # Safety
+ * `app` is a live `PyTTYApp` (main thread).
+ */
+bool pytty_app_set_tab_favorite(PyTTYApp *app, uint64_t tab, bool favorite);
 
 /**
  * Why `tab` cannot move to `machine` (a name of `pytty_app_machines`, NULL for this computer) in

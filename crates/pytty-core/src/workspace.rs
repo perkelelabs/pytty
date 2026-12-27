@@ -2250,6 +2250,21 @@ impl Workspace {
         self.title_tab(tab, title)
     }
 
+    /// Mark `tab` as a favorite, on all computers of the cluster. `false`: the tab is gone.
+    pub fn set_tab_favorite(&mut self, tab: TabId, favorite: bool) -> bool {
+        let Some(window) = self.window_of_tab(tab) else {
+            return false;
+        };
+        self.change_layout(window, |layout| {
+            let tab = layout.tab_index(tab).and_then(|i| layout.tab_mut(i));
+            tab.map(|tab| tab.favorite = favorite).is_some()
+        })
+    }
+
+    pub fn is_tab_favorite(&self, tab: TabId) -> bool {
+        self.find_tab(tab).is_some_and(|tab| tab.favorite)
+    }
+
     /// The user-set title of `tab`, or `None` when it follows the focused pane's title.
     pub fn tab_custom_title(&self, tab: TabId) -> Option<String> {
         self.find_tab(tab).and_then(|t| t.title.clone())

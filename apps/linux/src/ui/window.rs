@@ -807,8 +807,9 @@ impl PyTTYWindow {
                 if view.page_position(&page) != index as i32 {
                     view.reorder_page(&page, index as i32);
                 }
-                if page.title().as_str() != tab.title {
-                    page.set_title(&tab.title);
+                let title = page_title(&tab.title, tab.favorite);
+                if page.title().as_str() != title {
+                    page.set_title(&title);
                 }
                 // A tab that gained or lost panes shows the status of the ones it has now.
                 if let Ok(content) = page.child().downcast::<TabContent>() {
@@ -955,22 +956,23 @@ impl PyTTYWindow {
                 {
                     let is_active =
                         snapshot.tabs.get(snapshot.active_tab).map(|t| t.id) == Some(tab_id);
-                    return Some((tab.title.clone(), is_active));
+                    return Some((tab.title.clone(), tab.favorite, is_active));
                 }
                 let spaces = ws.spaces(id)?;
                 for space in &spaces.spaces {
                     if let Some(tab) = space.tabs.iter().find(|t| t.id == tab_id) {
-                        return Some((tab.title.clone(), false));
+                        return Some((tab.title.clone(), tab.favorite, false));
                     }
                 }
                 None
             })
         });
-        if let Some((title, is_active)) = tab_info {
+        if let Some((title, favorite, is_active)) = tab_info {
+            let shown = page_title(&title, favorite);
             if let Some(page) = page
-                && page.title().as_str() != title
+                && page.title().as_str() != shown
             {
-                page.set_title(&title);
+                page.set_title(&shown);
             }
             if is_active && self.title().as_deref() != Some(title.as_str()) {
                 self.set_title(Some(&title));
@@ -997,10 +999,11 @@ impl PyTTYWindow {
             }
         }
         for tab in &snapshot.tabs {
+            let title = page_title(&tab.title, tab.favorite);
             if let Some(page) = by_tab.get(&tab.id)
-                && page.title().as_str() != tab.title
+                && page.title().as_str() != title
             {
-                page.set_title(&tab.title);
+                page.set_title(&title);
             }
         }
         if let Some(active) = snapshot.tabs.get(snapshot.active_tab)
@@ -3296,10 +3299,13 @@ impl PyTTYWindow {
     /// of the row does.
     pub fn agent_menu(&self, tab: TabId, pane: PaneId) -> Option<gio::Menu> {
         let id = self.id()?;
-        let ((spaces, reason), machines) =
-            with_ws(|ws| (space_moves(ws, id, tab, pane), machine_moves(ws, id, tab)));
+        let ((spaces, reason), machines, favorite) = with_ws(|ws| {
+            let spaces = space_moves(ws, id, tab, pane);
+            (spaces, machine_moves(ws, id, tab), ws.is_tab_favorite(tab))
+        });
         Some(menus::agent_context(
             tab.get(),
+            favorite,
             &spaces,
             reason.as_deref(),
             &machines,
@@ -3494,6 +3500,23 @@ impl PyTTYWindow {
                         .and_then(|c| c.focused_pane());
                     if let Some(id) = param.and_then(|p| p.str()) {
                         win.perform(id, pane);
+                    }
+                })
+                .build(),
+            Entry::builder("tab-favorite")
+                .activate(|win: &Self, _, _| {
+                    let page = win.imp().menu_page.borrow().clone();
+                    let page = page.or_else(|| win.tab_view().selected_page());
+                    if let Some(tab) = page.as_ref().and_then(tab_of) {
+                        with_ws(|ws| ws.set_tab_favorite(tab, !ws.is_tab_favorite(tab)));
+                    }
+                })
+                .build(),
+            Entry::builder(menus::AGENT_FAVORITE)
+                .parameter_type(Some(glib::VariantTy::UINT64))
+                .activate(|_: &Self, _, param| {
+                    if let Some(tab) = param.and_then(|p| p.get::<u64>()).map(TabId::from_raw) {
+                        with_ws(|ws| ws.set_tab_favorite(tab, !ws.is_tab_favorite(tab)));
                     }
                 })
                 .build(),
@@ -3731,6 +3754,12 @@ fn pages_of(view: &adw::TabView) -> Vec<adw::TabPage> {
     (0..pages.n_items())
         .filter_map(|i| pages.item(i).and_downcast::<adw::TabPage>())
         .collect()
+}
+
+/// The title of a tab with the star of a favorite.
+pub fn page_title(title: &str, favorite: bool) -> String {
+    let star = if favorite { "\u{2605} " } else { "" };
+    format!("{star}{title}")
 }
 
 fn tab_of(page: &adw::TabPage) -> Option<TabId> {

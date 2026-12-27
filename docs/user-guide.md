@@ -1132,6 +1132,13 @@ Scripts have `pytty new-space`, `pytty rename-space`, `pytty new-tab --space` an
 [scripting.md](scripting.md)). On Windows, these commands tell "not available" until
 pytty shows spaces there.
 
+### Favorite tabs
+
+Mark a tab that you need often: right-click the tab and use "Favorite", or right-click its row in the agents list
+and use "Add to Favorites" (Linux). On the iPhone, hold a tab, or swipe its row in Machines to the right. A favorite has a star, it
+comes first among the tabs of the command palette, and the iPhone shows it at the top of Machines. The mark is
+the same on all your computers that share tabs. macOS and Windows show favorites only in the command palette.
+
 ### Machines
 
 On Linux and macOS, pytty can show the terminals of other computers that run

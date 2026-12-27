@@ -1017,6 +1017,17 @@ fn machines_for_a_phone() {
             session.send_typed_bytes(line.as_bytes());
         }
     }
+    // A false agent with a conversation.
+    let agents = world.dir.join("agents");
+    std::fs::create_dir(&agents).unwrap();
+    let source = concat!(env!("CARGO_MANIFEST_DIR"), "/../../apps/web/test/agents.py");
+    let agent = agents.join("claude");
+    std::fs::copy(source, &agent).unwrap();
+    std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+    x.act(Action::NewTab);
+    let line = format!("clear; exec {}\r", agent.display());
+    let session = x.ws.session(x.pane()).unwrap();
+    session.send_typed_bytes(line.as_bytes());
     let end = Path::new("/tmp/pytty-phone-end");
     while !end.exists() {
         for event in x.ws.poll_events() {
@@ -1060,4 +1071,31 @@ fn a_member_that_comes_later_sends_the_keys_that_the_program_asked_for() {
         app.ws.poll_events();
     }
     assert_eq!(x.text(&session).matches("^[[13;5u").count(), 2);
+}
+
+#[test]
+fn a_favorite_is_one_for_all_and_after_a_restart() {
+    let Some(world) = World::new(&["x", "main"]) else {
+        return;
+    };
+    let mut main = world.start("main", &[]);
+    let mut x = world.start("x", &["main"]);
+    settle(&mut [&mut x, &mut main], "both tabs", 2);
+    let session = x.sessions().into_iter().find(|s| s.starts_with("x/"));
+    let session = session.unwrap();
+    let tab = |app: &App| app.ws.tab_showing(app.pane_of(&session)).unwrap();
+    let is = |app: &App| app.ws.is_tab_favorite(tab(app));
+    assert!(main.ws.set_tab_favorite(tab(&main), true));
+    wait(&mut [&mut x, &mut main], "favorite on x", SOON, |apps| {
+        is(apps[0])
+    });
+    settle(&mut [&mut x, &mut main], "the favorite", 2);
+    x.quit();
+    let mut x = world.start("x", &["main"]);
+    settle(&mut [&mut x, &mut main], "both again", 2);
+    assert!(is(&x) && is(&main));
+    assert!(x.ws.set_tab_favorite(tab(&x), false));
+    wait(&mut [&mut x, &mut main], "no favorite", SOON, |apps| {
+        !is(apps[1])
+    });
 }

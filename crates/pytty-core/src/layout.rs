@@ -364,6 +364,8 @@ pub struct TabSnapshot {
     /// Each pane shows its title bar (`window.pane_title_bars`): title, pin, and the
     /// handle to drag the pane by ([`crate::Workspace::move_pane`]).
     pub title_bars: bool,
+    /// The user marked the tab as a favorite.
+    pub favorite: bool,
     pub nodes: Vec<LayoutNode>,
 }
 
@@ -1063,6 +1065,8 @@ pub struct Tab {
     zoom: Option<ZoomRoot>,
     /// Title set by the user; `None` follows the focused session's title.
     pub title: Option<String>,
+    /// The user marked it as a favorite.
+    pub favorite: bool,
 }
 
 /// What closing a pane left behind.
@@ -1083,6 +1087,7 @@ impl Tab {
             focused: pane,
             zoom: None,
             title: None,
+            favorite: false,
         }
     }
 
@@ -1119,6 +1124,7 @@ impl Tab {
             zoom: zoom.filter(|&zoom| !root.is_zoom_root(zoom)),
             root,
             title: None,
+            favorite: false,
         }
     }
 
@@ -1221,6 +1227,7 @@ impl Tab {
                 _ => None,
             },
             title_bars: false,
+            favorite: self.favorite,
             nodes,
         }
     }
@@ -2429,6 +2436,7 @@ impl WindowLayout {
             focused: self.focused(),
             zoom: None,
             title: None,
+            favorite: false,
         })
     }
 

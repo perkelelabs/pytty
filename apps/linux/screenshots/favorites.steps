@@ -1,0 +1,16 @@
+# Favorite tabs: the item of the tab menu and of the menu of an agent row, the star in the tab bar
+# and in the agents list, and the favorites first in the tabs of the command palette.
+# Checks print "favorites-check <name>: ok|FAIL".
+exec mkdir -p ~/alpha ~/.config/pytty && printf '[sidebar]\nagents_scope = "all"\nshow = "always"\n' > ~/.config/pytty/config.toml
+do reload_config
+type PS1='$ '; cd ~/alpha; clear; echo pane-one\n
+expect pane-one
+do new_tab
+type PS1='$ '; printf '\\e]7501;state=idle:app=codex\\e\\\\'; clear; echo pane-codex; sleep 600\n
+expect pane-codex
+agents before # alpha|[2 alpha · codex (idle)]
+favorite
+agents after # alpha|[★ 2 alpha · codex (idle)]
+agent-menu 2
+exec sleep 1
+space-menu-shot menu

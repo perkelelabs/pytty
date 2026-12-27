@@ -98,6 +98,7 @@ pub(super) struct SavedCommand {
 
 struct CheckpointTab {
     title: Option<String>,
+    favorite: bool,
     focused: PaneId,
     zoom: Option<ZoomRoot>,
     root: Node,
@@ -630,6 +631,7 @@ fn resolve_checkpoint_job(
                 let (zoomed, zoom_levels) = saved_zoom(&tab.root, &root, tab.focused, tab.zoom);
                 tabs.push(SavedTab {
                     title: tab.title,
+                    favorite: tab.favorite,
                     zoomed,
                     zoom_levels,
                     nodes,
@@ -668,6 +670,7 @@ fn resolve_checkpoint_job(
                 save_tree(&root, &mut nodes, &mut save_pane);
                 tabs.push(SavedTab {
                     title: None,
+                    favorite: false,
                     zoomed: false,
                     zoom_levels: 0,
                     nodes,
@@ -1042,6 +1045,8 @@ struct Saving {
 pub struct SavedTab {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub favorite: bool,
     #[serde(default)]
     pub zoomed: bool,
     /// While `zoomed`: the zoom root is this number of splits above the focused pane
@@ -1270,6 +1275,7 @@ impl Workspace {
                     collect_node_panes(tab.root(), &mut pane_ids);
                     tabs.push(CheckpointTab {
                         title: tab.title.clone(),
+                        favorite: tab.favorite,
                         focused: tab.focused(),
                         zoom: tab.zoom_root(),
                         root: tab.root().clone(),
@@ -1727,6 +1733,7 @@ impl Workspace {
                     saved_zoom(tab.root(), &root, tab.focused(), tab.zoom_root());
                 tabs.push(SavedTab {
                     title: tab.title.clone(),
+                    favorite: tab.favorite,
                     zoomed,
                     zoom_levels,
                     nodes,
@@ -1762,6 +1769,7 @@ impl Workspace {
                 save_tree(&root, &mut nodes, &mut save_pane);
                 tabs.push(SavedTab {
                     title: None,
+                    favorite: false,
                     zoomed: false,
                     zoom_levels: 0,
                     nodes,
@@ -2349,6 +2357,7 @@ impl Workspace {
             let zoom_levels = saved_tab.zoomed.then_some(saved_tab.zoom_levels);
             let mut tab = Tab::from_root(root, focused, zoom_levels);
             tab.title = saved_tab.title;
+            tab.favorite = saved_tab.favorite;
             tabs[saved_tab.space.min(count - 1)].push(tab);
         }
         let mut spaces = Vec::new();
@@ -3354,6 +3363,7 @@ mod tests {
             spaces: Vec::new(),
             tabs: vec![SavedTab {
                 title: None,
+                favorite: false,
                 zoomed: false,
                 zoom_levels: 0,
                 space: 0,
@@ -3833,6 +3843,7 @@ mod tests {
     ) -> SpaceTabs {
         let tab = |title: &&str| SavedTab {
             title: Some((*title).to_owned()),
+            favorite: false,
             zoomed: false,
             zoom_levels: 0,
             space: 0,
@@ -4235,6 +4246,7 @@ mod tests {
                 spaces: Vec::new(),
                 tabs: vec![SavedTab {
                     title: None,
+                    favorite: false,
                     zoomed: false,
                     zoom_levels: 0,
                     space: 0,

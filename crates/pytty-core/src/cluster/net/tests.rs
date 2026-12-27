@@ -90,6 +90,7 @@ fn add_tab(node: &Node, session: &str) {
         mine.0[0].tabs.push(SharedTab {
             id: session.clone(),
             title: None,
+            favorite: false,
             nodes: vec![SharedNode::Session { session }],
         });
         let edit = Edit {

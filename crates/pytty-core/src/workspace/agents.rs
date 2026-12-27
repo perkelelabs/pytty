@@ -158,6 +158,8 @@ pub struct AgentPaneRow {
     pub space: Option<SpaceId>,
     /// The tab of the pane; `None` for a pinned pane, which shows in every tab of its window.
     pub tab: Option<TabId>,
+    /// The tab is a favorite of the user.
+    pub favorite: bool,
     /// The location or tab label of the row. In the `spaces` order (and in `priority` with
     /// one space in the current window) it is `<tab number> <tab name>` (the user-set tab
     /// title or the directory basename; or the title alone without a directory), or the title
@@ -849,6 +851,7 @@ impl Workspace {
                             window: w.id,
                             space: Some(space.id()),
                             tab: Some(tab.id()),
+                            favorite: tab.favorite,
                             heading: line,
                             title,
                             place: place.to_owned(),
@@ -897,6 +900,7 @@ impl Workspace {
                     window: w.id,
                     space: None,
                     tab: None,
+                    favorite: false,
                     heading: line,
                     title,
                     place: place.to_owned(),
@@ -1263,6 +1267,7 @@ mod tests {
             window: WindowId::from_raw(1),
             space: None,
             tab: None,
+            favorite: false,
             heading: "1 zsh".to_owned(),
             title: None,
             place: "pytty \u{b7} 1 zsh".to_owned(),

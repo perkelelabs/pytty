@@ -1567,6 +1567,7 @@ fn fill_agent_row(row: &AgentRow, data: &AgentPaneRow, priority: bool) {
         .replace(Some((AgentsListRow::Agent(data.clone()), priority)));
     let agent = &data.agent;
     let subtitle = agent.subtitle();
+    let starred = |text: &str| super::window::page_title(text, data.favorite);
     row.heading.remove_css_class(DIM_CLASS);
     set_widget_class(&row.heading, BOLD_CLASS, agent.state.needs_attention());
     row.row.set_activatable(true);
@@ -1579,7 +1580,7 @@ fn fill_agent_row(row: &AgentRow, data: &AgentPaneRow, priority: bool) {
         if let Some(task) = &data.title {
             row.heading.set_wrap(true);
             row.heading.set_lines(2);
-            row.heading.set_label(task);
+            row.heading.set_label(&starred(task));
             row.program.set_visible(false);
             row.program.set_label("");
             row.title.set_wrap(false);
@@ -1592,7 +1593,7 @@ fn fill_agent_row(row: &AgentRow, data: &AgentPaneRow, priority: bool) {
         } else {
             row.heading.set_wrap(false);
             row.heading.set_lines(-1);
-            row.heading.set_label(&data.heading);
+            row.heading.set_label(&starred(&data.heading));
             row.program.set_label(&subtitle);
             row.program.set_visible(true);
             row.title.set_wrap(false);
@@ -1603,8 +1604,9 @@ fn fill_agent_row(row: &AgentRow, data: &AgentPaneRow, priority: bool) {
             row.title.set_visible(false);
         }
     } else {
-        let first = format!("{} \u{b7} {subtitle}", data.heading);
-        let start = u32::try_from(data.heading.len()).unwrap_or(u32::MAX);
+        let heading = starred(&data.heading);
+        let first = format!("{heading} \u{b7} {subtitle}");
+        let start = u32::try_from(heading.len()).unwrap_or(u32::MAX);
         let attrs = pango::AttrList::new();
         let mut weight = pango::AttrInt::new_weight(pango::Weight::Normal);
         weight.set_start_index(start);

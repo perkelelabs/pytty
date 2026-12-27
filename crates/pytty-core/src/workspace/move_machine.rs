@@ -659,6 +659,7 @@ impl Workspace {
         let gone = || "The window closed".to_owned();
         let tab = self.find_tab(m.tab).ok_or_else(gone)?;
         let (old, focused, title) = (tab.panes(), tab.focused(), tab.title.clone());
+        let favorite = tab.favorite;
         let root = tab.root().clone();
         let (_, here) = self.space_of_tab(m.tab).ok_or_else(gone)?;
         if !self.has_machines(m.window) {
@@ -687,6 +688,7 @@ impl Workspace {
         let root = with_panes(&root, &new).ok_or_else(gone)?;
         let mut moved = Tab::from_root(root, new.get(&focused).copied(), None);
         moved.title = title;
+        moved.favorite = favorite;
 
         let (target, name) = self.space_for_move(m, here);
         let machine = m.machine.clone();

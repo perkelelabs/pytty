@@ -568,7 +568,12 @@ impl Workspace {
                 }
                 let id = self.id_of_tab(tab.id(), &nodes, node);
                 let title = tab.title.clone();
-                tabs.push(SharedTab { id, title, nodes });
+                tabs.push(SharedTab {
+                    id,
+                    title,
+                    favorite: tab.favorite,
+                    nodes,
+                });
             }
             if tabs.is_empty() {
                 continue;
@@ -668,6 +673,7 @@ impl Workspace {
                 .map(|(tab, nodes)| SharedTab {
                     id: self.id_of_tab(tab.id(), &nodes, node),
                     title: tab.title.clone(),
+                    favorite: tab.favorite,
                     nodes,
                 })
                 .collect();
@@ -756,6 +762,7 @@ impl Workspace {
                     }
                 };
                 made.title.clone_from(&tab.title);
+                made.favorite = tab.favorite;
                 self.shared.tabs.insert(made.id(), tab.id.clone());
                 tabs.push(made);
             }

@@ -466,6 +466,20 @@ pub unsafe extern "C" fn pytty_app_move_tab_to_space(
         .move_tab_to_space(TabId::from_raw(tab), SpaceId::from_raw(space))
 }
 
+/// Marks `tab` as a favorite, on all computers of the cluster. False when the tab is gone.
+///
+/// # Safety
+/// `app` is a live `PyTTYApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pytty_app_set_tab_favorite(
+    app: *mut PyTTYApp,
+    tab: u64,
+    favorite: bool,
+) -> bool {
+    let ws = &mut unsafe { self::app(app) }.ws;
+    ws.set_tab_favorite(TabId::from_raw(tab), favorite)
+}
+
 /// Why `tab` cannot move to `machine` (a name of `pytty_app_machines`, NULL for this computer) in
 /// `window` (owned text for people), or NULL when it can. A tab with a program needs a move
 /// command here or on another member of the cluster (ADR 0038).

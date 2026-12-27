@@ -773,6 +773,7 @@ socket when an instance is running and falls back to GApplication activation oth
 | Close button / tab menu "Close" | `close_tab` (the page closes when the core says so) |
 | Drag to reorder | `move_tab_to(tab, Some(this window), index)` |
 | Drop on another window's tab bar | `page-attached` there: `move_tab_to(tab, Some(that window), index)` |
+| Tab menu "Favorite", agent row menu "Add to Favorites" | `set_tab_favorite(tab, ..)`; the title of the tab and the row have a star |
 | Tab menu "Rename Tab" | `set_tab_title(tab, Some(title))`, or `None` when left empty |
 | Tab menu "Move to Space" | `move_tab_to_space(tab, space)` for the space of the item (see "Spaces") |
 | Drop on a space row of the sidebar | `page-attached` in the view of that space: `move_tab_to_space(tab, space)` (see "Spaces") |
@@ -2645,6 +2646,9 @@ COMPOSITOR=x11 scripts/linux.sh screenshot agents-menu  # the right-click menu o
                                              # "Move to Space" for a tab of a hidden space and
                                              # of another window;
                                              # prints "agents-menu-check <name>: ok|FAIL"
+COMPOSITOR=x11 scripts/linux.sh screenshot favorites  # the star of a favorite tab in the tab
+                                             # bar and the agents list, and its menu item;
+                                             # prints "favorites-check <name>: ok|FAIL"
 COMPOSITOR=x11 scripts/linux.sh screenshot navigation-mode  # navigation mode with real
                                              # keys: the sidebar of one space, the frame of the
                                              # selection and the text of the screen reader,
