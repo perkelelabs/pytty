@@ -1800,7 +1800,7 @@ STEPS
   want+=' hotkey.hide_on_focus_loss hotkey.all_workspaces hotkey.profile'
   [[ $(keys "$tmp/search-quake.txt") == "$want" ]] \
     || fail "settings-search: quake is not $want: $(paste -sd ';' "$tmp/search-quake.txt")"
-  want='links.open terminal.cursor_blink links.editor links.editor_in_terminal links.rules terminal.close_on_exit'
+  want='links.open web.link_ports terminal.cursor_blink links.editor links.editor_in_terminal links.rules terminal.close_on_exit'
   [[ $(keys "$tmp/search-link.txt") == "$want" ]] \
     || fail "settings-search: link is not $want: $(paste -sd ';' "$tmp/search-link.txt")"
   [[ $(grep '^page ' "$tmp/search-link.txt") == 'page links | Links' ]] \
