@@ -6234,6 +6234,7 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             let seen = signal.count();
+            render_all(&ws);
             ws.poll_events();
             if ws
                 .session(pane)
