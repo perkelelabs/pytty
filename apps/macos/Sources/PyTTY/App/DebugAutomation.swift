@@ -277,6 +277,9 @@ enum DebugAutomation {
                 }
                 measureScroll(view, points: points, count: count, path: String(parts[2]), done: next)
             default:
+                // The events of the step before reach the main thread through a queue, which can
+                // be behind on a slow machine: a step sees the app after them, as the user does.
+                if windows.core.delegate != nil { windows.core.poll() }
                 run(steps.dropFirst(), after: perform(step))
             }
         }

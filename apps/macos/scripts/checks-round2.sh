@@ -153,7 +153,9 @@ check_profile_fields() {
   grep -q '^command' "$tmp/q-reset-size.toml" || fail "B9: Reset of the size removed the command: $(cat "$tmp/q-reset-size.toml")"
   grep -q '^command' "$tmp/q-reset-command.toml" && fail "B10: Reset left command: $(cat "$tmp/q-reset-command.toml")"
   grep -q 'PyTTY Light' "$tmp/q-light.txt" && grep -q 'Catppuccin Latte' "$tmp/q-light.txt" || fail "B9: light schemes: $(cat "$tmp/q-light.txt")"
-  grep -qE 'Dracula|PyTTY Dark|Mocha|Tokyo Night(,|$)' "$tmp/q-light.txt" && fail "B9: the light picker lists a dark scheme: $(cat "$tmp/q-light.txt")"
+  # Each picker lists every scheme.
+  grep -q 'Dracula' "$tmp/q-light.txt" && grep -q 'Catppuccin Latte' "$tmp/q-dark.txt" \
+    || fail "B9: a scheme picker does not list every scheme: $(cat "$tmp/q-light.txt" "$tmp/q-dark.txt")"
   grep -q 'uses the general setting' "$tmp/q-texts.txt" && grep -q 'A terminal switches to this profile' "$tmp/q-texts.txt" \
     || fail "B10: the text at the bottom: $(tail -3 "$tmp/q-texts.txt")"
   echo "checks: profile fields, command list and Reset ok (B9, B10)"
