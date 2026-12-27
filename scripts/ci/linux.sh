@@ -86,7 +86,10 @@ step_goldens() { "$linux" cargo test -p pytty-render --test golden; }
 # Every preset, each in the environment its header comment names; all run even when one fails.
 step_screenshots() {
   local steps name style failed=()
-  "$linux" web # the preset `web` shows the page
+  # The preset `web` shows the page. The container makes its folders as root: make the one that
+  # the presets write to first.
+  mkdir -p "$ROOT/build/linux"
+  "$linux" web
   for steps in "$ROOT"/apps/linux/screenshots/*.steps; do
     name=$(basename "$steps" .steps)
     # again: the variables of a second run, for a preset that checks two desktops.
