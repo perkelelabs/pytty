@@ -37,7 +37,8 @@ if [ -z "$(find "$fonts" -name AdwaitaMono-Regular.ttf 2>/dev/null)" ]; then
     curl -fsSL -o "$target/$name.tar.xz" "https://download.gnome.org/sources/adwaita-fonts/51/$name.tar.xz"
     echo "fa104ae2c1b96580d322f563ffe8b2dfca5296b0eca4971efd2d8011405123d2  $target/$name.tar.xz" |
       { sha256sum -c - 2>/dev/null || shasum -a 256 -c -; } >/dev/null
-    tar -xJf "$target/$name.tar.xz" -C "$target"
+    # From stdin: GNU tar takes the D: of a Windows path for the name of a host.
+    tar -xJf - -C "$target" < "$target/$name.tar.xz"
   fi
 fi
 for font in AdwaitaMono-{Regular,Bold,Italic,BoldItalic}; do
