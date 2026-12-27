@@ -340,6 +340,17 @@ pub fn find_program(command: &Command) -> Result<PathBuf, ProgramError> {
     sys::find_program(command)
 }
 
+/// Whether this user can run the file at `path`, which must be absolute. It waits as
+/// [`path_kind`] does, and is false without an answer.
+pub fn is_executable(path: &Path) -> bool {
+    let command = Command::new(path);
+    #[cfg(target_os = "linux")]
+    if let Some(found) = flatpak::is_executable(&command) {
+        return found;
+    }
+    sys::find_program(&command).is_ok()
+}
+
 /// What is at a path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PathKind {

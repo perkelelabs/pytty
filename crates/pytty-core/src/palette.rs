@@ -211,6 +211,8 @@ impl Workspace {
         }
         let windows = self.windows();
         let count = windows.len();
+        let first_tab = items.len();
+        let mut favorites = 0;
         for (w, window) in windows.into_iter().enumerate() {
             let Some(all) = self.spaces(window) else {
                 continue;
@@ -227,12 +229,21 @@ impl Workspace {
                     if let Some(cwd) = self.session(tab.focused).and_then(|s| s.cwd()) {
                         subtitle.push_str(&format!(" - {}", cwd.path.display()));
                     }
-                    items.push(item(
+                    let row = item(
                         format!("tab:{}", tab.id.get()),
                         tab.title.clone(),
-                        subtitle,
+                        match tab.favorite {
+                            true => format!("Favorite \u{b7} {subtitle}"),
+                            false => subtitle,
+                        },
                         PaletteKind::Tab,
-                    ));
+                    );
+                    if tab.favorite {
+                        items.insert(first_tab + favorites, row);
+                        favorites += 1;
+                    } else {
+                        items.push(row);
+                    }
                 }
             }
         }

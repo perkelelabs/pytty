@@ -10,7 +10,7 @@
 /**
  * Bumped on every breaking change to `pytty.h`; Swift checks it at startup.
  */
-#define PYTTY_ABI_VERSION 17
+#define PYTTY_ABI_VERSION 18
 
 /**
  * `kind` of the entry functions: `[[triggers]]`.
@@ -385,6 +385,13 @@ typedef enum {
    * answer: tell the user.
    */
   PYTTY_EVENT_KIND_MACHINE_UNREACHABLE,
+  /**
+   * The move of a tab to another machine (`pytty_app_move_tab_to_machine`) in `window`.
+   * `title` is the title of the tab. `code` is 0 when it started and 1 when it is done, with
+   * the name of the machine in `text` and the space in `count` (0: not known yet). `code` is
+   * 2 when the tab stays, with the reason in `text`.
+   */
+  PYTTY_EVENT_KIND_TAB_MOVE,
 } PyTTYEventKind;
 
 /**
@@ -1636,6 +1643,10 @@ typedef struct {
   bool title_bars;
   const PyTTYLayoutNode *nodes;
   size_t node_count;
+  /**
+   * The user marked the tab as a favorite (`pytty_app_set_tab_favorite`).
+   */
+  bool favorite;
 } PyTTYTabSnapshot;
 
 typedef struct {
@@ -4244,6 +4255,50 @@ char *pytty_app_move_tab_to_space_unavailable(PyTTYApp *app, uint64_t tab, uint6
  * `app` is a live `PyTTYApp` (main thread).
  */
 bool pytty_app_move_tab_to_space(PyTTYApp *app, uint64_t tab, uint64_t space);
+
+/**
+ * Marks `tab` as a favorite, on all computers of the cluster. False when the tab is gone.
+ *
+ * # Safety
+ * `app` is a live `PyTTYApp` (main thread).
+ */
+bool pytty_app_set_tab_favorite(PyTTYApp *app, uint64_t tab, bool favorite);
+
+/**
+ * Why `tab` cannot move to `machine` (a name of `pytty_app_machines`, NULL for this computer) in
+ * `window` (owned text for people), or NULL when it can. A tab with a program needs a move
+ * command here or on another member of the cluster (ADR 0038).
+ *
+ * # Safety
+ * `app` is a live `PyTTYApp` (main thread); `machine` is NULL or a C string.
+ */
+char *pytty_app_move_tab_to_machine_unavailable(PyTTYApp *app,
+                                                uint64_t tab,
+                                                uint64_t window,
+                                                const char *machine);
+
+/**
+ * What to ask the user before the move of `tab` to `machine`, because it ends a program that
+ * works (owned text), or NULL when there is nothing to ask.
+ *
+ * # Safety
+ * `app` is a live `PyTTYApp` (main thread); `machine` is NULL or a C string.
+ */
+char *pytty_app_move_tab_to_machine_question(PyTTYApp *app, uint64_t tab, const char *machine);
+
+/**
+ * Moves `tab` to `machine`: to `space`, or with 0 to the space there with the name of its
+ * space, which can be new. It takes some seconds: `PYTTY_EVENT_KIND_TAB_MOVE` says how it
+ * goes. False when `pytty_app_move_tab_to_machine_unavailable` gives a reason.
+ *
+ * # Safety
+ * `app` is a live `PyTTYApp` (main thread); `machine` is NULL or a C string.
+ */
+bool pytty_app_move_tab_to_machine(PyTTYApp *app,
+                                   uint64_t tab,
+                                   uint64_t window,
+                                   const char *machine,
+                                   uint64_t space);
 
 /**
  * A click on an agent row: `pane` gets the focus, its space and its tab show, and

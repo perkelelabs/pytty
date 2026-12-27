@@ -153,7 +153,9 @@ final class TerminalView: UIView, UIGestureRecognizerDelegate, UIEditMenuInterac
 
     private func readingShows() {
         reading?.isHidden = reading?.isSure == false
-        reading?.isLive = !isPreview
+        // Also the pages next to that of the user: a swipe shows them at once.
+        reading?.isLive = true
+        reading?.isInFront = !isPreview
         reading?.accessibilityElementsHidden = isPreview
         let nowReading = isReading
         isAccessibilityElement = !isPreview && !nowReading
@@ -574,6 +576,10 @@ final class TerminalView: UIView, UIGestureRecognizerDelegate, UIEditMenuInterac
     }
 
     @objc private func panned(_ pan: UIPanGestureRecognizer) {
+        // The finger pulls the keyboard down with it.
+        if hasKeyboard, pan.state == .changed, pan.location(in: self).y > bounds.height + 12, pan.velocity(in: self).y > 0 {
+            hideKeyboard(byUser: true)
+        }
         if pan.state == .began {
             stopGlide()
             // A program that scrolls itself wants to know where.

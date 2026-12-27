@@ -12,14 +12,16 @@ use std::rc::Rc;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::{gdk, glib, graphene};
-use pytty_core::{Action, Axis, Direction, PaneId, PaneRect, Rect};
+use pytty_core::{Action, Axis, Direction, PaneId, PaneRect, Rect, TabId};
 
 use super::app::{PyTTYApplication, with_ws};
 use super::composer::ComposerBar;
 use super::menus;
 use super::read_view::ReadView;
+use super::sidebar::{AgentTabDrag, dragged_tab, drop_tab_on_pane};
 use super::split::allocation;
 use super::terminal::TerminalWidget;
+use super::window::SingleTabDrag;
 
 /// Fallback thickness (logical px) for collapsed pane strips when no bar has measured yet.
 pub const DEFAULT_STRIP: f32 = 25.0;
@@ -132,8 +134,12 @@ pub fn drop_pane(source: PaneId, target: PaneId, x: f32, y: f32) -> bool {
     with_ws(|ws| ws.move_pane(source, target, side))
 }
 
-/// Whether the pane being dragged may land on `target`: not on itself, not on the pinned pane.
-fn accepts_drop(target: PaneId) -> bool {
+/// Whether what is dragged may land on `target`: a tab (`value`, see [`dragged_tab`]) of
+/// another tab than that of `target`, or a pane, not on itself and not on the pinned pane.
+fn accepts_drop(target: PaneId, value: Option<&glib::Value>) -> bool {
+    if let Some(tab) = value.and_then(dragged_tab) {
+        return with_ws(|ws| ws.can_merge_tab(tab, target));
+    }
     DRAGGED.get().is_some_and(|source| source != target)
         && with_ws(|ws| !ws.action_info(pytty_core::Action::PinPane, target).checked)
 }
@@ -246,6 +252,17 @@ pub struct PaneView {
     collapsed: Rc<Cell<Option<Axis>>>,
     ignore_double: Rc<Cell<bool>>,
     terminal: TerminalWidget,
+    /// The box over the half that a drop takes, and that half.
+    highlight: gtk::Box,
+    drop_side: Rc<Cell<Option<Direction>>>,
+}
+
+/// Shows `highlight` over the half `to`, or hides it.
+fn show_drop(highlight: &gtk::Box, side: &Cell<Option<Direction>>, to: Option<Direction>) {
+    if side.replace(to) != to {
+        highlight.set_visible(to.is_some());
+        highlight.queue_resize();
+    }
 }
 
 impl PaneView {
@@ -323,6 +340,8 @@ impl PaneView {
             pin,
             offload,
             strip,
+            highlight,
+            drop_side: Rc::default(),
             composer: RefCell::new(None),
             read_view: RefCell::new(None),
             reading: Cell::new(false),
@@ -332,7 +351,7 @@ impl PaneView {
         };
         view.setup_bar();
         view.setup_strip();
-        view.setup_drop(&highlight);
+        view.setup_drop();
         view
     }
 
@@ -503,10 +522,14 @@ impl PaneView {
         widget.add_controller(drag);
     }
 
-    /// Panes take other panes: the half nearest the pointer lights up, the drop moves the pane.
-    fn setup_drop(&self, highlight: &gtk::Box) {
+    /// Panes take other panes and tabs: the half nearest the pointer lights up, and the drop
+    /// moves the pane, or all panes of the tab, there. A tab that cannot land here is not
+    /// taken: then it opens a new window, as it does outside the windows. A page of a tab view
+    /// comes through [`PaneView::drop_at`].
+    fn setup_drop(&self) {
         let id = self.id;
-        let side: Rc<Cell<Option<Direction>>> = Rc::default();
+        let highlight = &self.highlight;
+        let side = self.drop_side.clone();
         self.root.connect_get_child_position(glib::clone!(
             #[strong]
             side,
@@ -525,14 +548,16 @@ impl PaneView {
             highlight,
             #[strong]
             side,
-            move |to: Option<Direction>| {
-                if side.replace(to) != to {
-                    highlight.set_visible(to.is_some());
-                    highlight.queue_resize();
-                }
-            }
+            move |to: Option<Direction>| show_drop(&highlight, &side, to)
         );
-        let drop = gtk::DropTarget::new(PaneDrag::static_type(), gdk::DragAction::MOVE);
+        let drop = gtk::DropTarget::new(glib::Type::INVALID, gdk::DragAction::MOVE);
+        drop.set_types(&[
+            PaneDrag::static_type(),
+            SingleTabDrag::static_type(),
+            AgentTabDrag::static_type(),
+        ]);
+        // The value of a local drag is there during the motion, so the pane can ask the core.
+        drop.set_preload(true);
         let hover = glib::clone!(
             #[weak(rename_to = root)]
             self.root,
@@ -540,8 +565,8 @@ impl PaneView {
             show,
             #[upgrade_or]
             gdk::DragAction::empty(),
-            move |_: &gtk::DropTarget, x: f64, y: f64| {
-                if !accepts_drop(id) {
+            move |target: &gtk::DropTarget, x: f64, y: f64| {
+                if !accepts_drop(id, target.value().as_ref()) {
                     show(None);
                     return gdk::DragAction::empty();
                 }
@@ -567,15 +592,17 @@ impl PaneView {
             false,
             move |_, value, x, y| {
                 show(None);
-                let Ok(source) = value.get::<PaneDrag>() else {
-                    return false;
-                };
-                let moved = drop_pane(
-                    PaneId::from_raw(source.0),
-                    id,
+                let (x, y) = (
                     x as f32 / root.width().max(1) as f32,
                     y as f32 / root.height().max(1) as f32,
                 );
+                if let Some(tab) = dragged_tab(value) {
+                    return drop_tab_on_pane(value, tab, id, drop_side(id, x, y));
+                }
+                let Ok(source) = value.get::<PaneDrag>() else {
+                    return false;
+                };
+                let moved = drop_pane(PaneId::from_raw(source.0), id, x, y);
                 // The new layout arrives after the drop has finished.
                 glib::idle_add_local_once(|| {
                     if let Some(app) = PyTTYApplication::get() {
@@ -590,6 +617,27 @@ impl PaneView {
 
     pub fn id(&self) -> PaneId {
         self.id
+    }
+
+    /// The pointer drags a tab at a point of `relative_to` (`at`; `None`: not over it): lights
+    /// up the half of this pane that the tab would take, and returns it.
+    pub fn drop_at(
+        &self,
+        at: Option<(TabId, f64, f64)>,
+        relative_to: &gtk::Widget,
+    ) -> Option<(PaneId, Direction)> {
+        let side = at.and_then(|(tab, x, y)| {
+            let bounds = self.root.compute_bounds(relative_to)?;
+            let point = graphene::Point::new(x as f32, y as f32);
+            let inside = self.root.is_mapped() && bounds.contains_point(&point);
+            (inside && with_ws(|ws| ws.can_merge_tab(tab, self.id))).then(|| {
+                let x = (point.x() - bounds.x()) / bounds.width().max(1.0);
+                let y = (point.y() - bounds.y()) / bounds.height().max(1.0);
+                drop_side(self.id, x, y)
+            })
+        });
+        show_drop(&self.highlight, &self.drop_side, side);
+        side.map(|side| (self.id, side))
     }
 
     pub fn terminal(&self) -> &TerminalWidget {

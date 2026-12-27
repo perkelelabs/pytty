@@ -32,6 +32,8 @@ final class KeepAlive {
 
     private func update(_ on: Bool) {
         wanted = on
+        // The sound of a talk with an agent has another category, and it keeps the app awake too.
+        guard Talk.current == nil else { return }
         guard on else {
             engine.stop()
             try? AVAudioSession.sharedInstance().setActive(false)

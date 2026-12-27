@@ -1831,8 +1831,25 @@ impl Client {
     /// Where the agent finds the program of `command`, as it would start it.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub(crate) fn find_program(&self, command: &Command) -> Result<PathBuf, ProgramError> {
+        self.find_program_until(command, None)
+    }
+
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub(crate) fn find_program_within(
+        &self,
+        command: &Command,
+        timeout: Duration,
+    ) -> Result<PathBuf, ProgramError> {
+        self.find_program_until(command, Some(Instant::now() + timeout))
+    }
+
+    fn find_program_until(
+        &self,
+        command: &Command,
+        deadline: Option<Instant>,
+    ) -> Result<PathBuf, ProgramError> {
         let spec = self.spec(command, PtySize::default(), 0);
-        match self.call(|req| Request::FindProgram { req, spec }) {
+        match self.call_until(|req| Request::FindProgram { req, spec }, deadline) {
             Ok((Reply::Program { found, .. }, _)) => {
                 found.map(|path| PathBuf::from(OsString::from_vec(path)))
             }

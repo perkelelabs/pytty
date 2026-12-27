@@ -56,6 +56,8 @@ pub struct PyTTYTabSnapshot {
     pub title_bars: bool,
     pub nodes: *const PyTTYLayoutNode,
     pub node_count: usize,
+    /// The user marked the tab as a favorite (`pytty_app_set_tab_favorite`).
+    pub favorite: bool,
 }
 
 #[repr(C)]
@@ -99,6 +101,7 @@ pub(crate) fn tabs(tabs: &[TabSnapshot]) -> Tabs {
             title_bars: tab.title_bars,
             nodes: nodes.as_ptr(),
             node_count: nodes.len(),
+            favorite: tab.favorite,
         })
         .collect();
     Tabs {
@@ -209,6 +212,7 @@ mod tests {
             zoomed_pane: Some(pane),
             zoomed_split: Some(split),
             title_bars: true,
+            favorite: true,
             nodes: Vec::new(),
         };
         let alone = TabSnapshot {

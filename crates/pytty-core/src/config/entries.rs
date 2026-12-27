@@ -1474,7 +1474,7 @@ program = "glow -p {path}"
             assert!(!field.title.is_empty() && !field.help.is_empty());
             let choices: Vec<&str> = field.choices.iter().map(|c| c.value).collect();
             let expected: &[&str] = match field.key {
-                "kind" => &["web", "folder", "image", "file_line", "file"],
+                "kind" => &["web", "folder", "image", "file_line", "executable", "file"],
                 "open" => &[
                     "program",
                     "window",

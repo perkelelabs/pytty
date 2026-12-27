@@ -69,9 +69,8 @@ struct MainView: View {
                 Text("It can run commands:\n\(paste.text.prefix(300))")
             }
             .modifier(PathMenu(model: model))
-            .alert("PyTTY", isPresented: .constant(model.problem != nil), presenting: model.problem) { _ in
-                Button("OK") { model.problem = nil }
-            } message: { Text($0) }
+            .overlay(alignment: .bottom) { if model.activeTab != nil { MovingNote(model: model).allowsHitTesting(false) } }
+            .modifier(MoveQuestions(model: model, isActive: !model.showsMachines))
     }
 
     @ViewBuilder private var screen: some View {
@@ -270,12 +269,16 @@ private struct TabBar: View {
                 HStack(spacing: 4) {
                     ForEach(Array(space.tabs.enumerated()), id: \.element.id) { index, tab in
                         let isActive = index == PagerPosition.shared.nearest
-                        Button { model.select(tab, in: space) } label: {
-                            // One weight: another width would move the highlight.
-                            Text(tab.title.isEmpty ? "Terminal" : tab.title)
+                        // A tap on the tab that shows opens the search.
+                        Button { tab.id == model.activeTab?.id ? model.showsSearch = true : model.select(tab, in: space) } label: {
+                            HStack(spacing: 4) {
+                                if tab.isFavorite { Image(systemName: "star.fill").imageScale(.small).accessibilityLabel("Favorite") }
+                                // One weight: another width would move the highlight.
+                                Text(tab.title.isEmpty ? "Terminal" : tab.title)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
                                 .font(.subheadline.weight(.medium))
-                                .lineLimit(1)
-                                .truncationMode(.middle)
                                 .frame(maxWidth: 160)
                                 .padding(.horizontal, 12)
                                 .frame(height: 32)
@@ -284,6 +287,7 @@ private struct TabBar: View {
                         .buttonStyle(.plain)
                         .foregroundStyle(isActive ? .primary : .secondary)
                         .accessibilityAddTraits(isActive ? .isSelected : [])
+                        .accessibilityHint(isActive ? "Opens the search" : "")
                         .contextMenu {
                             TabMenu(model: model, tab: tab, space: space) {
                                 tabTitle = $0.title
@@ -299,6 +303,11 @@ private struct TabBar: View {
             }
             .onChange(of: nearestTab, initial: true) { _, id in withAnimation { reader.scrollTo(id) } }
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { _ in reader.scrollTo(nearestTab) }
+            // At the start the tabs come one after the other: once more when they have their places.
+            .task(id: nearestTab) {
+                guard (try? await Task.sleep(for: .milliseconds(400))) != nil else { return }
+                withAnimation { reader.scrollTo(nearestTab) }
+            }
             // A new title can move the tab out of the bar.
             .onChange(of: nearestTab.flatMap { frames[$0] }) { withAnimation { reader.scrollTo(nearestTab) } }
         }
