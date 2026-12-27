@@ -259,7 +259,7 @@ impl State {
             tab_count: count,
             selected,
             caption_buttons: kind == WindowKind::Normal,
-            show_new_tab: self.show_tab_bar_buttons,
+            show_buttons: self.show_tab_bar_buttons,
             visible: self.fullscreen.is_none(),
             banner: self.banner.as_ref().map(BannerButtons::of),
         });
@@ -2864,6 +2864,7 @@ impl Window {
                 }
                 ChromeHit::TabClose(_)
                 | ChromeHit::NewTab
+                | ChromeHit::Settings
                 | ChromeHit::BannerFix
                 | ChromeHit::BannerButton => {
                     self.state.borrow_mut().pressed = hit;
@@ -3170,6 +3171,10 @@ impl Window {
                     return self.close_tab(a);
                 }
                 (ChromeHit::NewTab, ChromeHit::NewTab) => return self.perform("new_tab", None),
+                (ChromeHit::Settings, ChromeHit::Settings) => {
+                    self.invalidate();
+                    return self.app.open_settings();
+                }
                 (ChromeHit::BannerFix, ChromeHit::BannerFix) => {
                     self.invalidate();
                     let fix = self
@@ -3233,7 +3238,10 @@ impl Window {
         }
         let hit = self.state.borrow().chrome.hit(x, y);
         self.set_hover(match hit {
-            ChromeHit::Tab(_) | ChromeHit::TabClose(_) | ChromeHit::NewTab => hit,
+            ChromeHit::Tab(_)
+            | ChromeHit::TabClose(_)
+            | ChromeHit::NewTab
+            | ChromeHit::Settings => hit,
             ChromeHit::BannerFix | ChromeHit::BannerButton => hit,
             _ => ChromeHit::None,
         });
@@ -3315,12 +3323,14 @@ impl Window {
         let cursor = {
             let st = self.state.borrow();
             let resizes = st.sidebar.resizes_at(x, y - st.chrome.height());
+            let divides = st.sidebar.divides_at(x, y - st.chrome.height());
             let divider = st.divider_drag.or_else(|| st.divider_at(x, y));
             match (divider, st.pane_drag.filter(PaneDrag::is_dragging)) {
                 // A dragged pane: whether it can land where the pointer is.
                 (_, Some(drag)) if drag.target().is_some() => IDC_SIZEALL,
                 (_, Some(_)) => IDC_NO,
                 _ if resizes && st.divider_drag.is_none() => IDC_SIZEWE,
+                _ if divides && st.divider_drag.is_none() => IDC_SIZENS,
                 (Some(d), _) if d.axis == pytty_core::Axis::Horizontal => IDC_SIZEWE,
                 (Some(_), _) => IDC_SIZENS,
                 (None, _) if st.chrome.hit(x, y) != ChromeHit::None => IDC_ARROW,

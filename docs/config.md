@@ -96,7 +96,7 @@ offers Open Configuration.
 | `new_tab_split_ratio` | number, 0.1 to 0.9 | `0.6` | Share of the tab given to the first pane when `new_tab_split` is enabled (0.6 is 60/40). |
 | `pane_title_bars` | `split`, `always`, `never` | `"split"` | A title bar on each pane: drag it to move the pane, click its pin to show the pane in every tab. `split`: while a tab shows more than one pane. |
 | `menu_bar` | `alt`, `always`, `never` | `"alt"` | Linux: when the menu bar (File, Edit, View, Profiles, Window, Help) shows. `alt`: a tap of the Alt key shows it over the top row, and the terminal keeps its size; `always`: it has its own row above the tabs; `never`: stays hidden and ignores Alt taps. |
-| `tab_bar_buttons` | bool | `true` | Show the buttons in the tab bar (Show Spaces, New Space and New Tab on macOS and Linux; the New Tab button on Windows). |
+| `tab_bar_buttons` | bool | `true` | Show the buttons in the tab bar (Show Spaces, New Space and New Tab on macOS and Linux; the New Tab and Settings buttons on Windows). |
 
 ## `[terminal]` Terminal
 
@@ -384,7 +384,7 @@ on_exit = "shell"
 |---|---|---|---|
 | `show` | `auto`, `always` | `"auto"` | When a window shows its sidebar by default. `auto`: with two or more spaces; `always`: also with one space. Show Sidebar (`toggle_sidebar`) overrides one window, until this setting changes. |
 | `width` | integer, 140 to 960 | `200` | Default width of the sidebar in logical pixels (points on macOS), 140 to 960. Dragging the edge changes one window, until this setting changes. |
-| `agents_scope` | `space`, `all`, `window` | `"space"` | The agent panes of the `space` on screen, of `all` windows, or of the `window`. Next Agent and Previous Agent follow it. First Agent by Priority looks in all windows with `space` too. Windows shows no agents list yet, so there it only changes Next Agent and Previous Agent. |
+| `agents_scope` | `space`, `all`, `window` | `"space"` | The agent panes of the `space` on screen, of `all` windows, or of the `window`. Next Agent and Previous Agent follow it. First Agent by Priority looks in all windows with `space` too. |
 | `agents_sort` | `spaces`, `priority` | `"spaces"` | `spaces` (Grouped): the order of the windows, spaces and tabs, with a heading row for each space. `priority` (Priority): needs you, failed, finished (in each of these the newest first), working, idle, unknown. Sort Agents by Priority (`toggle_agents_sort`) changes the order of one window, until this setting changes. |
 | `agent_programs` | list of strings | `["claude", "codex", "agy", "antigravity", "pi", "opencode"]` | Foreground program names that make a pane an agent pane. A pane whose program reports its state (OSC 7501) or a status (OSC 21337) is an agent pane also without its name here. Names match exactly (on Windows, case and a final `.exe` are optional), and on macOS the name of the file that runs or the name that started the program (the `claude` of the installer runs a file `2.1.345`; the Homebrew cask of `agy` runs `antigravity`). Linux keeps only the first 15 characters of a program name, so a longer name never matches there. Empty: only the reports make agent panes. |
 | `navigation_follows` | bool | `false` | In navigation mode (`navigate_sidebar`), show each space and agent pane while the selection moves; Esc goes back to the pane where the mode started. Off: the window changes only at Enter. An agent pane of another window shows only at Enter. |

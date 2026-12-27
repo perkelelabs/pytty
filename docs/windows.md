@@ -25,7 +25,7 @@ link-verified from macOS plus a Wine smoke run; not yet run on real Windows.
 Tab strip geometry follows Windows Terminal / WinUI 3 TabView: 40 DIP strip, tabs 80-240 DIP
 wide with an 8 DIP drag gap above them, selected tab merges into the terminal area (rounded top
 corners plus bottom "ears"), separators between unselected tabs, `+` button, then at least
-46 DIP of free drag space before the caption buttons. Below the strip, the config problem
+46 DIP of free drag space, a gear that opens the settings, and the caption buttons. Below the strip, the config problem
 banner (40 DIP, the colours of a WinUI InfoBar with a warning) shows while the config has
 problems, with the button of the fix of its first problem left of its second button (both
 as wide as their labels). Layout and hit testing are pure Rust in `src/chrome.rs` and unit-tested on any
@@ -451,9 +451,9 @@ arguments, another file is quoted and keeps where it runs. A typed or chosen com
 program is not found is not written: the status line (editor) or the help of the field (rule)
 gives the reason (`editors::check_command`).
 
-Opened by the core's `preferences` action (Ctrl+,) through `Ui { ui: Preferences }`, and from
-the window menu ("Settings", Alt+Space or right-click on the tab strip). Debug-script steps:
-`settings`, `shotsettings <png>`.
+Opened by the core's `preferences` action (Ctrl+,) through `Ui { ui: Preferences }`, by the gear
+in the tab strip (hidden with `window.tab_bar_buttons = false`), and from the window menu ("Settings", Alt+Space or right-click on the tab strip). Debug-script steps:
+`settings`, `gear` (a click on that button), `shotsettings <png>`.
 
 The window menu also has "New Window with Profile", "New Tab with Profile", "New Space",
 "Show or Hide Sidebar", "Servers…" and "Activity" (the lists below) above "Settings". The first two are popup submenus with an item
@@ -467,7 +467,7 @@ The command ids (`profile_menu.rs`, unit-tested) are multiples of 16 below 0xF00
 
 ## Sidebar
 
-The machines and the spaces of a window at its left edge, below the tab strip and the banner
+The machines, the spaces and the agents of a window at its left edge, below the tab strip and the banner
 (which keep the full width). Not in the hotkey window. The core says when it shows
 (`sidebar_shown`) and keeps its width (`sidebar_width`, in DIPs here); a window where the
 panes would get less than 240 DIP shows it narrower. `src/sidebar.rs` has the layout and the hit testing
@@ -480,6 +480,17 @@ sidebar, so the rectangles of panes, dividers and title bars have its width in t
   Cascadia Mono or Consolas.
 - The machines list shows when `machines(window)` has rows; the spaces are those of the
   machine on screen. Both lists scroll together with the wheel.
+- The agents list is below a divider and scrolls on its own. It shows the rows of
+  `agents_list(window)`, so `[sidebar] agents_scope` and the order decide which agents and
+  where: grouped has a heading row for each space (with `agents_scope = "all"` or
+  `"window"`), priority a line between the agents that need the user and the others. A row
+  has the state symbol, the place, the program and the title of the task on up to two lines
+  (`SidebarFonts::title_lines` measures them); it is bold when the agent needs the user, and
+  the row of the focused pane has the selection colour. With no agent it shows "no agents".
+- A click on an agent calls `activate_pane`; on a heading row it does the same with the pane
+  of its space. The label at the right of the heading `agents` (`AgentsSort::label`) runs
+  `toggle_agents_sort`. A drag of the divider calls `set_sidebar_split`; until then it is five
+  rows below the last space.
 - A click on a row calls `select_machine` or `select_space`, on + the action `new_space`. The
   click counts at the release, because a drag of a space row moves the space
   (`move_space_to`). A drag of the edge calls `set_sidebar_width`. Escape ends a drag.
@@ -815,7 +826,7 @@ against a running exe, the shortcut's AppUserModelID) have unit tests that the `
   passes PTY master descriptors over a Unix socket; a ConPTY belongs to the process that
   created it, so a Windows daemon would have to stay in the data path or hand over the
   pseudo console's pipes, which is not built.
-- In the sidebar: the agents list, navigation mode, a tab dropped on a machine, and UIA
+- In the sidebar: navigation mode, a tab dropped on a machine or an agent, tooltips, and UIA
   elements for its rows.
 - UIA elements for pane title bars and their pin buttons (like the tab strip, they are not
   exposed; `pin_pane` is reachable from the palette and its shortcut); dragging a pane to
@@ -861,7 +872,7 @@ pane to show it, else the run fails), `expectlog <text>` (the same for a log lin
 log shell-integration marks, finished commands and bells), `select c1 r1 c2 r2`, `preedit <text>` / `commit <text>`, `resize <w> <h>`
 (DIPs), `bar pin` (click the pin on the focused pane's title bar) and `bar move <side>` (drag
 the focused pane by its title bar onto that side of the first other pane; the drop logs
-`pane drop moved: ...`; both go through the real press, move and release handlers), `sidebar space <n>`, `sidebar machine <n>`, `sidebar new`, `sidebar move <n> <m>`, `sidebar width <dip>` and `sidebar tab <n>` (clicks and drags in the sidebar through the same handlers, and the active tab moved to space `n`; each change logs a line `sidebar width ... machines [...] spaces [...]` for `expectlog`), `settle` (until no visible pane has anything left to draw), `shot <png>` and `quit`.
+`pane drop moved: ...`; both go through the real press, move and release handlers), `sidebar space <n>`, `sidebar machine <n>`, `sidebar agent <n>`, `sidebar new`, `sidebar sort`, `sidebar move <n> <m>`, `sidebar width <dip>`, `sidebar split <dip>` and `sidebar tab <n>` (clicks and drags in the sidebar through the same handlers, and the active tab moved to space `n`; each change logs a line `sidebar width ... machines [...] spaces [...] agents <order> [...] split ...` for `expectlog`), `settle` (until no visible pane has anything left to draw), `shot <png>` and `quit`.
 `PYTTY_SCREENSHOT=<png>` adds a final settle, shot and quit. The process exits 1 when a step
 failed. While a script runs, release builds print their log to stderr too
 (`scripts/run-logged.ps1` starts either build with stderr in a file and waits for it). Shots use `PrintWindow(PW_RENDERFULLCONTENT)`, which includes DirectComposition content,

@@ -738,8 +738,7 @@ highlight as the current space (none when the focused pane is not an agent pane)
 to go to its pane, also in a space that does not show, in another window or in the hotkey
 window. Click a heading row to show its space. On Linux and macOS, right-click a row to move its tab
 with "Move to Space", or drag the row onto a space. On Linux, the menu also has "Move to Machine" when there are
-other machines. Windows does not show the list yet: use Next
-Agent and Previous Agent.
+other machines.
 
 The state of an agent pane comes from its reports: Needs you, Failed, Finished, Working,
 Idle, or Unknown when the program reports no state. The symbols are `×` (Needs you, red),
@@ -1096,8 +1095,7 @@ with the line at this place. After a drag, the line keeps its part of the height
 when the window gets taller or shorter. In navigation mode, the selected row scrolls
 into view.
 
-On Windows, the sidebar does not show the agents list yet, and Navigate Sidebar does
-nothing there.
+On Windows, Navigate Sidebar does nothing yet.
 
 The shortcuts of the table above (`Ctrl+Shift+S`, `Alt+Down`,
 `Alt+Up`, `Ctrl+1` through `Ctrl+9` and `Ctrl+Shift+B`; on macOS `⌃⇧S`, `⌥↓`, `⌥↑`, `⌃1`

@@ -151,7 +151,7 @@ on macOS, Windows and Linux. Tiers drive milestone order (see [roadmap.md](roadm
   of the terminal, compact rows, a state symbol in the colour of the state and a bold row
   for an agent that needs you, as the sidebar of herdr. Navigation
   mode (`navigate_sidebar`) selects a space or an agent pane of the sidebar with the
-  keyboard (ADR 0032). Windows does not have the agents list and navigation mode yet.
+  keyboard (ADR 0032). Windows does not have navigation mode yet.
 - Scripting via a small CLI + local IPC (no Python runtime download)
 
 ## P2: nice to have

@@ -1,11 +1,12 @@
-//! The sidebar of a window: the machines list and the spaces of the machine on screen, read
-//! from the core, and what the mouse does there. `crate::sidebar` has the layout, and
+//! The sidebar of a window: the machines list, the spaces of the machine on screen and the
+//! agents, read from the core, and what the mouse does there. `crate::sidebar` has the layout, and
 //! `paint::sidebar` draws it.
 
 use std::rc::Rc;
 
 use pytty_core::{
-    AgentPaneState, MachineLink, MachineRow, MouseButton, SidebarLook, SpaceId, TabId,
+    AgentPaneState, AgentsListRow, AgentsSort, MachineLink, MachineRow, MouseButton, PaneId,
+    STATE_CONTRAST, SidebarLook, SpaceId, TabId,
 };
 use windows::Win32::Foundation::POINT;
 use windows::Win32::Graphics::Direct2D::ID2D1DeviceContext;
@@ -15,13 +16,13 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, Result, w};
 
-use super::super::paint::{self, SidebarFonts, SidebarRow, SidebarView};
+use super::super::paint::{self, SidebarAgent, SidebarFonts, SidebarRow, SidebarView};
 use super::super::theme::Color;
 use super::super::util::{capturing_logs, log};
 use super::super::{input, name_dialog};
 use super::{Window, WindowKind};
 use crate::geometry::Scale;
-use crate::sidebar::{SidebarHit, SidebarLayout, SidebarParams};
+use crate::sidebar::{self, AgentShape, SidebarHit, SidebarLayout, SidebarParams};
 
 /// Commands of the menu of a space row.
 const RENAME: usize = 1;
@@ -39,11 +40,29 @@ struct SpaceRow {
     active: bool,
 }
 
+/// A row of the agents list: an agent pane, or the heading row of a space.
+#[derive(Clone, Debug, PartialEq)]
+struct AgentRow {
+    /// Where a click goes; `None` for the heading of the pinned panes.
+    pane: Option<PaneId>,
+    /// `None` for a heading row.
+    state: Option<AgentPaneState>,
+    /// Where the agent is, or the text of a heading row.
+    heading: String,
+    /// The program, with the label that it sends.
+    about: String,
+    title: String,
+    /// The pane has the focus of the window.
+    focused: bool,
+}
+
 /// What a press on the sidebar moves.
 #[derive(Clone, Copy, Debug)]
 enum Drag {
     /// The edge; `grab` is where the pointer holds it.
     Width { grab: f32 },
+    /// The divider above the agents.
+    Divider { grab: f32 },
     /// A space, once the pointer leaves the slop; it lands at place `to`.
     Space {
         space: SpaceId,
@@ -70,17 +89,24 @@ pub(super) struct Sidebar {
     /// The spaces of the machine on screen.
     spaces: Vec<SpaceRow>,
     scroll: f32,
+    agents: Vec<AgentRow>,
+    sort: AgentsSort,
+    /// The place of the divider that the core keeps.
+    split: Option<u32>,
+    agents_scroll: f32,
     hover: SidebarHit,
     pressed: SidebarHit,
     drag: Option<Drag>,
     /// The space row under a dragged tab.
     tab_drop: Option<usize>,
     fonts: Option<SidebarFonts>,
+    dwrite: Option<IDWriteFactory>,
 }
 
 impl Sidebar {
     /// Lay out for a content area of `size`.
     pub fn relayout(&mut self, size: (f32, f32), scale: Scale) {
+        let shapes = self.agent_shapes(size.0, scale);
         self.layout = match &self.look {
             Some(look) => SidebarLayout::compute(&SidebarParams {
                 size,
@@ -90,10 +116,46 @@ impl Sidebar {
                 machines: self.machines.len(),
                 spaces: self.spaces.len(),
                 scroll: self.scroll,
+                agents: &shapes,
+                priority: self.sort == AgentsSort::Priority,
+                sort_label: self.sort.label().chars().count(),
+                split: self.split,
+                agents_scroll: self.agents_scroll,
             }),
             None => SidebarLayout::default(),
         };
         self.scroll = self.layout.scroll;
+        self.agents_scroll = self.layout.agents_scroll;
+    }
+
+    /// What gives the agent rows their heights in a window `window` wide.
+    fn agent_shapes(&mut self, window: f32, scale: Scale) -> Vec<AgentShape> {
+        let Some(look) = &self.look else {
+            return Vec::new();
+        };
+        if self.dwrite.is_none() {
+            self.dwrite = paint::dwrite_factory().ok();
+        }
+        if let Some(dwrite) = &self.dwrite
+            && !self.fonts.as_ref().is_some_and(|f| f.fits(look, scale))
+        {
+            self.fonts = SidebarFonts::new(dwrite, look, scale).ok();
+        }
+        let width = sidebar::shown_width(window, self.width, scale);
+        let lines = |title: &str| match (&self.fonts, &self.dwrite) {
+            (Some(fonts), Some(dwrite)) => fonts.title_lines(dwrite, title, width),
+            _ => usize::from(!title.is_empty()),
+        };
+        let needs_user = |row: &AgentRow| row.state.is_some_and(AgentPaneState::needs_attention);
+        let attention: Vec<bool> = self.agents.iter().map(needs_user).collect();
+        let priority = self.sort == AgentsSort::Priority;
+        let tiers = sidebar::tiers(&attention);
+        let rows = self.agents.iter().zip(tiers);
+        rows.map(|(row, tier)| AgentShape {
+            title_lines: lines(&row.title),
+            tier: tier && priority,
+        })
+        .collect()
     }
 
     /// Whether the left button went down on the sidebar and is still down.
@@ -104,6 +166,12 @@ impl Sidebar {
     /// Whether the pointer changes the width at (x, y) of the content area.
     pub fn resizes_at(&self, x: f32, y: f32) -> bool {
         matches!(self.drag, Some(Drag::Width { .. })) || self.layout.hit(x, y) == SidebarHit::Edge
+    }
+
+    /// The same for the divider above the agents.
+    pub fn divides_at(&self, x: f32, y: f32) -> bool {
+        matches!(self.drag, Some(Drag::Divider { .. }))
+            || self.layout.hit(x, y) == SidebarHit::Divider
     }
 
     /// Draw into the content area. `divider` is the colour of the line at the edge.
@@ -124,8 +192,19 @@ impl Sidebar {
         let Some(fonts) = &self.fonts else {
             return Ok(());
         };
-        let symbol = |state: Option<AgentPaneState>| {
-            state.map(|s| (s.symbol(), Color::from_rgb(look.state_color(s), 1.0)))
+        // The colours of the states fit the background of the sidebar, not that of a selected
+        // row.
+        let symbol = |state: Option<AgentPaneState>, selected: bool| {
+            state.map(|s| {
+                let color = look.state_color(s);
+                let color = if selected {
+                    let text = look.selected_foreground;
+                    color.ensure_contrast_toward(text, look.selected, STATE_CONTRAST)
+                } else {
+                    color
+                };
+                (s.symbol(), Color::from_rgb(color, 1.0))
+            })
         };
         // While something is dragged, only the place where it lands lights up.
         let target = match self.drag {
@@ -143,7 +222,7 @@ impl Sidebar {
                 selected: row.active,
                 hovered: !dragging && self.hover == SidebarHit::Machine(i),
                 target: false,
-                symbol: symbol(row.state),
+                symbol: symbol(row.state, row.active),
                 number: None,
                 name: &row.name,
                 word: match row.link {
@@ -164,15 +243,32 @@ impl Sidebar {
                     selected: row.active,
                     hovered: !dragging && self.hover == SidebarHit::Space(i),
                     target: target == Some(i),
-                    symbol: symbol(row.state),
+                    symbol: symbol(row.state, row.active),
                     number: Some(row.number),
                     name: &row.name,
                     word: "",
                     dim: false,
                 });
         let rows: Vec<SidebarRow<'_>> = machines.chain(spaces).collect();
+        let agents: Vec<SidebarAgent<'_>> = self
+            .agents
+            .iter()
+            .zip(&self.layout.agents)
+            .enumerate()
+            .map(|(i, (row, place))| SidebarAgent {
+                place: *place,
+                symbol: symbol(row.state, row.focused),
+                heading: &row.heading,
+                about: &row.about,
+                title: &row.title,
+                bold: row.state.is_some_and(AgentPaneState::needs_attention),
+                selected: row.focused,
+                hovered: !dragging && row.pane.is_some() && self.hover == SidebarHit::Agent(i),
+            })
+            .collect();
         paint::sidebar(
             dc,
+            dwrite,
             fonts,
             &SidebarView {
                 layout: &self.layout,
@@ -181,6 +277,10 @@ impl Sidebar {
                 divider,
                 rows: &rows,
                 new_space_hovered: !dragging && self.hover == SidebarHit::NewSpace,
+                agents: &agents,
+                priority: self.sort == AgentsSort::Priority,
+                sort_label: self.sort.label(),
+                sort_hovered: !dragging && self.hover == SidebarHit::Sort,
             },
         )
     }
@@ -207,11 +307,28 @@ impl Sidebar {
                 format!("{mark}{} {}", s.number, s.name)
             })
             .collect();
+        let agents: Vec<String> = self
+            .agents
+            .iter()
+            .map(|a| match a.state {
+                None => format!("# {}", a.heading),
+                Some(state) => {
+                    let mark = if a.focused { "*" } else { "" };
+                    let title = if a.title.is_empty() { "" } else { " | " };
+                    let (heading, about) = (&a.heading, &a.about);
+                    let state = state.id();
+                    format!("{mark}{heading} \u{b7} {about}{title}{} {state}", a.title)
+                }
+            })
+            .collect();
         format!(
-            "sidebar width {} machines [{}] spaces [{}]",
+            "sidebar width {} machines [{}] spaces [{}] agents {} [{}] split {:?}",
             self.width,
             machines.join(", "),
-            spaces.join(", ")
+            spaces.join(", "),
+            self.sort.label(),
+            agents.join(", "),
+            self.split
         )
     }
 }
@@ -241,7 +358,35 @@ impl Window {
                         name: s.name,
                     })
                     .collect();
+                let focused = ws.focused_pane(self.core);
+                let agents: Vec<AgentRow> = ws
+                    .agents_list(self.core)
+                    .into_iter()
+                    .map(|row| match row {
+                        AgentsListRow::Heading(heading) => AgentRow {
+                            pane: heading.space.and_then(|space| ws.space_pane(space)),
+                            state: None,
+                            heading: heading.title,
+                            about: String::new(),
+                            title: String::new(),
+                            focused: false,
+                        },
+                        AgentsListRow::Agent(row) => AgentRow {
+                            pane: Some(row.pane),
+                            state: Some(row.agent.state),
+                            about: row.agent.subtitle(),
+                            heading: row.heading,
+                            title: row.title.unwrap_or_default(),
+                            focused: focused == Some(row.pane),
+                        },
+                    })
+                    .collect();
                 (
+                    (
+                        agents,
+                        ws.agents_sort(self.core),
+                        ws.sidebar_split(self.core),
+                    ),
                     ws.sidebar_look(),
                     ws.sidebar_width(self.core),
                     ws.machines(self.core),
@@ -256,8 +401,13 @@ impl Window {
         let bar = &mut st.sidebar;
         let active = |spaces: &[SpaceRow]| spaces.iter().find(|s| s.active).map(|s| s.id);
         let was_active = active(&bar.spaces);
+        let focused = |agents: &[AgentRow]| agents.iter().find(|a| a.focused).and_then(|a| a.pane);
+        let was_focused = focused(&bar.agents);
         match read {
-            Some((look, width, machines, spaces)) => {
+            Some(((agents, sort, split), look, width, machines, spaces)) => {
+                bar.agents = agents;
+                bar.sort = sort;
+                bar.split = split;
                 bar.look = Some(look);
                 bar.width = width;
                 bar.machines = machines;
@@ -267,6 +417,7 @@ impl Window {
                 bar.look = None;
                 bar.machines.clear();
                 bar.spaces.clear();
+                bar.agents.clear();
                 bar.hover = SidebarHit::None;
                 bar.pressed = SidebarHit::None;
                 bar.drag = None;
@@ -286,6 +437,14 @@ impl Window {
             && active(&st.sidebar.spaces) != was_active
         {
             st.sidebar.scroll = st.sidebar.layout.scroll_to_space(index);
+            st.relayout_chrome(self.kind);
+        }
+        // The same for the agent of another focused pane.
+        let now = st.sidebar.agents.iter().position(|a| a.focused);
+        if let Some(index) = now
+            && focused(&st.sidebar.agents) != was_focused
+        {
+            st.sidebar.agents_scroll = st.sidebar.layout.scroll_to_agent(index);
             st.relayout_chrome(self.kind);
         }
         let text = logs.then(|| st.sidebar.describe());
@@ -325,6 +484,9 @@ impl Window {
                 SidebarHit::Edge => Some(Drag::Width {
                     grab: x - bar.layout.separator.x,
                 }),
+                SidebarHit::Divider => Some(Drag::Divider {
+                    grab: y - bar.layout.divider.y,
+                }),
                 SidebarHit::Space(i) => bar.spaces.get(i).map(|row| Drag::Space {
                     space: row.id,
                     start: (x, y),
@@ -348,6 +510,13 @@ impl Window {
                 let width = SidebarLayout::width_at(x - grab, scale);
                 let changed = self.app.ws().set_sidebar_width(self.core, width);
                 if changed {
+                    self.sidebar_changed();
+                }
+            }
+            Some(Drag::Divider { grab }) => {
+                // `grab` has the height of the chrome in it.
+                let share = self.state.borrow().sidebar.layout.split_at(y - grab);
+                if self.app.ws().set_sidebar_split(self.core, Some(share)) {
                     self.sidebar_changed();
                 }
             }
@@ -414,8 +583,8 @@ impl Window {
     /// The left button came up at client point (x, y) after `press`.
     pub(super) fn sidebar_release(&self, press: Press, x: f32, y: f32) {
         match press.drag {
-            // The core has the width since the last move.
-            Some(Drag::Width { .. }) => {}
+            // The core has the width or the place since the last move.
+            Some(Drag::Width { .. } | Drag::Divider { .. }) => {}
             Some(Drag::Space {
                 space,
                 to: Some(to),
@@ -451,7 +620,17 @@ impl Window {
                     }
                 }
             }
+            SidebarHit::Agent(i) => {
+                let pane = {
+                    let st = self.state.borrow();
+                    st.sidebar.agents.get(i).and_then(|row| row.pane)
+                };
+                if let Some(pane) = pane {
+                    self.app.ws().activate_pane(pane);
+                }
+            }
             SidebarHit::NewSpace => return self.perform("new_space", None),
+            SidebarHit::Sort => return self.perform("toggle_agents_sort", None),
             _ => return,
         }
         self.app.pump();
@@ -462,17 +641,24 @@ impl Window {
         st.sidebar.spaces.get(index).map(|s| s.id)
     }
 
-    /// Scroll the lists by `delta` of a wheel message when client point (x, y) is over the
+    /// Scroll the list there by `delta` of a wheel message when client point (x, y) is over the
     /// sidebar. Returns whether it is.
     pub(super) fn sidebar_wheel(&self, x: f32, y: f32, delta: i16, horizontal: bool) -> bool {
         if self.sidebar_hit(x, y) == SidebarHit::None {
             return false;
         }
+        let y_in_content = y - self.state.borrow().chrome.height();
         if !horizontal {
             let rows = (self.state.borrow().size.1 / 16).clamp(1, 1000) as u16;
             let lines = input::wheel_lines_per_notch(rows) as f32;
             let mut st = self.state.borrow_mut();
-            st.sidebar.scroll -= f32::from(delta) / 120.0 * lines * st.sidebar.layout.row_height;
+            let bar = &mut st.sidebar;
+            let distance = f32::from(delta) / 120.0 * lines * bar.layout.row_height;
+            if y_in_content < bar.layout.divider.y {
+                bar.scroll -= distance;
+            } else {
+                bar.agents_scroll -= distance;
+            }
             st.relayout_chrome(self.kind);
             drop(st);
             self.sidebar_hover(x, y);
@@ -681,6 +867,20 @@ impl Window {
                     let at = middle(st.sidebar.look.as_ref().map(|_| &layout.new_space))?;
                     (at, at)
                 }
+                "sort" => {
+                    let at = middle(st.sidebar.look.as_ref().map(|_| &layout.sort))?;
+                    (at, at)
+                }
+                "agent" => {
+                    let place = layout.agents.get(row(rest)?);
+                    let at = middle(place.map(|place| &place.rect))?;
+                    (at, at)
+                }
+                "split" => {
+                    let down: f32 = rest.parse().map_err(|_| "expected a distance")?;
+                    let from = middle(st.sidebar.look.as_ref().map(|_| &layout.divider))?;
+                    (from, (from.0, from.1 + st.scale().px(down)))
+                }
                 "move" => {
                     let (a, b) = rest.split_once(' ').ok_or("expected two rows")?;
                     (
@@ -702,7 +902,11 @@ impl Window {
                     self.move_tab_to(tab, space);
                     return Ok(());
                 }
-                _ => return Err("expected space, machine, new, move, width or tab"),
+                _ => {
+                    return Err(
+                        "expected space, machine, agent, new, sort, move, width, split or tab",
+                    );
+                }
             };
             let top = st.chrome.height();
             ((from.0, from.1 + top), (to.0, to.1 + top))
