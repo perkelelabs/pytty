@@ -319,6 +319,12 @@ final class AppModel {
         core.poll()
     }
 
+    func setFavorite(_ tab: Core.Tab, _ favorite: Bool) {
+        guard let core else { return }
+        if pytty_app_set_tab_favorite(core.handle, tab.id, favorite) { needsRefresh = true }
+        core.poll()
+    }
+
     func rename(_ tab: Core.Tab, to title: String) {
         guard let core else { return }
         if pytty_app_set_tab_title(core.handle, tab.id, title) { needsRefresh = true }
@@ -406,7 +412,6 @@ final class AppModel {
 
     /// A phone starts with the conversation: the terminal of an agent is hard to read there.
     func updateReading(_ view: TerminalView) {
-        if view.isPreview, view.reading == nil { return }
         let agent = readAgent(view.pane)
         let chosen = choiceKey(view.pane).flatMap { UserDefaults.standard.object(forKey: $0) as? Bool } ?? choices[view.pane]
         view.read(chosen ?? (UIDevice.current.userInterfaceIdiom == .phone) ? agent : nil)
@@ -691,8 +696,15 @@ final class AppModel {
                 case "new-space": newSpace(on: parts[1])
                 case "machine": machines.first { $0.name == parts[1] }.map(select)
                 case "space": spaces.first { $0.name == parts[1] }.map(select)
-                case "tab": Int(parts[1]).map { tabs[$0] }.map { select($0, in: activeSpace!) }
+                case "tab":
+                    // `last`, or an index.
+                    let index = Int(parts[1]) ?? tabs.count - 1
+                    if let space = activeSpace, tabs.indices.contains(index) { select(tabs[index], in: space) }
                 case "close-tab": activeTab.map(close)
+                case "favorite": activeTab.map { setFavorite($0, !$0.isFavorite) }
+                case "talk": view?.reading?.toggleTalk()
+                case "heard": view?.reading?.pretend(parts[1])
+                case "quote": view?.reading?.quote(parts[1])
                 case "move-tab":
                     if let tab = activeTab, let machine = machines.first(where: { $0.name == parts[1] }) { move(tab, to: machine, space: nil) }
                 case "keyboard":

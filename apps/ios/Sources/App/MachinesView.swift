@@ -18,13 +18,19 @@ struct MachinesView: View {
         NavigationStack {
             ScrollViewReader { reader in
                 List {
+                    let favorites = model.spaces.flatMap { space in space.tabs.filter(\.isFavorite).map { Favorite(tab: $0, space: space) } }
+                    if !favorites.isEmpty {
+                        Section("Favorites") {
+                            ForEach(favorites) { row($0.tab, in: $0.space, isFavorite: true) }
+                        }
+                    }
                     ForEach(model.machines) { machine in
                         Section {
                             let spaces = model.spaces.filter { $0.machine == machine.id }
                             ForEach(spaces) { space in
                                 row(space)
                                 if isOpen(space) {
-                                    ForEach(model.sorted(space)) { row($0, in: space) }
+                                    ForEach(model.sorted(space)) { row($0, in: space).id($0.id) }
                                 }
                             }
                             if spaces.isEmpty {
@@ -50,7 +56,11 @@ struct MachinesView: View {
                     #endif
                 }
                 .listSectionSpacing(.compact)
-                .onAppear { reader.scrollTo(model.activeTab?.id, anchor: .center) }
+                .onAppear {
+                    // The favorites are at the top.
+                    guard !model.spaces.contains(where: { $0.tabs.contains(where: \.isFavorite) }) else { return }
+                    reader.scrollTo(model.activeTab?.id, anchor: .center)
+                }
             }
             .navigationTitle("Machines")
             .navigationBarTitleDisplayMode(isSheet ? .inline : .large)
@@ -137,22 +147,38 @@ struct MachinesView: View {
         }
     }
 
-    private func row(_ tab: Core.Tab, in space: Core.Space) -> some View {
+    /// The same tab is also in its space.
+    private struct Favorite: Identifiable {
+        let tab: Core.Tab
+        let space: Core.Space
+        var id: String { "favorite-\(tab.id)" }
+    }
+
+    /// `isFavorite`: among the favorites, with its machine and its space.
+    private func row(_ tab: Core.Tab, in space: Core.Space, isFavorite: Bool = false) -> some View {
+        let machine = model.machines.first { $0.id == space.machine }?.name ?? space.machine
+        let place = isFavorite ? "\(machine) · \(space.name)" : nil
         let isActive = tab.id == model.activeTab?.id
         let agent = model.agents[tab.id]
         return Button { go { model.select(tab, in: space) } } label: {
             HStack(spacing: 12) {
                 if let agent {
                     AgentIcon(state: agent.state).frame(width: 22)
-                    AgentText(tab: tab, number: (space.tabs.firstIndex { $0.id == tab.id } ?? 0) + 1, agent: agent)
+                    AgentText(tab: tab, number: (space.tabs.firstIndex { $0.id == tab.id } ?? 0) + 1, agent: agent, space: place)
                 } else {
                     Image(systemName: "terminal").foregroundStyle(isActive ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary)).frame(width: 22)
-                    Text(tab.title.isEmpty ? "Terminal" : tab.title).lineLimit(1).truncationMode(.middle)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(tab.title.isEmpty ? "Terminal" : tab.title).lineLimit(1).truncationMode(.middle)
+                        if let place { Text(place).font(.footnote).foregroundStyle(.secondary).lineLimit(1) }
+                    }
                 }
                 Spacer(minLength: 0)
+                if tab.isFavorite, !isFavorite {
+                    Image(systemName: "star.fill").font(.footnote).foregroundStyle(.yellow).accessibilityLabel("Favorite")
+                }
                 if isActive { Image(systemName: "checkmark").foregroundStyle(.tint).fontWeight(.semibold) }
             }
-            .padding(.leading, 24)
+            .padding(.leading, isFavorite ? 0 : 24)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
@@ -165,7 +191,12 @@ struct MachinesView: View {
         }
         // It asks nothing, so a long swipe alone must not close it.
         .swipeActions(allowsFullSwipe: false) { Button("Close", systemImage: "xmark", role: .destructive) { model.close(tab) }.tint(.red) }
-        .id(tab.id)
+        .swipeActions(edge: .leading) {
+            Button(tab.isFavorite ? "Remove" : "Favorite", systemImage: tab.isFavorite ? "star.slash" : "star") {
+                model.setFavorite(tab, !tab.isFavorite)
+            }
+            .tint(.yellow)
+        }
     }
 }
 
@@ -174,11 +205,13 @@ private struct AgentText: View {
     let tab: Core.Tab
     let number: Int
     let agent: Core.Agent
+    /// The machine and the space, for a favorite.
+    var space: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title).lineLimit(2).fontWeight(agent.needsUser ? .semibold : .regular)
-            Text("\(place) · \(agent.program)").font(.footnote).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+            Text("\(space ?? place) · \(agent.program)").font(.footnote).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel([title, agent.stateText, agent.program].compactMap(\.self).joined(separator: ", "))
@@ -365,6 +398,9 @@ struct TabMenu: View {
         let count = space.tabs.count
         let otherSpaces = model.spaces.filter {
             $0.machine == space.machine && $0.id != space.id && model.canMove(tab, to: $0)
+        }
+        Button(tab.isFavorite ? "Remove from Favorites" : "Add to Favorites", systemImage: tab.isFavorite ? "star.slash" : "star") {
+            model.setFavorite(tab, !tab.isFavorite)
         }
         Button("Rename Tab", systemImage: "pencil") { onRename(tab) }
         if let index, count > 1 {

@@ -153,7 +153,9 @@ final class TerminalView: UIView, UIGestureRecognizerDelegate, UIEditMenuInterac
 
     private func readingShows() {
         reading?.isHidden = reading?.isSure == false
-        reading?.isLive = !isPreview
+        // Also the pages next to that of the user: a swipe shows them at once.
+        reading?.isLive = true
+        reading?.isInFront = !isPreview
         reading?.accessibilityElementsHidden = isPreview
         let nowReading = isReading
         isAccessibilityElement = !isPreview && !nowReading

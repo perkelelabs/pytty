@@ -157,7 +157,9 @@ password manager, background image, cursor guide, session archives, OSC 1337 Set
 
 ## Deliberately out
 
-- AI chat / AI orchestration / companion relays: none, not even as an opt-out.
+- AI chat / AI orchestration / companion relays: none, not even as an opt-out. *Talk* of the iPhone app
+  reads the messages of the agent that the user runs aloud, and types what the user says into its message, with the
+  voice and the dictation of iOS on the device. It asks no model and answers nothing itself.
 - Embedded web browser, Touch Bar, Toolbelt bloat, Python runtime
 
 ## Designed-out iTerm2 problems

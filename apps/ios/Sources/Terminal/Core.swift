@@ -199,6 +199,7 @@ final class Core {
         /// The phone shows one pane of a tab: the focused one.
         var pane: UInt64
         var panes: [UInt64]
+        var isFavorite = false
     }
 
     struct Space: Identifiable, Equatable {
@@ -252,7 +253,8 @@ final class Core {
 
     private static func tab(_ tab: PyTTYTabSnapshot) -> Tab {
         Tab(id: tab.id, title: String(cString: tab.title), pane: tab.focused_pane,
-            panes: UnsafeBufferPointer(start: tab.nodes, count: tab.node_count).map(\.pane).filter { $0 != 0 })
+            panes: UnsafeBufferPointer(start: tab.nodes, count: tab.node_count).map(\.pane).filter { $0 != 0 },
+            isFavorite: tab.favorite)
     }
 
     /// The agent of a tab: of several, the first one of the list.

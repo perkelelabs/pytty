@@ -65,7 +65,7 @@ final class MachinesTests: XCTestCase {
         let space = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Space 1'")).firstMatch
         XCTAssert(space.waitForExistence(timeout: 20), "the new space")
         space.tap()
-        XCTAssert(row("Moved here").waitForExistence(timeout: 20), "the tab on the other machine")
+        XCTAssert(label("Moved here").waitForExistence(timeout: 20), "the tab on the other machine")
         driver.wait(1)
         driver.shot("moved")
     }
@@ -96,5 +96,99 @@ final class MachinesTests: XCTestCase {
         driver.wait(1)
         driver.shot("pulled-terminal")
         XCTAssertFalse(keyboard.exists, "a finger from the terminal pulls the keyboard down")
+    }
+
+    private var field: XCUIElement { app.textViews["Message to Claude"].firstMatch }
+
+    private func part(_ text: String) -> XCUIElement {
+        app.webViews.firstMatch.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
+    }
+
+    /// Starts again with `steps` in the space of the other machine, on its last tab: the false agent.
+    private func launchConversation(_ steps: String = "") {
+        app.terminate()
+        app.launchEnvironment["PYTTY_STEPS"] = "wait:5\nmachine:x\ntab:last\n" + steps
+        app.launch()
+        driver.wait(7)
+        XCTAssert(part("two litres").waitForExistence(timeout: 20), "the conversation")
+    }
+
+    func testFavorites() {
+        app.buttons["Machines and Spaces"].firstMatch.tap()
+        driver.wait(1)
+        row("Fix the sidebar").press(forDuration: 1.2)
+        driver.wait(1)
+        driver.shot("favorite-menu")
+        app.buttons["Add to Favorites"].firstMatch.tap()
+        driver.wait(1)
+        app.buttons["Done"].firstMatch.tap()
+        driver.wait(1)
+        app.buttons["Machines and Spaces"].firstMatch.tap()
+        XCTAssert(app.staticTexts["Favorites"].waitForExistence(timeout: 5))
+        driver.wait(1)
+        driver.shot("favorites")
+        row("Fix the sidebar").tap()
+        driver.wait(1)
+        driver.shot("favorite-tab-bar")
+        app.buttons["Machines and Spaces"].firstMatch.tap()
+        driver.wait(1)
+        row("Fix the sidebar").swipeRight()
+        driver.wait(1)
+        driver.shot("favorite-swipe")
+        if app.buttons["Remove"].firstMatch.exists { app.buttons["Remove"].firstMatch.tap() }
+        driver.wait(2)
+        XCTAssertFalse(app.staticTexts["Favorites"].exists, "no favorites, no section")
+    }
+
+    func testTapTheTabForSearch() {
+        launchConversation()
+        let active = app.buttons.matching(NSPredicate(format: "selected == true")).firstMatch
+        active.press(forDuration: 1.2)
+        driver.wait(1)
+        driver.shot("tab-long-press")
+        XCTAssert(app.buttons["Rename Tab"].exists, "a long press still has the menu")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)).tap()
+        driver.wait(1)
+        active.tap()
+        driver.wait(1.5)
+        driver.shot("tab-search")
+        XCTAssert(app.searchFields.firstMatch.exists || app.textFields.firstMatch.exists, "one tap opens the search")
+    }
+
+    func testReplyAndTalk() {
+        launchConversation()
+        driver.shot("conversation")
+        part("two litres").press(forDuration: 1.2)
+        driver.wait(1.5)
+        driver.shot("selection-menu")
+        let reply = app.menuItems["Reply"].firstMatch.exists ? app.menuItems["Reply"].firstMatch : app.buttons["Reply"].firstMatch
+        XCTAssert(reply.exists, "the selection has Reply")
+        if reply.exists { reply.tap() }
+        driver.wait(1.5)
+        driver.shot("quoted")
+        XCTAssert((field.value as? String ?? "").hasPrefix("> "), "the quote is in the message")
+
+        launchConversation("wait:6\ntalk\nwait:4\nheard:How are the beans\nwait:14\nheard:ask\nwait:9\nheard:three\nwait:60")
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let allow = springboard.buttons["Allow"].firstMatch
+        if allow.waitForExistence(timeout: 8) { driver.shot("microphone"); allow.tap() }
+        XCTAssert(part("You said: How are the beans").waitForExistence(timeout: 20), "a silence sends what the user said")
+        for number in 1...9 {
+            driver.wait(3)
+            driver.shot("talk-\(number)")
+        }
+        XCTAssert(part("You chose: No").exists, "the number of an answer chooses it")
+    }
+
+    /// The page beside that of the user has its conversation before the swipe.
+    func testNextConversationIsReady() {
+        launchConversation()
+        app.webViews.firstMatch.swipeRight()
+        driver.wait(1.5)
+        driver.shot("beside")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.3))
+            .press(forDuration: 0, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.3)))
+        driver.shot("swiped")
+        XCTAssert(part("two litres").waitForExistence(timeout: 2))
     }
 }
