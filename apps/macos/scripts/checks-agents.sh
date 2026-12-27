@@ -381,6 +381,53 @@ STEPS
   echo "checks: sidebar divider (gap, drag, reset, restore, drop guard) ok"
 }
 
+# The tab of an agent row moves to a space with a drag of the row and with its menu, also when
+# the tab is in a space that does not show; a drop on its own space moves nothing.
+check agents agents-move
+check_agents_move() {
+  rm -rf "$PYTTY_STATE_DIR" "$tmp"/am*
+  printf '[hotkey]\nanimation_ms = 0\n[sidebar]\nagents_scope = "all"\nagents_sort = "priority"\n' > "$PYTTY_CONFIG"
+  agents_files
+  "$here/smoke.sh" - <<STEPS
+until:prompt
+core:toggle_sidebar
+core:new_tab
+until:tabs:2
+until:prompt
+type:printf '\033]0;codex-b\007\033]7501;state=blocked:app=codex\033\\\\'; sleep 600
+enter
+until:agents:1
+wait:0.3
+agentmenu:1:$tmp/am-one.txt
+core:new_space
+wait:0.5
+until:prompt
+agentmenu:1:$tmp/am-two.txt
+layout:$tmp/am.txt
+agentdrag:1:1
+wait:0.5
+layout:$tmp/am.txt
+agentdrag:1:2
+wait:0.6
+layout:$tmp/am.txt
+agentpick:1:Move to Space > 1
+agentmenu:1:$tmp/am-back.txt
+wait:0.6
+layout:$tmp/am.txt
+quit
+STEPS
+  am() { block "$tmp/am.txt" "$1" | grep '^  spaces '; }
+  grep -qx 'Move to Space > Needs 2 or more spaces (disabled)' "$tmp/am-one.txt" \
+    || fail "agents-move: the menu with one space: $(cat "$tmp/am-one.txt")"
+  grep -q '^Move to Space > 2 ' "$tmp/am-two.txt" && [[ $(wc -l < "$tmp/am-two.txt") -eq 1 ]] \
+    || fail "agents-move: the menu with two spaces: $(cat "$tmp/am-two.txt")"
+  am 1 | grep -q ':\[1, 2\] .*:\[3\] shown' || fail "agents-move: the start: $(am 1)"
+  [[ $(am 2) == "$(am 1)" ]] || fail "agents-move: a drop on its own space moved the tab: $(am 2)"
+  am 3 | grep -q ':\[1\] .*:\[3, 2\] shown' || fail "agents-move: the drag did not move the tab: $(am 3)"
+  am 4 | grep -q ':\[1, 2\] .*:\[3\] shown' || fail "agents-move: the menu did not move the tab: $(am 4) ($(cat "$tmp/am-back.txt"))"
+  echo "checks: an agent row moves its tab to a space ok"
+}
+
 # Sort label, View menu item, heading click and Show Spaces button (issue 54).
 check agents sidebar-sort-and-button
 check_sidebar_sort_and_button() {

@@ -163,7 +163,7 @@ config. The Swift side mirrors it and does platform work only:
   release beside the rows changes nothing. A native tab dragged from a tab bar onto a visible
   space row (same window or another window) highlights the row when
   `pytty_app_move_tab_to_space_unavailable` allows it and moves the tab there on drop
-  (`pytty_app_move_tab_to_space`).
+  (`pytty_app_move_tab_to_space`). A drag of an agent row does the same with the tab of the row.
 - **Agents list** (ADR 0031): the rows of `pytty_app_agents_list` for the window (or `no
   agents` in `dim`), with a flat borderless sort button (`grouped` or `priority`,
   `pytty_agents_sort_label(pytty_app_agents_sort)`) at the right of the `agents` heading that
@@ -197,7 +197,9 @@ config. The Swift side mirrors it and does platform work only:
   labels) as the space on screen. A click (or VoiceOver's press)
   ends navigation mode, then calls `pytty_app_activate_pane`: the space and the tab of the
   pane show, the pane gets the focus, and the core sends `ACTIVATE_WINDOW` for another
-  window or the hidden hotkey panel. The rows are read only while the sidebar shows, and
+  window or the hidden hotkey panel. The right-click menu of an agent row has "Move to Space"
+  with the other spaces of this window on the machine of the tab, or one dimmed item with the
+  reason; a heading row and a pinned pane, which is in no tab, have no menu. The rows are read only while the sidebar shows, and
   again only when `pytty_app_agent_panes_revision` changed; a row sets each label and its
   tooltip only when they changed (the revision changes at each title change, and Claude Code
   animates its title while it works). The worker of the core finds a new program with no

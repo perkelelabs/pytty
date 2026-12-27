@@ -131,7 +131,8 @@ on macOS, Windows and Linux. Tiers drive milestone order (see [roadmap.md](roadm
   200 px); each window keeps its width after a restart.
   A drag of a row or Move Up and Move Down change the order of the spaces. A tab moves to
   another space with Move Tab to Space, by dragging a tab onto a space row (Linux and macOS),
-  with "Move to Space" in the context menu of a tab or of an agent row (Linux), or with "Move Tab Here" in a space
+  with "Move to Space" in the context menu of a tab (Linux) or of an agent row (Linux and macOS), by dragging an agent row
+  onto a space row (Linux and macOS), or with "Move Tab Here" in a space
   row's context menu (macOS).
   On Linux and macOS, a machines list above the spaces shows this computer and the other machines of
   `[[hosts]]` that run `tyttyy`. Each machine has its own spaces, and new tabs start on the

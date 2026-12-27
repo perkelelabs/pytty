@@ -21,6 +21,11 @@ final class SidebarView: NSView {
     var menuOfRow: ((Int) -> NSMenu?)?
     /// A click on the sort label at the right of the `agents` heading.
     var onToggleSort: (() -> Void)?
+    /// The menu of the row of this pane in the agents list.
+    var menuOfAgent: ((PaneID) -> NSMenu?)?
+    /// Whether the tab of an agent row can move to a space, and a drop of the row on it.
+    var canMoveAgent: ((PaneID, UInt64) -> Bool)?
+    var onMoveAgent: ((PaneID, UInt64) -> Void)?
     /// The divider grip was dragged to a share in parts of 1000.
     var onDragDivider: ((UInt32) -> Void)?
     /// A double click on the divider grip resets it to the default place.
@@ -434,7 +439,11 @@ final class SidebarView: NSView {
         guard let press else { return }
         if !dragging, hypot(point.x - press.at.x, point.y - press.at.y) < Self.dragDistance { return }
         dragging = true
-        // Only a space row moves.
+        if case .agent(let pane)? = press.item {
+            setTabDropTarget(agentDropSpace(pane, at: point))
+            return
+        }
+        // Of the other rows, only a space row moves.
         guard let from = rows.firstIndex(of: press.row) else { return }
         let target = index(at: point)
         for (index, row) in rows.enumerated() { row.isDropTarget = index == target && index != from }
@@ -446,11 +455,16 @@ final class SidebarView: NSView {
             dragging = false
             rows.forEach { $0.isDropTarget = false }
         }
+        // By the pane: an agent can change its state, and so the order of the rows, in the drag.
+        if dragging, case .agent(let pane)? = press?.item, let space = agentDropSpace(pane, at: point) {
+            onMoveAgent?(pane, space)
+            return
+        }
         // The list can change its order between the press and the release (`agents_sort`):
         // the row then shows another item, which the click does not take.
         guard let press, press.row.data?.item == press.item else { return }
         guard dragging, let from = rows.firstIndex(of: press.row) else {
-            // A click; an agent row, which does not move, also takes a release in it after a slip.
+            // A click; an agent row also takes a release in it after a slip.
             if !dragging || press.row.bounds.contains(press.row.convert(point, from: nil)) { activate(press.row) }
             return
         }
@@ -459,7 +473,13 @@ final class SidebarView: NSView {
     }
 
     func rowMenu(of row: SidebarListRow) -> NSMenu? {
-        rows.firstIndex(of: row).flatMap { menuOfRow?($0) }
+        if case .agent(let pane)? = row.data?.item { return menuOfAgent?(pane) }
+        return rows.firstIndex(of: row).flatMap { menuOfRow?($0) }
+    }
+
+    /// The space row under a point in window coordinates that takes the tab of `pane`.
+    private func agentDropSpace(_ pane: PaneID, at point: NSPoint) -> UInt64? {
+        space(at: point).flatMap { canMoveAgent?(pane, $0) == true ? $0 : nil }
     }
 
     /// The space row under a point in window coordinates, counting only rows inside the
@@ -474,13 +494,17 @@ final class SidebarView: NSView {
     /// the scroll view or beside the rows (used while dragging a native tab over the sidebar).
     func space(atScreenPoint point: NSPoint) -> UInt64? {
         guard let window, window.isVisible, !isHiddenOrHasHiddenAncestor else { return nil }
-        let inWindow = window.convertPoint(fromScreen: point)
-        guard let i = index(at: inWindow),
+        return space(at: window.convertPoint(fromScreen: point))
+    }
+
+    /// The same for a point in window coordinates.
+    private func space(at point: NSPoint) -> UInt64? {
+        guard let i = index(at: point),
               case .space(let id) = rows[i].data?.item else { return nil }
         return id
     }
 
-    /// Highlights the space row that accepts a dragged native tab (nil clears the highlight).
+    /// Highlights the space row that accepts a dragged tab or agent row (nil clears the highlight).
     func setTabDropTarget(_ space: UInt64?) {
         let target = space.map(SidebarListRow.Item.space)
         for row in rows { row.isDropTarget = target != nil && row.data?.item == target }
