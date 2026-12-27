@@ -1123,7 +1123,7 @@ one. The copy goes through a short-lived session of the `tyttyy` connection
 `base64` on the machine. The answer is an event: `FilesReady { pane, text, confirm }` has the
 quoted paths with a space at the end, to paste as `DroppedPaths`, and `FilesFailed { pane,
 error }` typed nothing. `false` means that there is nothing to copy: use `dropped_paths`. The C
-ABI is `pytty_app_send_files` and `pytty_app_send_data`. Only the macOS app calls it now. A
+ABI is `pytty_app_send_files` and `pytty_app_send_data`. The macOS and Windows apps call it. A
 program behind an `ssh` that runs in a pane is not found: such a pane is on this computer.
 
 ```rust
