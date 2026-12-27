@@ -497,7 +497,7 @@ sidebar, so the rectangles of panes, dividers and title bars have its width in t
 - A tab dropped on a space row goes there (`move_tab_to_space`), also from another window.
   Only a row that takes the tab lights up.
 - A drag of an agent row onto a space row does the same with the tab of the agent. A picture
-  of the row follows the pointer in the sidebar and the row dims. The spaces that do not take
+  of the row follows below the pointer in the sidebar and the row dims. The spaces that do not take
   the tab (`move_tab_to_space_unavailable`) dim too, and over them the pointer is the
   not-allowed one. A drop in another window does nothing. A right-click on the row has
   "Move to Space" with the other spaces of the machine on screen, or one dimmed item with the reason.

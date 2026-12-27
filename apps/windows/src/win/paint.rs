@@ -1010,7 +1010,8 @@ pub fn sidebar(
     p.text("+", &fonts.centered, l.new_space, dim);
 
     for row in v.rows {
-        let background = if row.selected || row.target {
+        let lit = row.selected || row.target;
+        let background = if lit {
             selected
         } else if row.hovered {
             selected.with_alpha(0.5)
@@ -1022,7 +1023,7 @@ pub fn sidebar(
             let mark = Rect::new(row.rect.x, row.rect.y, s.px(3.0), row.rect.h);
             p.fill(mark, super::theme::accent());
         }
-        let dim = if row.selected && !row.dim {
+        let dim = if lit && !row.dim {
             solid(v.look.selected_foreground)
         } else {
             dim
@@ -1041,7 +1042,7 @@ pub fn sidebar(
             }
             name = Rect::new(name.x + width, name.y, name.w - width, name.h);
         }
-        let color = match (row.selected, row.dim) {
+        let color = match (lit, row.dim) {
             (_, true) => dim,
             (true, false) => solid(v.look.selected_foreground),
             (false, false) => text,

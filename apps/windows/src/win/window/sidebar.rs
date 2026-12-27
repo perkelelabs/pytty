@@ -80,12 +80,11 @@ enum Drag {
         start: (f32, f32),
         to: Option<usize>,
     },
-    /// The tab of an agent row, for a space row. `grab` is where the pointer holds the row.
+    /// The tab of an agent row, for a space row.
     Agent {
         pane: PaneId,
         tab: TabId,
         start: (f32, f32),
-        grab: (f32, f32),
         /// `None` until the pointer leaves the slop.
         moved: Option<AgentDrag>,
     },
@@ -271,11 +270,11 @@ impl Sidebar {
                     selected: row.active,
                     hovered: !dragging && self.hover == SidebarHit::Space(i),
                     target: target == Some(i),
-                    symbol: symbol(row.state, row.active),
+                    symbol: symbol(row.state, row.active || target == Some(i)),
                     number: Some(row.number),
                     name: &row.name,
                     word: "",
-                    dim: agent_drag.is_some_and(|(_, _, d)| d.refuse.contains(&row.id)),
+                    dim: agent_drag.is_some_and(|(_, d)| d.refuse.contains(&row.id)),
                 });
         let rows: Vec<SidebarRow<'_>> = machines.chain(spaces).collect();
         let agents: Vec<SidebarAgent<'_>> = self
@@ -296,13 +295,14 @@ impl Sidebar {
                     .is_some_and(|(pane, ..)| row.tab.is_some() && row.pane == Some(pane)),
             })
             .collect();
-        // A picture of the dragged row follows the pointer.
-        let dragged = agent_drag.and_then(|(_, grab, drag)| {
+        // A picture of the dragged row follows the pointer, below it: the space row at the
+        // pointer stays in sight.
+        let dragged = agent_drag.and_then(|(_, drag)| {
             let row = agents.iter().find(|row| row.dim)?;
-            let by = (
-                drag.at.0 - grab.0 - row.place.rect.x,
-                drag.at.1 - grab.1 - row.place.rect.y,
-            );
+            let rect = row.place.rect;
+            let x = (drag.at.0 + scale.px(8.0)).clamp(0.0, rect.w / 3.0);
+            let y = drag.at.1 + scale.px(14.0);
+            let by = (x - rect.x, y - rect.y);
             Some(SidebarAgent {
                 place: row.place.moved(by),
                 selected: true,
@@ -331,23 +331,21 @@ impl Sidebar {
         )
     }
 
-    /// A drag of an agent row that left the slop: its pane, where the pointer holds the row,
-    /// and where it is.
-    fn agent_drag(&self) -> Option<(PaneId, (f32, f32), &AgentDrag)> {
+    /// A drag of an agent row that left the slop: its pane, and where it is.
+    fn agent_drag(&self) -> Option<(PaneId, &AgentDrag)> {
         match &self.drag {
             Some(Drag::Agent {
                 pane,
-                grab,
                 moved: Some(moved),
                 ..
-            }) => Some((*pane, *grab, moved)),
+            }) => Some((*pane, moved)),
             _ => None,
         }
     }
 
     /// Whether a dragged agent row is over a space that does not take its tab.
     pub fn refuses_drop(&self) -> bool {
-        self.agent_drag().is_some_and(|(_, _, drag)| {
+        self.agent_drag().is_some_and(|(_, drag)| {
             matches!(self.layout.hit(drag.at.0, drag.at.1), SidebarHit::Space(i)
                 if self.spaces.get(i).is_some_and(|s| drag.refuse.contains(&s.id)))
         })
@@ -555,7 +553,6 @@ impl Window {
             // SAFETY: capture for our own window so a drag keeps reporting outside it.
             unsafe { SetCapture(self.hwnd()) };
             let mut st = self.state.borrow_mut();
-            let top = st.chrome.height();
             let bar = &mut st.sidebar;
             bar.pressed = hit;
             bar.drag = match hit {
@@ -570,20 +567,14 @@ impl Window {
                     start: (x, y),
                     to: None,
                 }),
-                SidebarHit::Agent(i) => {
-                    bar.agents
-                        .get(i)
-                        .zip(bar.layout.agents.get(i))
-                        .and_then(|(row, place)| {
-                            Some(Drag::Agent {
-                                pane: row.pane?,
-                                tab: row.tab?,
-                                start: (x, y),
-                                grab: (x - place.rect.x, y - top - place.rect.y),
-                                moved: None,
-                            })
-                        })
-                }
+                SidebarHit::Agent(i) => bar.agents.get(i).and_then(|row| {
+                    Some(Drag::Agent {
+                        pane: row.pane?,
+                        tab: row.tab?,
+                        start: (x, y),
+                        moved: None,
+                    })
+                }),
                 _ => None,
             };
         }
