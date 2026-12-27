@@ -10,6 +10,7 @@
 //! the workspace directly.
 
 mod activity;
+mod agent_icon;
 mod agents;
 mod broadcast;
 mod command_check;
@@ -28,6 +29,7 @@ mod send_files;
 mod servers;
 mod shared;
 mod sidebar_look;
+mod space_icon;
 mod space_name;
 mod spaces;
 mod tmux;
@@ -251,6 +253,7 @@ pub struct SpawnOptions {
 }
 
 pub use activity::{ActivityEntry, ActivityGroup};
+pub use agent_icon::AgentIcon;
 pub use agents::{AgentPane, AgentPaneRow, AgentPaneState, AgentsHeading, AgentsListRow};
 pub use broadcast::Broadcast;
 pub use insert_path::{
@@ -268,6 +271,7 @@ pub use restore::{
 pub use send_files::FileToSend;
 pub use servers::{ServerPick, ServerRow};
 pub use sidebar_look::{STATE_CONTRAST, SidebarLook};
+pub use space_icon::ProjectIcon;
 pub use spaces::{
     OpenedTab, SIDEBAR_SPLIT_MAX, SIDEBAR_SPLIT_MIN, SIDEBAR_WIDTH, SIDEBAR_WIDTH_MAX,
     SIDEBAR_WIDTH_MIN, SpaceSnapshot, WindowSpaces,
@@ -797,6 +801,7 @@ pub struct Workspace {
     /// Navigation mode, while it is on in a window (`navigate_sidebar`).
     navigation: Option<navigation::Navigation>,
     repository_names: space_name::RepositoryNames,
+    project_icons: space_icon::ProjectIcons,
     /// The frontend shows spaces ([`Workspace::set_shows_spaces`]).
     shows_spaces: bool,
     /// The frontend shows machines ([`Workspace::set_shows_machines`]).
@@ -913,6 +918,7 @@ impl Workspace {
             focus_history: Default::default(),
             navigation: None,
             repository_names: Default::default(),
+            project_icons: Default::default(),
             shows_spaces: false,
             shows_machines: false,
             own_machine: None,
@@ -4290,6 +4296,7 @@ impl Workspace {
         self.take_sent_files();
         self.take_installed_build();
         self.take_space_names();
+        self.take_project_icons();
         self.check_machine_links();
         self.take_tab_moves();
         self.show_new_sessions();

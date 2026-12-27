@@ -402,6 +402,35 @@ pub fn list_dir(path: &Path) -> io::Result<Vec<(OsString, PathKind)>> {
     list_dir_local(path)
 }
 
+/// The content of the file at `path` (absolute) as the programs in the terminals see it:
+/// inside a Flatpak sandbox the host agent reads it. Only of a regular file, and an error when
+/// it has more than `max` bytes. It waits for the disk (and the agent) as long as they take:
+/// call it on a worker thread.
+pub fn read_file(path: &Path, max: usize) -> io::Result<Vec<u8>> {
+    #[cfg(target_os = "linux")]
+    if let Some(content) = flatpak::read_file(path, max) {
+        return content;
+    }
+    read_file_local(path, max)
+}
+
+/// [`read_file`] as this process sees the file.
+pub(crate) fn read_file_local(path: &Path, max: usize) -> io::Result<Vec<u8>> {
+    // Before the open: an open of a FIFO waits for a writer.
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(io::Error::other("not a regular file"));
+    }
+    let mut content = Vec::new();
+    let limit = u64::try_from(max).unwrap_or(u64::MAX).saturating_add(1);
+    std::fs::File::open(path)?
+        .take(limit)
+        .read_to_end(&mut content)?;
+    if content.len() > max {
+        return Err(io::ErrorKind::FileTooLarge.into());
+    }
+    Ok(content)
+}
+
 /// [`list_dir`] as this process sees the folder.
 pub(crate) fn list_dir_local(path: &Path) -> io::Result<Vec<(OsString, PathKind)>> {
     let kind = |entry: &std::fs::DirEntry| match entry.file_type() {
