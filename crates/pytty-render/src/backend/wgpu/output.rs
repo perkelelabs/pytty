@@ -120,7 +120,7 @@ impl Output {
         }
     }
 
-    /// Bytes of the frames rendered into at `width` x `height`: the layer's two drawables, the
+    /// Bytes of the frames rendered into at `width` x `height`: the layer's drawables, the
     /// swap chain's buffers or the offscreen texture. Dmabufs count the buffers that exist,
     /// which can differ in size for a moment after a resize.
     pub fn bytes(&self, width: u32, height: u32) -> u64 {
