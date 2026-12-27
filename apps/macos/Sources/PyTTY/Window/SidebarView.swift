@@ -444,7 +444,11 @@ final class SidebarView: NSView {
         dragging = true
         if case .agent(let pane)? = press.item {
             let target = agentDropSpace(pane, at: point)
-            setTabDropTarget(target)
+            // All the spaces that take the tab show in the drag, that at the pointer the most.
+            for row in rows {
+                guard case .space(let id)? = row.data?.item else { continue }
+                row.drop = id == target ? .target : canMoveAgent?(pane, id) == true ? .takes : .refuses
+            }
             showAgentDrag(of: press.row, at: point)
             // A space that does not take the tab says so, too.
             (target == nil && space(at: point) != nil ? NSCursor.operationNotAllowed : .closedHand).set()
@@ -453,14 +457,14 @@ final class SidebarView: NSView {
         // Of the other rows, only a space row moves.
         guard let from = rows.firstIndex(of: press.row) else { return }
         let target = index(at: point)
-        for (index, row) in rows.enumerated() { row.isDropTarget = index == target && index != from }
+        for (index, row) in rows.enumerated() { row.drop = index == target && index != from ? .target : nil }
     }
 
     func released(_ row: SidebarListRow, at point: NSPoint) {
         defer {
             press = nil
             dragging = false
-            rows.forEach { $0.isDropTarget = false }
+            rows.forEach { $0.drop = nil }
             endAgentDrag()
         }
         // By the pane: an agent can change its state, and so the order of the rows, in the drag.
@@ -512,8 +516,8 @@ final class SidebarView: NSView {
     /// What a drag of an agent row shows (debug runs).
     var agentDragInfo: String {
         let dimmed = agentRows.indices.filter { agentRows[$0].alphaValue < 1 }.map { $0 + 1 }
-        let target = rows.indices.filter { rows[$0].isDropTarget }.map { $0 + 1 }
-        return "image \(dragImage != nil) dimmed \(dimmed) target \(target)"
+        func spaces(_ drop: SidebarListRow.Drop) -> [Int] { rows.indices.filter { rows[$0].drop == drop }.map { $0 + 1 } }
+        return "image \(dragImage != nil) dimmed \(dimmed) target \(spaces(.target)) takes \(spaces(.takes)) refuses \(spaces(.refuses))"
     }
 
     func rowMenu(of row: SidebarListRow) -> NSMenu? {
@@ -551,7 +555,7 @@ final class SidebarView: NSView {
     /// Highlights the space row that accepts a dragged tab or agent row (nil clears the highlight).
     func setTabDropTarget(_ space: UInt64?) {
         let target = space.map(SidebarListRow.Item.space)
-        for row in rows { row.isDropTarget = target != nil && row.data?.item == target }
+        for row in rows { row.drop = target != nil && row.data?.item == target ? .target : nil }
     }
 }
 
@@ -626,10 +630,27 @@ final class SidebarListRow: NSView {
     weak var list: SidebarView?
     private(set) var data: Data?
     private var look: SidebarLook?
-    /// Under the pointer of a space row drag.
-    var isDropTarget = false {
-        didSet { if oldValue != isDropTarget { needsDisplay = true } }
+    /// What a space row is in a drag.
+    enum Drop {
+        /// The drop goes here.
+        case target
+        /// Takes the dragged agent row, which is not over it.
+        case takes
+        /// Does not take it: its own space, a space of another machine.
+        case refuses
     }
+
+    var drop: Drop? {
+        didSet {
+            guard oldValue != drop else { return }
+            alphaValue = drop == .refuses ? 0.4 : 1
+            if let data { applyContent(data, old: data) }
+            needsDisplay = true
+        }
+    }
+
+    /// In a drag only the spaces that take the drop stand out, not the space on screen.
+    private var showsCurrent: Bool { data?.isCurrent == true && drop == nil }
 
     private let symbolLabel = NSTextField(labelWithString: "")
     private let numberLabel = NSTextField(labelWithString: "")
@@ -701,8 +722,10 @@ final class SidebarListRow: NSView {
     }
 
     private func applyContent(_ data: Data, old: Data?) {
-        let fg = data.isCurrent ? (look?.selectedForeground ?? .labelColor) : (look?.foreground ?? .labelColor)
-        let dim = data.isCurrent ? (look?.selectedForeground ?? .secondaryLabelColor) : (look?.dim ?? .secondaryLabelColor)
+        let onFill: NSColor? = drop == .target ? .alternateSelectedControlTextColor
+            : showsCurrent ? look?.selectedForeground : nil
+        let fg = onFill ?? look?.foreground ?? .labelColor
+        let dim = onFill ?? look?.dim ?? .secondaryLabelColor
         let font = look?.font ?? .monospacedSystemFont(ofSize: 13, weight: .regular)
         let boldFont = look?.boldFont ?? .monospacedSystemFont(ofSize: 13, weight: .bold)
         let secFont = look?.secondaryFont
@@ -1038,12 +1061,12 @@ final class SidebarListRow: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        if data?.isCurrent == true {
+        if showsCurrent {
             (look?.selected ?? .unemphasizedSelectedContentBackgroundColor).setFill()
             bounds.fill()
         }
-        if isDropTarget {
-            NSColor.controlAccentColor.withAlphaComponent(0.3).setFill()
+        if drop == .target || drop == .takes {
+            NSColor.controlAccentColor.withAlphaComponent(drop == .target ? 1 : 0.3).setFill()
             bounds.fill()
         }
         if data?.isSelected == true {

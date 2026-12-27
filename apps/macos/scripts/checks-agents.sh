@@ -407,6 +407,9 @@ layout:$tmp/am.txt
 agentdrag:1:1
 wait:0.5
 layout:$tmp/am.txt
+agenthold:1:1
+agentdraginfo:$tmp/am-own.txt
+snapshot:$tmp/am-own.png
 agenthold:1:2
 agentdraginfo:$tmp/am-hold.txt
 snapshot:$tmp/am-hold.png
@@ -427,9 +430,11 @@ STEPS
     || fail "agents-move: the menu with two spaces: $(cat "$tmp/am-two.txt")"
   am 1 | grep -q ':\[1, 2\] .*:\[3\] shown' || fail "agents-move: the start: $(am 1)"
   [[ $(am 2) == "$(am 1)" ]] || fail "agents-move: a drop on its own space moved the tab: $(am 2)"
-  grep -qx 'image true dimmed \[1\] target \[2\]' "$tmp/am-hold.txt" \
+  grep -qx 'image true dimmed \[1\] target \[\] takes \[2\] refuses \[1\]' "$tmp/am-own.txt" \
+    || fail "agents-move: the drag does not show the spaces that take the tab: $(cat "$tmp/am-own.txt")"
+  grep -qx 'image true dimmed \[1\] target \[2\] takes \[\] refuses \[1\]' "$tmp/am-hold.txt" \
     || fail "agents-move: the drag does not show: $(cat "$tmp/am-hold.txt")"
-  grep -qx 'image false dimmed \[\] target \[\]' "$tmp/am-dropped.txt" \
+  grep -qx 'image false dimmed \[\] target \[\] takes \[\] refuses \[\]' "$tmp/am-dropped.txt" \
     || fail "agents-move: the drag still shows after the drop: $(cat "$tmp/am-dropped.txt")"
   am 3 | grep -q ':\[1\] .*:\[3, 2\] shown' || fail "agents-move: the drag did not move the tab: $(am 3)"
   am 4 | grep -q ':\[1, 2\] .*:\[3\] shown' || fail "agents-move: the menu did not move the tab: $(am 4) ($(cat "$tmp/am-back.txt"))"
