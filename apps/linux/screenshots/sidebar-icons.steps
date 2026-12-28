@@ -1,0 +1,46 @@
+# The icons of the sidebar: the favicon of the project of a space (an SVG file, a PNG file with
+# the name favicon.ico in a folder of an app, none for a space with no project), and the icon of
+# the program of each agent row. Look at sidebar-icons-*.png. A favicon that comes later than
+# the space shows with no other event.
+exec mkdir -p ~/bin ~/shop/.git ~/shop/public ~/dashboard/.git ~/dashboard/apps/web/public ~/notes
+exec for p in claude codex agy pi opencode; do cp "$(command -v sleep)" ~/bin/$p; done
+exec printf '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#2f9e6e"/><path d="M8 22 L16 8 L24 22 Z" fill="#fff"/></svg>' > ~/shop/public/favicon.svg
+exec magick -size 128x128 xc:none -fill '#e0457b' -draw 'circle 64,64 64,4' -fill white -draw 'rectangle 44,44 84,84' png:$HOME/dashboard/apps/web/public/favicon.ico
+type PS1='$ '; cd ~/shop\n
+type clear; echo shop; ~/bin/claude 600\n
+do new_tab
+type PS1='$ '; cd ~/shop\n
+type clear; ~/bin/codex 600\n
+do new_tab
+type PS1='$ '; cd ~/shop\n
+type clear; ~/bin/agy 600\n
+do new_tab
+type PS1='$ '; cd ~/shop\n
+type clear; ~/bin/pi 600\n
+do new_tab
+type PS1='$ '; cd ~/shop\n
+type clear; ~/bin/opencode 600\n
+do new_tab
+type PS1='$ '; cd ~/shop\n
+type clear; printf '\\e]0;Fix the login page\\e\\\\\\e]7501;state=blocked:app=helper\\e\\\\'; sleep 600\n
+do new_space
+type PS1='$ '; cd ~/dashboard\n
+type clear; echo dashboard\n
+expect dashboard
+do new_space
+type PS1='$ '; cd ~/notes\n
+type clear; echo notes\n
+expect notes
+do select_space:1
+exec sleep 3
+sidebar names [1 shop (blocked)]|2 dashboard|3 notes
+shot grouped
+do toggle_agents_sort
+shot priority
+# A tab of another project: the space has no one icon.
+do new_tab
+type PS1='$ '; cd ~/notes\n
+type clear; echo mixed\n
+expect mixed
+exec sleep 2
+shot mixed

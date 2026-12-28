@@ -203,6 +203,7 @@ final class TerminalView: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        renderer.setShown(window != nil)
         guard window != nil else { return }
         // NSView.displayLink (macOS 14+) follows whichever screen the view is on; it fires
         // on the render thread's run loop.

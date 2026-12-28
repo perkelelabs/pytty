@@ -93,6 +93,8 @@ Rules:
 | `set_tab_title(tab, Some(title))` | User-set tab title; `None` follows the focused pane again (its directory basename first, then its terminal title, e.g. `pytty: agy`). `tab_custom_title(tab)` reads the user-set title (`None` when automatic). |
 | `set_pane_reported_title(pane, Some(title))` | Per-pane dynamic title reported via IPC (`set-pane-title`), delegating to `Session::set_reported_title`; overrides the VT OSC title in `pane_title`, automatic tab titles, and the agents list until cleared (`None`), superseded by an OSC title, prompt mark, reset, or program exit. |
 | `move_pane(pane, target, dir) -> bool` | A pane dragged by its title bar and dropped on `target`: it moves to the `dir` side of `target`, sharing its space. `PaneRect::drop_side(x, y)` turns the pointer position into `dir` (the nearest side). Works across tabs and windows (`LayoutChanged` for both, `WindowClosed` for a window left empty); a tab left empty closes. A pinned pane moved this way is unpinned; `false` for the same pane, a pinned target and panes of a tmux client. |
+| `merge_tab(tab, target, dir) -> bool`, `can_merge_tab(tab, target) -> bool` | A tab becomes a split of another tab: all its panes move to the `dir` side of the pane `target` and keep their splits, the tab of `target` shows, and `tab` closes (also a space or a window left empty). `false` for a pane of the same tab, a pinned target, tmux, another machine, and a tab that moves to another machine. A drop target reads `can_merge_tab` first. |
+| `file_link(pane, cell) -> Option<FileLink>`, `run_file_link(pane, &link)`, `edit_file_link(pane, &link)` | The context menu of a file in a terminal, without the rules of `[[links.open]]`. `FileLink::run` is the command that runs the file: itself when the user can execute it, `bash` for another `.sh` or `.bash` file, else `None`. It runs in a split pane below that stays. The editor is `links.editor`, else `Event::OpenFile` for the default application. |
 | `set_split_ratio(split, ratio)` | Divider drag. `DividerRect::ratio_at(x, y)` converts a pointer position. Clamped to 0.05..0.95. |
 | `set_window_focused(window, focused)` | Forward native window focus (focus reports, hollow cursor). |
 | `close_pane(pane)`, `close_window(window)` | Close and hang up; emptied tabs and windows close too (`WindowClosed`). These never ask; the `close_*` actions and `quit` do (below). |
@@ -118,7 +120,7 @@ Rules:
 ```rust
 struct WindowSnapshot { id: WindowId, active_tab: usize, font_size: f32, pinned: Vec<PaneId>, tabs: Vec<TabSnapshot> }
 struct WindowSpaces { id: WindowId, active_space: usize, spaces: Vec<SpaceSnapshot> }
-struct SpaceSnapshot { id: SpaceId, machine: Option<String>, number: usize, name: String, custom_name: Option<String>, active_tab: usize, tabs: Vec<TabSnapshot> }
+struct SpaceSnapshot { id: SpaceId, machine: Option<String>, number: usize, name: String, custom_name: Option<String>, icon: Option<Arc<ProjectIcon>>, active_tab: usize, tabs: Vec<TabSnapshot> }
 struct TabSnapshot { id: TabId, title: String, focused: PaneId, zoomed: bool, zoomed_pane: Option<PaneId>, zoomed_split: Option<SplitId>, title_bars: bool, nodes: Vec<LayoutNode> }
 struct LayoutNode { parent: Option<u32>, kind: LayoutNodeKind }
 enum LayoutNodeKind {
@@ -126,6 +128,15 @@ enum LayoutNodeKind {
     Split { id: SplitId, axis: Axis, ratio: f32, first: u32, second: u32 },
 }
 ```
+
+`SpaceSnapshot::icon` is the favicon of the project of the space (`ProjectIcon::Svg`, the file,
+or `ProjectIcon::Pixels`, at most 64 by 64), when all its tabs are in one git repository that has
+one; a space of two projects or of another machine has none. A thread searches `favicon.svg`,
+`.png` and `.ico`, `icon.svg` and `.png` and `apple-touch-icon.png` in the repository and in
+the usual folders of web projects (`public`, `static`, `src/app`, `apps/*/public`...), 4 levels
+deep at most; the nearest one wins. The core keeps the answer for 5 minutes, and another icon
+changes `spaces_revision()`. The core decodes the pixels; an SVG file has the content that the
+repository gives it. Only a frontend with `set_shows_spaces(true)` gets icons.
 
 `nodes` is the split tree in pre-order: `nodes[0]` is the root, every split is followed by
 its first subtree, then its second; `first`/`second`/`parent` are indices into `nodes`.
@@ -708,6 +719,8 @@ with it) and colour scheme (makes it `theme.dark` or `theme.light`, per the sche
 background), so frontends only draw a native list. `subtitle` is a human category: `Pane`,
 `Tab`, `Window`, `View`, `Edit`, `Find`, `Terminal`, `Configuration`, `Application` for
 actions; `Profile`; `Colour scheme, dark/light (current)`; the tab's position and directory.
+A tab has one more row (id `pane:<id>`) for each pane of its splits that has no focus in it,
+with the title of that pane (`pane_tab_title`).
 The tab rows are the tabs of all spaces of all windows, also the tabs that a window does not
 show; `run_palette_item` shows the space of the tab. The position is `Tab 3`, then the name
 of the space when the window has two or more spaces (`Tab 3 of pytty`, with the number of
@@ -863,7 +876,7 @@ Agent go through it, and `pytty list --json` gives the agent program of each age
 ws.agents_list(window) -> Vec<AgentsListRow>  // Heading(AgentsHeading { window, space, title }) or Agent(row)
 ws.agent_panes(window) -> Vec<AgentPaneRow { pane, window, space, tab, heading, title, place, agent }>
 ws.agents_sort(window) -> AgentsSort
-ws.agent_pane(pane) -> Option<AgentPane { name, state, label }>
+ws.agent_pane(pane) -> Option<AgentPane { name, state, label }> // .icon() -> AgentIcon { id(), svg() }
 ws.pane_state(pane) -> Option<AgentPaneState>
 ws.space_state(window, space) -> Option<AgentPaneState>
 ws.agent_panes_revision() -> u64   // changes when the list can change
@@ -2471,7 +2484,7 @@ ws.move_entry(kind, from, to)?      // the entries between move by one
 - Triggers have `regex`, `action` (highlight, notify, send_text, set_user_var, mark), `color`,
   `text_color`, `text`, `var`, `instant` and `profile`; link rules have `name`, `regex`,
   `url` and `action` (select, url, email, file); the rules of Open Links
-  (`LinkOpen`) have `name`, `kind` (web, folder, image, file_line, file), `pattern`, `open`
+  (`LinkOpen`) have `name`, `kind` (web, folder, image, file_line, executable, file), `pattern`, `open`
   (program, window, tab, editor, file_manager, system) and `program`, which shows only for
   `open` program, window and tab. `LinkKind::from_value` turns the value of `kind` (`None`: the
   default `web`) into the kind for `link_programs`. `check_entry` does not look for the program:
@@ -2867,6 +2880,8 @@ it, each with its `PathKind` at the end of its links (`Missing` for a link to no
 the order of the file system and `MAX_LIST_ENTRIES` (100 000) at most; in Flatpak the host
 agent's `ListDir` request (`ErrorKind::Unsupported` from an agent before protocol 1.4). It
 waits for the disk and the agent with no limit: call it on a worker thread.
+`read_file(&Path, max) -> io::Result<Vec<u8>>` gives the content of a regular file of at most
+`max` bytes in the same way (the `ReadFile` request, protocol 1.11).
 `spawn_on_host(argv, failed)` starts a program outside the terminal: in Flatpak with `flatpak-spawn --host`, elsewhere as
 `spawn_detached` does. `failed` gets the reason, on another thread, when the program ends with an
 error in the first 3 s (not on Windows, where the exit status does not tell). The environment gets

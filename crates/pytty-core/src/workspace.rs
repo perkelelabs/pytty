@@ -10,6 +10,7 @@
 //! the workspace directly.
 
 mod activity;
+mod agent_icon;
 mod agents;
 mod broadcast;
 mod command_check;
@@ -28,6 +29,7 @@ mod send_files;
 mod servers;
 mod shared;
 mod sidebar_look;
+mod space_icon;
 mod space_name;
 mod spaces;
 mod tmux;
@@ -251,11 +253,13 @@ pub struct SpawnOptions {
 }
 
 pub use activity::{ActivityEntry, ActivityGroup};
+pub use agent_icon::AgentIcon;
 pub use agents::{AgentPane, AgentPaneRow, AgentPaneState, AgentsHeading, AgentsListRow};
 pub use broadcast::Broadcast;
 pub use insert_path::{
     InsertPath, MAX_PATH_ITEMS, PathCompletion, PathItem, PathItemKind, PathList,
 };
+pub use link_opening::FileLink;
 pub use machines::{MachineLink, MachineRow, OwnMachine};
 pub use move_machine::TabMoveState;
 pub use navigation::{SidebarItem, SidebarNavigation};
@@ -267,6 +271,7 @@ pub use restore::{
 pub use send_files::FileToSend;
 pub use servers::{ServerPick, ServerRow};
 pub use sidebar_look::{STATE_CONTRAST, SidebarLook};
+pub use space_icon::ProjectIcon;
 pub use spaces::{
     OpenedTab, SIDEBAR_SPLIT_MAX, SIDEBAR_SPLIT_MIN, SIDEBAR_WIDTH, SIDEBAR_WIDTH_MAX,
     SIDEBAR_WIDTH_MIN, SpaceSnapshot, WindowSpaces,
@@ -796,6 +801,7 @@ pub struct Workspace {
     /// Navigation mode, while it is on in a window (`navigate_sidebar`).
     navigation: Option<navigation::Navigation>,
     repository_names: space_name::RepositoryNames,
+    project_icons: space_icon::ProjectIcons,
     /// The frontend shows spaces ([`Workspace::set_shows_spaces`]).
     shows_spaces: bool,
     /// The frontend shows machines ([`Workspace::set_shows_machines`]).
@@ -912,6 +918,7 @@ impl Workspace {
             focus_history: Default::default(),
             navigation: None,
             repository_names: Default::default(),
+            project_icons: Default::default(),
             shows_spaces: false,
             shows_machines: false,
             own_machine: None,
@@ -2077,9 +2084,80 @@ impl Workspace {
         if !moved {
             return false;
         }
-        if let Some(p) = self.panes.get_mut(&pane) {
-            p.window = destination;
+        self.panes_landed(&[pane], source, destination, &focused_before);
+        true
+    }
+
+    /// Whether [`Workspace::merge_tab`] can move the panes of `tab` next to `target`: a pane
+    /// of another tab on the same machine. Not a pinned pane, not tmux, and not a tab that
+    /// moves to another machine now.
+    pub fn can_merge_tab(&self, tab: TabId, target: PaneId) -> bool {
+        let Some(target_tab) = self
+            .window_of(target)
+            .and_then(|w| self.window(w))
+            .and_then(|w| w.layout.tab(w.layout.tab_of(target)?))
+            .map(Tab::id)
+        else {
+            return false;
+        };
+        let machine = |tab: TabId| {
+            let layout = &self.window(self.window_of_tab(tab)?)?.layout;
+            Some(layout.spaces()[layout.tab_index(tab)?.space].machine())
+        };
+        let Some(panes) = self.find_tab(tab).map(Tab::panes) else {
+            return false;
+        };
+        tab != target_tab
+            && machine(tab) == machine(target_tab)
+            && !self.moves_tab(tab)
+            && !self.moves_tab(target_tab)
+            && self.can_pin(target)
+            && panes.into_iter().all(|pane| self.can_pin(pane))
+    }
+
+    /// Move all panes of `tab` to the `dir` side of `target`, a pane of another tab (a tab
+    /// dropped on a pane, or a menu item). The panes keep their splits, the tab of `target`
+    /// shows, and `tab` closes, and so does a space or window left empty. Returns whether it
+    /// moved ([`Workspace::can_merge_tab`]).
+    pub fn merge_tab(&mut self, tab: TabId, target: PaneId, dir: Direction) -> bool {
+        if !self.can_merge_tab(tab, target) {
+            return false;
         }
+        let (Some(source), Some(destination)) = (self.window_of_tab(tab), self.window_of(target))
+        else {
+            return false;
+        };
+        let focused_before = self.keyboard_focus(&[source, destination]);
+        let Some(taken) = self.window_mut(source).and_then(|w| {
+            let at = w.layout.tab_index(tab)?;
+            w.layout.take_tab(at)
+        }) else {
+            return false;
+        };
+        let panes = taken.panes();
+        let merged = self
+            .window_mut(destination)
+            .is_some_and(|w| w.layout.merge_tab(taken, target, dir));
+        debug_assert!(merged, "can_merge_tab found the target");
+        self.panes_landed(&panes, source, destination, &focused_before);
+        true
+    }
+
+    /// The layout of `destination` got `panes` from that of `source` (the same window, or
+    /// another one, which closes when it is empty now).
+    fn panes_landed(
+        &mut self,
+        panes: &[PaneId],
+        source: WindowId,
+        destination: WindowId,
+        focused_before: &[PaneId],
+    ) {
+        for pane in panes {
+            if let Some(p) = self.panes.get_mut(pane) {
+                p.window = destination;
+            }
+        }
+        let touched = [source, destination];
         for window in touched {
             if let Some(w) = self.window_mut(window) {
                 w.prune_broadcast();
@@ -2094,8 +2172,7 @@ impl Workspace {
             }
         }
         self.layout_changed(destination);
-        self.sync_focus(&focused_before, &touched);
-        true
+        self.sync_focus(focused_before, &touched);
     }
 
     /// Whether `pin_pane` applies to `pane`: tmux lays out its own panes.
@@ -4219,6 +4296,7 @@ impl Workspace {
         self.take_sent_files();
         self.take_installed_build();
         self.take_space_names();
+        self.take_project_icons();
         self.check_machine_links();
         self.take_tab_moves();
         self.show_new_sessions();
@@ -4409,6 +4487,29 @@ impl Workspace {
         format_tab_title(cwd.as_deref(), cached_home_dir(), &raw_title)
     }
 
+    /// The title of `pane` as that of a tab, for a list that has each pane of a split tab:
+    /// the title that the tab has while the pane has its focus. After a name that the user
+    /// gave to the tab comes the title of the program, so that the panes differ.
+    pub fn pane_tab_title(&self, pane: PaneId) -> Option<String> {
+        let window = self.window(self.window_of(pane)?)?;
+        let tab = window
+            .layout
+            .all_tabs()
+            .find(|tab| tab.panes().contains(&pane))?;
+        if tab.title.is_some() {
+            return Some(match self.agent_tab_title(tab, pane) {
+                (name, Some(title)) => format!("{name}: {title}"),
+                (name, None) => name,
+            });
+        }
+        let (cwd, raw_title) = self.pane_title_inputs(pane);
+        Some(format_tab_title(
+            cwd.as_deref(),
+            cached_home_dir(),
+            &raw_title,
+        ))
+    }
+
     /// The tab name and the separate program title of `pane` for a row of the agents list,
     /// plus the tab's display title when `need_tab_title` is true (reusing `pane`'s title
     /// inputs when `pane` is the tab's focused pane).
@@ -4450,7 +4551,6 @@ impl Workspace {
     /// OSC title of `pane` when it adds something beyond the directory and the tab title.
     /// Without a user-set tab title, the directory basename is first and the program title
     /// of `pane` is second ([`split_tab_title`]).
-    #[allow(dead_code)]
     pub(super) fn agent_tab_title(&self, tab: &Tab, pane: PaneId) -> (String, Option<String>) {
         let (name, title, _) = self.agent_tab_parts(tab, pane, false);
         (name, title)
@@ -5987,6 +6087,50 @@ mod tests {
     }
 
     #[test]
+    fn merges_a_tab_into_a_split_of_another_tab() {
+        let (mut ws, _) = workspace();
+        let a = ws.open_window(None).unwrap();
+        let first = ws.focused_pane(a).unwrap();
+        assert!(ws.perform(Action::NewTab, first).unwrap());
+        let second = ws.focused_pane(a).unwrap();
+        assert!(ws.perform_id("split:down", second).unwrap());
+        let third = ws.focused_pane(a).unwrap();
+        let tab = |ws: &Workspace, pane| ws.tab_showing(pane).unwrap();
+        let (one, two) = (tab(&ws, first), tab(&ws, second));
+
+        // Not into itself. The tab with two panes keeps its split and its focus.
+        assert!(!ws.can_merge_tab(two, second));
+        assert!(!ws.merge_tab(two, second, Direction::Left));
+        assert!(ws.merge_tab(two, first, Direction::Right));
+        let shown = ws.snapshot(a).unwrap();
+        assert_eq!(shown.tabs.len(), 1);
+        assert_eq!(shown.tabs[0].id, one);
+        assert_eq!(panes(&shown.tabs[0]), vec![first, second, third]);
+        assert_eq!(ws.focused_pane(a), Some(third));
+        assert!(ws.session(second).is_some(), "its program keeps running");
+
+        // The only tab of another window: that window closes.
+        let b = ws.open_window(None).unwrap();
+        let fourth = ws.focused_pane(b).unwrap();
+        ws.poll_events();
+        assert!(ws.merge_tab(tab(&ws, fourth), first, Direction::Up));
+        assert_eq!(ws.windows(), vec![a]);
+        assert_eq!(ws.window_of(fourth), Some(a));
+        assert!(ws.poll_events().contains(&WorkspaceEvent::WindowClosed(b)));
+        assert_eq!(
+            panes(&ws.snapshot(a).unwrap().tabs[0]),
+            vec![fourth, first, second, third]
+        );
+
+        // Nothing lands next to a pinned pane.
+        assert!(ws.perform(Action::NewTab, first).unwrap());
+        let fifth = ws.focused_pane(a).unwrap();
+        assert!(ws.set_pane_pinned(fourth, Some(true)).unwrap());
+        assert!(!ws.can_merge_tab(tab(&ws, fifth), fourth));
+        assert!(ws.can_merge_tab(tab(&ws, fifth), first));
+    }
+
+    #[test]
     fn moves_panes_and_shows_title_bars() {
         let (mut ws, _) = workspace();
         let a = ws.open_window(None).unwrap();
@@ -6249,6 +6393,7 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             let seen = signal.count();
+            render_all(&ws);
             ws.poll_events();
             if ws
                 .session(pane)
@@ -6258,6 +6403,7 @@ mod tests {
             {
                 break;
             }
+            render_all(&ws);
             signal.wait_past(seen, deadline);
         }
 

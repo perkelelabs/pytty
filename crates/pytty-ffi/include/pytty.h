@@ -4180,6 +4180,15 @@ void pytty_app_panes_of_space(PyTTYApp *app,
 char *pytty_app_pane_place(PyTTYApp *app, uint64_t pane);
 
 /**
+ * The title of `pane` as that of a tab, for a frontend that shows each pane of a split tab
+ * as a tab of its own (iOS). Owned (`pytty_string_free`); NULL when the pane is gone.
+ *
+ * # Safety
+ * `app` is a live `PyTTYApp` (main thread).
+ */
+char *pytty_app_pane_tab_title(PyTTYApp *app, uint64_t pane);
+
+/**
  * A click on a space row: the space shows in its window (`LAYOUT_CHANGED`). Call
  * `pytty_app_end_sidebar_navigation` first. False when it showed already or is gone.
  *

@@ -193,13 +193,16 @@ final class Core {
     @discardableResult
     func perform(_ action: String, pane: UInt64) -> Bool { pytty_app_perform(handle, action, pane) }
 
+    /// A page of the phone: one pane. The panes of a split tab are pages next to each other.
     struct Tab: Identifiable, Equatable {
-        var id: UInt64
-        var title: String
-        /// The phone shows one pane of a tab: the focused one.
         var pane: UInt64
-        var panes: [UInt64]
+        /// The tab of the core.
+        var tab: UInt64
+        var title: String
+        /// The tab has other panes too.
+        var isSplit = false
         var isFavorite = false
+        var id: UInt64 { pane }
     }
 
     struct Space: Identifiable, Equatable {
@@ -209,8 +212,11 @@ final class Core {
         var customName: String?
         var machine: String
         var tabs: [Tab]
+        /// The index of the page of the focused pane in `tabs`.
         var activeTab: Int
         var state: ProgramState
+        /// The tabs of the core, in their order.
+        var order: [UInt64] { tabs.map(\.tab).reduce(into: []) { if $0.last != $1 { $0.append($1) } } }
     }
 
     struct Machine: Identifiable, Equatable {
@@ -241,23 +247,30 @@ final class Core {
         defer { pytty_spaces_free(all) }
         let w = all.pointee
         let spaces = UnsafeBufferPointer(start: w.spaces, count: w.space_count).map { space in
-            Space(id: space.id, name: String(cString: space.name),
+            let tabs = UnsafeBufferPointer(start: space.tabs, count: space.tab_count)
+            let pages = tabs.flatMap(pages)
+            let focused = tabs.indices.contains(space.active_tab) ? tabs[space.active_tab].focused_pane : 0
+            return Space(id: space.id, name: String(cString: space.name),
                   customName: space.custom_name.map { String(cString: $0) },
                   machine: space.machine.map { String(cString: $0) } ?? Self.machine,
-                  tabs: UnsafeBufferPointer(start: space.tabs, count: space.tab_count).map(Self.tab),
-                  activeTab: Int(space.active_tab),
+                  tabs: pages,
+                  activeTab: pages.firstIndex { $0.pane == focused } ?? 0,
                   state: Self.state(pytty_app_space_state(handle, window, space.id)))
         }
         return (spaces, Int(w.active_space))
     }
 
-    private static func tab(_ tab: PyTTYTabSnapshot) -> Tab {
-        Tab(id: tab.id, title: String(cString: tab.title), pane: tab.focused_pane,
-            panes: UnsafeBufferPointer(start: tab.nodes, count: tab.node_count).map(\.pane).filter { $0 != 0 },
-            isFavorite: tab.favorite)
+    private func pages(_ tab: PyTTYTabSnapshot) -> [Tab] {
+        let panes = UnsafeBufferPointer(start: tab.nodes, count: tab.node_count).map(\.pane).filter { $0 != 0 }
+        return panes.map { pane in
+            // The title of a tab is that of its focused pane.
+            let title = panes.count > 1 ? Self.owned(pytty_app_pane_tab_title(handle, pane)) : nil
+            return Tab(pane: pane, tab: tab.id, title: title ?? String(cString: tab.title), isSplit: panes.count > 1,
+                       isFavorite: tab.favorite)
+        }
     }
 
-    /// The agent of a tab: of several, the first one of the list.
+    /// The agent of a pane.
     struct Agent: Equatable {
         /// Its place in the agents list, from 0.
         var rank: Int
@@ -271,16 +284,16 @@ final class Core {
         var needsUser: Bool
     }
 
-    /// The agents by tab, in the order of the agents list.
+    /// The agents by pane, in the order of the agents list.
     func agents(of window: UInt64) -> [UInt64: Agent] {
         guard window != 0 else { return [:] }
         var agents: [UInt64: Agent] = [:]
         withUnsafeMutablePointer(to: &agents) { sink in
             pytty_app_agents_list(handle, window, { userdata, row in
-                guard let userdata, let row = row?.pointee, row.kind == PY_TTY_AGENT_ROW_KIND_AGENT, row.tab != 0 else { return }
+                guard let userdata, let row = row?.pointee, row.kind == PY_TTY_AGENT_ROW_KIND_AGENT, row.pane != 0 else { return }
                 let agents = userdata.assumingMemoryBound(to: [UInt64: Agent].self)
-                guard agents.pointee[row.tab] == nil else { return }
-                agents.pointee[row.tab] = Agent(
+                guard agents.pointee[row.pane] == nil else { return }
+                agents.pointee[row.pane] = Agent(
                     rank: agents.pointee.count, program: String(cString: row.subtitle), title: row.title.map { String(cString: $0) },
                     state: Core.state(row.state), stateText: row.state_text.map { String(cString: $0) }, needsUser: row.attention)
             }, sink)

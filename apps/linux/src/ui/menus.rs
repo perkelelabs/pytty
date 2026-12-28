@@ -9,7 +9,9 @@ use gtk::gio;
 use gtk::prelude::*;
 use pytty_core::config::{Config, color_schemes};
 use pytty_core::menu_bar::{Item, MENU_BAR, Menu, Slot};
-use pytty_core::{Action, Appearance, KeyBindings, KeyChord, PaneId, Platform};
+use pytty_core::{
+    Action, Appearance, FileLink, KeyBindings, KeyChord, PaneId, Platform, Workspace,
+};
 
 use super::app::with_ws;
 use super::keys;
@@ -493,6 +495,38 @@ fn append_schemes(section: &gio::Menu) {
     }
 }
 
+/// The action group prefix of the items for the file under the pointer in the context menu of a
+/// terminal.
+pub const FILE_GROUP: &str = "file";
+
+/// The context menu of a terminal for a right click on the file `link`: first what to do with
+/// the file, then the items of [`terminal_context`].
+pub fn file_context(pane: PaneId, link: &FileLink) -> (gio::Menu, gio::SimpleActionGroup) {
+    let actions = gio::SimpleActionGroup::new();
+    let section = gio::Menu::new();
+    let add = |name: &str, title: &str, act: fn(&mut Workspace, PaneId, &FileLink)| {
+        let action = gio::SimpleAction::new(name, None);
+        let link = link.clone();
+        action.connect_activate(move |_, _| {
+            with_ws(|ws| act(ws, pane, &link));
+            if let Some(app) = super::app::PyTTYApplication::get() {
+                app.pump();
+            }
+        });
+        actions.add_action(&action);
+        section.append(Some(title), Some(&format!("{FILE_GROUP}.{name}")));
+    };
+    if link.run.is_some() {
+        add("run", "_Run in Split Pane", Workspace::run_file_link);
+    }
+    add("edit", "Open in Text _Editor", Workspace::edit_file_link);
+    let menu = gio::Menu::new();
+    let name = link.path.file_name().unwrap_or(link.path.as_os_str());
+    menu.append_section(Some(&menu_label(&name.to_string_lossy())), &section);
+    menu.append_section(None, &terminal_context());
+    (menu, actions)
+}
+
 pub fn terminal_context() -> gio::Menu {
     use Entry::*;
     menu(&[
@@ -570,8 +604,9 @@ pub fn pane_bar_context(pane: PaneId) -> (gio::Menu, gio::SimpleActionGroup) {
 }
 
 /// The context menu of a tab. `move_to_space` is the submenu "Move to Space", which the
-/// window fills when the menu opens ([`fill_move_to_space`]).
-pub fn tab_context(move_to_space: &gio::Menu) -> gio::Menu {
+/// window fills when the menu opens ([`fill_move_to_space`]), and `move_to_split` is "Move to
+/// Split" ([`fill_move_to_split`]).
+pub fn tab_context(move_to_space: &gio::Menu, move_to_split: &gio::Menu) -> gio::Menu {
     use Entry::*;
     let moves = section(
         &[
@@ -584,6 +619,7 @@ pub fn tab_context(move_to_space: &gio::Menu) -> gio::Menu {
         "win.tab-do",
     );
     moves.insert_submenu(4, Some("Move to _Space"), move_to_space);
+    moves.insert_submenu(5, Some("Move to S_plit"), move_to_split);
     menu(&[
         section(
             &[
@@ -679,6 +715,33 @@ pub fn fill_move_to_space(
     }
 }
 
+/// The window action of an item of "Move to Split": its target is the id of the tab, the pane
+/// that it goes next to, and whether it goes below it (else to the right).
+pub const TAB_TO_SPLIT: &str = "tab-to-split";
+
+/// Fills the submenu "Move to Split" for `tab`: the tabs in `targets` (the label and the pane)
+/// for a split to the right, and again for a split below. Without targets, one dimmed item.
+pub fn fill_move_to_split(menu: &gio::Menu, tab: u64, targets: &[(String, u64)]) {
+    menu.remove_all();
+    if targets.is_empty() {
+        menu.append(
+            Some("Needs another tab on this machine"),
+            Some(&format!("win.{NOT_AVAILABLE}")),
+        );
+        return;
+    }
+    for (title, below) in [("To the _Right of", false), ("_Below", true)] {
+        let tabs = gio::Menu::new();
+        for (label, pane) in targets {
+            let item = gio::MenuItem::new(Some(&menu_label(label)), None);
+            let target = (tab, *pane, below).to_variant();
+            item.set_action_and_target_value(Some(&format!("win.{TAB_TO_SPLIT}")), Some(&target));
+            tabs.append_item(&item);
+        }
+        menu.append_submenu(Some(title), &tabs);
+    }
+}
+
 /// The window action of the item "Favorite" of a row of the agents list: its target is the id of
 /// the tab.
 pub const AGENT_FAVORITE: &str = "agent-favorite";
@@ -691,11 +754,15 @@ pub fn agent_context(
     spaces: &[(String, u64)],
     reason: Option<&str>,
     machines: &[MachineMoves],
+    splits: &[(String, u64)],
 ) -> gio::Menu {
     let menu = gio::Menu::new();
     let to_space = gio::Menu::new();
     fill_move_to_space(&to_space, spaces, reason, Some(tab));
     menu.append_submenu(Some("Move to _Space"), &to_space);
+    let to_split = gio::Menu::new();
+    fill_move_to_split(&to_split, tab, splits);
+    menu.append_submenu(Some("Move to S_plit"), &to_split);
     if !machines.is_empty() {
         let to_machine = gio::Menu::new();
         append_machine_moves(&to_machine, machines, Some(tab));

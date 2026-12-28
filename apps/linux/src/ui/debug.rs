@@ -41,6 +41,7 @@
 //! | `glide <lines per second>` | Start the glide of the focused pane as the fingers that lift from a touchpad at this velocity do (negative: up), with the ticks on the frame clock |
 //! | `check-selection <what> <min lines>` | Print `<stem>-check <what>: ok\|FAIL`: the selection has at least that many lines |
 //! | `hover <c> <r>` / `ctrl-click <c> <r>` | Hover a cell with Ctrl held / Ctrl-click it (links) |
+//! | `file-menu <what> <c> <r> <items> [item]` | Print `<stem>-check <what>: ok\|FAIL`: ok when the context menu at a cell has these items for the file there (`edit,run`, `edit` or `none`); then run `item` |
 //! | `dialog-text <text>` | Type into the focused text field (palette, find dialogs, a dialog of the preferences) |
 //! | `dialog-shows <what> = <text>` / `... != <text>` | Print `<PYTTY_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the open alert dialog (of a window or the preferences) shows `text` in a mapped label (or does not) |
 //! | `expect-dialog <what> = <text>` / `... != <text>` | The same as `dialog-shows`, but it waits up to 15 s until the check is ok (the result of a reload or of a key) |
@@ -129,7 +130,7 @@
 //! | `row-click space\|machine\|agent <n> <button>` | Click row `n` (from 1) of a list of the sidebar with the X pointer (xdotool; `button` 3 is a right click) |
 //! | `agent-menu <n> [<item>]` | Open the context menu of row `n` (from 1) of the agents list; with `item`, run the item of its submenus with this label as a click on it does |
 //! | `agent-menu-items <what> <n> = <items>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the context menu of row `n` (from 1) of the agents list has the submenus `items`, separated by `\|`, each as `<label>: <item>, <item>` with a dimmed item in brackets, or `none` for a row with no menu |
-//! | `tab-menu <n> [<item>]` | Fill the tab context menu for tab `n` (from 1) of the space on screen, as a right click does; with `item`, run the item of its submenu "Move to Space" with this label |
+//! | `tab-menu <n> [<item>]` | Fill the tab context menu for tab `n` (from 1) of the space on screen, as a right click does; with `item`, run the item of its submenu "Move to Space" with this label (`split right\|below <n>`: item `n` of "Move to Split") |
 //! | `favorite` | Run "Favorite" of the tab context menu for the selected tab |
 //! | `tab-menu-items <what> = <items>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the submenu "Move to Space" of the tab context menu, as it was filled last, has the item labels `items`, as `space-menu-items` writes them |
 //! | `drag <what> tab\|space\|agent <n> space\|machine <m>` | Drag tab `n` (from 1) of the tab bar or row `n` of the spaces or agents list with the mouse onto the row of machine `m` or space `m` (`0`: the heading of the agents list) through `docker/mouse-drag.sh` (COMPOSITOR=x11), and print `<stem>-check <what>-window: ok\|FAIL`: ok when the window kept its place (the press did not drag the window) |
@@ -974,6 +975,20 @@ async fn run(win: &PyTTYWindow, script: &str, screenshot: Option<&std::path::Pat
                     let widget = match kind {
                         "tab" => win.debug_tab_widget(number),
                         "space" => win.sidebar().debug_row(number),
+                        // The lower part of a pane on screen, in the order of the pane ids.
+                        "pane-below" => {
+                            let mut terminals = win.terminals();
+                            terminals.retain(|t| t.is_mapped());
+                            terminals.sort_by_key(super::terminal::TerminalWidget::pane);
+                            let terminal = terminals.get(number.wrapping_sub(1))?;
+                            let (x, y) =
+                                win.debug_surface_point(terminal.upcast_ref(), 0.5, 0.9)?;
+                            return Some(format!(
+                                "{} {}",
+                                (x - FRAME).round(),
+                                (y - FRAME).round()
+                            ));
+                        }
                         "machine" => win.sidebar().debug_list_row(true, number),
                         "agent" => win.sidebar().debug_list_row(false, number),
                         _ => None,
@@ -1356,6 +1371,21 @@ async fn run(win: &PyTTYWindow, script: &str, screenshot: Option<&std::path::Pat
                     }
                 }
                 app.pump();
+            }
+            "file-menu" => {
+                let words: Vec<&str> = arg.split_whitespace().collect();
+                let cell = words
+                    .get(1..3)
+                    .and_then(|w| Some((w[0].parse::<u16>().ok()?, w[1].parse::<u16>().ok()?)));
+                match (win.focused_terminal(), cell, words.as_slice()) {
+                    (Some(term), Some((col, row)), [what, _, _, want, run @ ..]) => {
+                        let items = term.debug_file_menu(col, row, run.first().copied());
+                        let shown = items.map_or("none".to_owned(), |items| items.join(","));
+                        check(screenshot, what, shown == *want, &shown);
+                        app.pump();
+                    }
+                    _ => eprintln!("PYTTY_DEBUG_SCRIPT: file-menu <what> <c> <r> <items> [item]"),
+                }
             }
             "dialog-response" => match win
                 .visible_dialog()

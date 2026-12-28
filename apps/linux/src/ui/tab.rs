@@ -12,8 +12,8 @@ use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gtk::glib;
 use pytty_core::{
-    Axis, LayoutNode, LayoutNodeKind, LayoutRects, PaneId, Rect, SplitId, TabId, TabSnapshot,
-    WindowId,
+    Axis, Direction, LayoutNode, LayoutNodeKind, LayoutRects, PaneId, Rect, SplitId, TabId,
+    TabSnapshot, WindowId,
 };
 
 use super::app::with_ws;
@@ -161,6 +161,21 @@ impl TabContent {
 
     pub fn focused_pane(&self) -> Option<PaneId> {
         self.imp().focused.get()
+    }
+
+    /// The pane and its half that a drop of a tab at `at` takes ([`PaneView::drop_at`]).
+    pub fn drop_at(
+        &self,
+        at: Option<(TabId, f64, f64)>,
+        relative_to: &gtk::Widget,
+    ) -> Option<(PaneId, Direction)> {
+        let panes = self.imp().panes.borrow();
+        // Each pane gets the point: the one that the pointer left hides its light.
+        let hits: Vec<_> = panes
+            .values()
+            .filter_map(|pane| pane.drop_at(at, relative_to))
+            .collect();
+        hits.first().copied()
     }
 
     pub fn terminals(&self) -> Vec<TerminalWidget> {

@@ -349,7 +349,9 @@ final class TerminalView: UIView, UIGestureRecognizerDelegate, UIEditMenuInterac
         let created = !KeyBar.isReady
         KeyBar.shared.terminal = self
         KeyBar.shared.show(mods: latched)
-        focus()
+        // iOS gives the keyboard back to this view when a popover closes, also after the choice of
+        // another tab in it.
+        if AppModel.shared.activeTab?.pane == pane { focus() }
         if created {
             // Re-attach once after iOS 27's first UIInputView.init re-entry skipped it.
             DispatchQueue.main.async { [weak self] in self?.reloadInputViews() }

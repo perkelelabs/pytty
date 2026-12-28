@@ -9,13 +9,13 @@ type PS1='$ '; cd ~/alpha; clear\n
 type printf '\\e]7501;state=idle:app=codex\\e\\\\'; echo pane-codex; sleep 600\n
 expect pane-codex
 agents one-space # alpha|[1 alpha · codex (idle)]
-agent-menu-items one-space 2 = Move to Space: (Needs 2 or more spaces)
+agent-menu-items one-space 2 = Move to Space: (Needs 2 or more spaces)|Move to Split: (Needs another tab on this machine)
 agent-menu-items heading 1 = none
 do new_space
 type PS1='$ '; cd ~/beta; clear; echo pane-beta\n
 expect pane-beta
 sidebar two-spaces 1 alpha (idle)|[2 beta]
-agent-menu-items two-spaces 2 = Move to Space: 2 beta
+agent-menu-items two-spaces 2 = Move to Space: 2 beta|Move to Split: (To the _Right of), (_Below)
 # A right click on the row: the menu opens, and the click does not go to the pane.
 row-click agent 2 3
 exec sleep 1
@@ -42,7 +42,7 @@ exec printf '%s\n' 'printf "\033]7501;state=blocked:app=pi\033\\\\"' 'echo pane-
 exec /target/debug/pytty-linux new-window -- sh /tmp/pi.sh
 expect-windows 2
 agents other-window # Window 1 · beta|[2 alpha · codex (idle)]|# Window 2 · Space 1|1 sh · pi (blocked, bold)
-agent-menu-items other-window 4 = Move to Space: 1 alpha, 2 beta
+agent-menu-items other-window 4 = Move to Space: 1 alpha, 2 beta|Move to Split: (To the _Right of), (_Below)
 agent-menu 4 1 alpha
 expect-windows 1
 agents from-other-window # alpha|2 sh · pi (blocked, bold)|# beta|[2 alpha · codex (idle)]
