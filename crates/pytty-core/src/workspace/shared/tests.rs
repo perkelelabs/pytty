@@ -948,7 +948,7 @@ fn another_member_moves_a_tab_for_one_without_a_command() {
 }
 
 /// The machines for a phone in a simulator (docs/ios.md): x on the ports 19091 and 19092, with
-/// agents and a move command, and main on 19093. It ends when the file `/tmp/pytty-phone-end` is
+/// agents, a split tab and a move command, and main on 19093. It ends when the file `/tmp/pytty-phone-end` is
 /// there.
 #[test]
 #[ignore = "a server"]
@@ -1014,6 +1014,12 @@ fn machines_for_a_phone() {
         if !state.is_empty() {
             let session = x.ws.session(x.pane()).unwrap();
             let line = format!("exec {agent} '{state}' '{title}'\r");
+            session.send_typed_bytes(line.as_bytes());
+        }
+        if state == "idle" {
+            x.act(Action::Split(Direction::Right));
+            let session = x.ws.session(x.pane()).unwrap();
+            let line = format!("exec {agent} working 'Pane beside the pin'\r");
             session.send_typed_bytes(line.as_bytes());
         }
     }
