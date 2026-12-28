@@ -578,7 +578,8 @@ final class TabRootView: NSView {
 /// menu bar.
 final class TerminalWindow: NSWindow {
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        swallowsHeldShortcut(event) || sendsSequenceKey(event) || super.performKeyEquivalent(with: event)
+        swallowsHeldShortcut(event) || sendsSequenceKey(event) || sendsControlKey(event)
+            || super.performKeyEquivalent(with: event)
     }
 }
 
@@ -621,6 +622,22 @@ extension NSWindow {
     func sendsSequenceKey(_ event: NSEvent) -> Bool {
         guard event.type == .keyDown, let view = firstResponder as? TerminalView,
               pytty_app_prefix_pending(view.core.handle) else { return false }
+        view.keyDown(with: event)
+        return true
+    }
+}
+
+extension NSWindow {
+    /// For `performKeyEquivalent` too: Ctrl and a letter belong to the terminal with the
+    /// keyboard, except where the menu has a core action on them. macOS adds Fill, Center and
+    /// more to the Window menu with fn+ctrl+f, fn+ctrl+c, ..., and the menu bar can take
+    /// ctrl+f (the default prefix) for Fill.
+    func sendsControlKey(_ event: NSEvent) -> Bool {
+        let mods = event.modifierFlags.intersection([.command, .option, .control, .shift, .function])
+        guard event.type == .keyDown, mods == .control, let view = firstResponder as? TerminalView,
+              let key = event.charactersIgnoringModifiers?.lowercased(), key.count == 1, ("a"..."z").contains(key),
+              NSApp.mainMenu?.item(for: event)?.action != #selector(TerminalView.performCoreAction(_:))
+        else { return false }
         view.keyDown(with: event)
         return true
     }

@@ -336,6 +336,19 @@ pub unsafe extern "C" fn pytty_app_pane_place(app: *mut PyTTYApp, pane: u64) -> 
         .map_or(std::ptr::null_mut(), |place| owned_string(&place))
 }
 
+/// The title of `pane` as that of a tab, for a frontend that shows each pane of a split tab
+/// as a tab of its own (iOS). Owned (`pytty_string_free`); NULL when the pane is gone.
+///
+/// # Safety
+/// `app` is a live `PyTTYApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pytty_app_pane_tab_title(app: *mut PyTTYApp, pane: u64) -> *mut c_char {
+    unsafe { self::app(app) }
+        .ws
+        .pane_tab_title(self::pane(pane))
+        .map_or(std::ptr::null_mut(), |title| owned_string(&title))
+}
+
 /// A reason as its text for people (owned, `pytty_string_free`), NULL for none.
 fn reason(why: Option<Unavailable>) -> *mut c_char {
     why.map_or(std::ptr::null_mut(), |why| owned_string(&why.to_string()))

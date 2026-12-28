@@ -4487,6 +4487,29 @@ impl Workspace {
         format_tab_title(cwd.as_deref(), cached_home_dir(), &raw_title)
     }
 
+    /// The title of `pane` as that of a tab, for a list that has each pane of a split tab:
+    /// the title that the tab has while the pane has its focus. After a name that the user
+    /// gave to the tab comes the title of the program, so that the panes differ.
+    pub fn pane_tab_title(&self, pane: PaneId) -> Option<String> {
+        let window = self.window(self.window_of(pane)?)?;
+        let tab = window
+            .layout
+            .all_tabs()
+            .find(|tab| tab.panes().contains(&pane))?;
+        if tab.title.is_some() {
+            return Some(match self.agent_tab_title(tab, pane) {
+                (name, Some(title)) => format!("{name}: {title}"),
+                (name, None) => name,
+            });
+        }
+        let (cwd, raw_title) = self.pane_title_inputs(pane);
+        Some(format_tab_title(
+            cwd.as_deref(),
+            cached_home_dir(),
+            &raw_title,
+        ))
+    }
+
     /// The tab name and the separate program title of `pane` for a row of the agents list,
     /// plus the tab's display title when `need_tab_title` is true (reusing `pane`'s title
     /// inputs when `pane` is the tab's focused pane).
@@ -4528,7 +4551,6 @@ impl Workspace {
     /// OSC title of `pane` when it adds something beyond the directory and the tab title.
     /// Without a user-set tab title, the directory basename is first and the program title
     /// of `pane` is second ([`split_tab_title`]).
-    #[allow(dead_code)]
     pub(super) fn agent_tab_title(&self, tab: &Tab, pane: PaneId) -> (String, Option<String>) {
         let (name, title, _) = self.agent_tab_parts(tab, pane, false);
         (name, title)
@@ -6371,6 +6393,7 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             let seen = signal.count();
+            render_all(&ws);
             ws.poll_events();
             if ws
                 .session(pane)
