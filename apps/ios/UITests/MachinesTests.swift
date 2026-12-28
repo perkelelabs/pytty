@@ -233,7 +233,8 @@ final class MachinesTests: XCTestCase {
     /// test ends the tunnel to the machines at the first note and starts it again at the second.
     func testConversationAfterTheBackground() {
         launchConversation()
-        XCTAssert(part("two litres").exists)
+        // Only the conversation has it, not the text of the terminal.
+        XCTAssert(part("centimetres deep").exists)
         XCUIDevice.shared.press(.home)
         driver.note("break the tunnel")
         driver.wait(18)
@@ -241,12 +242,12 @@ final class MachinesTests: XCTestCase {
         for number in 1...6 {
             driver.wait(1)
             driver.shot("back-\(number)")
-            XCTAssert(part("two litres").exists, "the conversation \(number) s after the background")
+            XCTAssert(part("centimetres deep").exists, "the conversation \(number) s after the background")
         }
         driver.note("mend the tunnel")
         driver.wait(12)
         driver.shot("back-again")
-        XCTAssert(part("two litres").exists)
+        XCTAssert(part("centimetres deep").exists)
     }
 
     func testReplyAndTalk() {
