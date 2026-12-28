@@ -209,6 +209,8 @@ private struct TabBar: View {
     @State private var frames: [UInt64: CGRect] = [:]
     @State private var renamingTab: Core.Tab?
     @State private var tabTitle = ""
+    /// The tab with the open list of the tabs.
+    @State private var listing: UInt64?
 
     var body: some View {
         HStack(spacing: 4) {
@@ -269,8 +271,8 @@ private struct TabBar: View {
                 HStack(spacing: 4) {
                     ForEach(Array(space.tabs.enumerated()), id: \.element.id) { index, tab in
                         let isActive = index == PagerPosition.shared.nearest
-                        // A tap on the tab that shows opens the search.
-                        Button { tab.id == model.activeTab?.id ? model.showsSearch = true : model.select(tab, in: space) } label: {
+                        // A tap on the tab that shows lists the tabs.
+                        Button { tab.id == model.activeTab?.id ? listing = tab.id : model.select(tab, in: space) } label: {
                             HStack(spacing: 4) {
                                 if tab.isFavorite { Image(systemName: "star.fill").imageScale(.small).accessibilityLabel("Favorite") }
                                 // One weight: another width would move the highlight.
@@ -287,10 +289,13 @@ private struct TabBar: View {
                         .buttonStyle(.plain)
                         .foregroundStyle(isActive ? .primary : .secondary)
                         .accessibilityAddTraits(isActive ? .isSelected : [])
-                        .accessibilityHint(isActive ? "Opens the search" : "")
+                        .accessibilityHint(isActive ? "Lists the tabs" : "")
+                        .popover(isPresented: Binding { listing == tab.id } set: { if !$0 { listing = nil } }, arrowEdge: .top) {
+                            TabList(model: model, space: space) { listing = nil }
+                        }
                         .contextMenu {
                             TabMenu(model: model, tab: tab, space: space) {
-                                tabTitle = $0.title
+                                tabTitle = $0.isSplit ? "" : $0.title
                                 renamingTab = $0
                             }
                         }
@@ -316,6 +321,68 @@ private struct TabBar: View {
     private var nearestTab: UInt64? {
         let nearest = PagerPosition.shared.nearest
         return space.tabs.indices.contains(nearest) ? space.tabs[nearest].id : nil
+    }
+}
+
+/// The search, and the tabs of the space in the order of the tab bar.
+private struct TabList: View {
+    let model: AppModel
+    let space: Core.Space
+    let dismiss: () -> Void
+    @State private var height: CGFloat = 0
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Button {
+                dismiss()
+                model.showsSearch = true
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "magnifyingglass").frame(width: 22)
+                    Text("Search All Tabs")
+                    Spacer(minLength: 0)
+                }
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 16)
+                .frame(height: 48)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            Divider()
+            ScrollViewReader { reader in
+                ScrollView { rows.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 } }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .onChange(of: height) { old, _ in if old == 0 { reader.scrollTo(model.activeTab?.id, anchor: .center) } }
+            }
+            // A scroll view has no height of its own. Above the keyboard there can be less room.
+            .frame(idealHeight: min(max(height, 44), 420), maxHeight: min(max(height, 44), 420))
+        }
+        .frame(width: 320)
+        .presentationBackground(Color(uiColor: .secondarySystemGroupedBackground))
+        // A popover on a phone too, not a sheet.
+        .presentationCompactAdaptation(.popover)
+    }
+
+    private var rows: some View {
+        VStack(spacing: 0) {
+            ForEach(space.tabs) { tab in
+                Button {
+                    model.select(tab, in: space)
+                    dismiss()
+                } label: {
+                    TabLabel(model: model, tab: tab, space: space)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 8)
+                        .frame(minHeight: 44)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(tab.id == model.activeTab?.id ? .isSelected : [])
+                .id(tab.id)
+                if tab.id != space.tabs.last?.id { Divider().padding(.leading, 50) }
+            }
+        }
+        .padding(.bottom, 6)
     }
 }
 

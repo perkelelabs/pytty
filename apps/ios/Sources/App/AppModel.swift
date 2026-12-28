@@ -239,7 +239,7 @@ final class AppModel {
         guard let core else { return }
         stopWaiting()
         let spaceChanged = space.id != activeSpace?.id && pytty_app_select_space(core.handle, space.id)
-        let tabChanged = pytty_app_select_tab(core.handle, window, tab.id)
+        let tabChanged = pytty_app_focus_pane(core.handle, tab.pane)
         if spaceChanged || tabChanged { needsRefresh = true }
         core.poll()
     }
@@ -254,9 +254,10 @@ final class AppModel {
         core.poll()
     }
 
+    /// Only what the page shows: the other panes of a split tab have pages of their own.
     func close(_ tab: Core.Tab) {
         guard let core else { return }
-        for pane in tab.panes { pytty_app_close_pane(core.handle, pane) }
+        pytty_app_close_pane(core.handle, tab.pane)
         core.poll()
     }
 
@@ -268,19 +269,19 @@ final class AppModel {
 
     func move(_ tab: Core.Tab, to index: Int) {
         guard let core else { return }
-        if pytty_app_move_tab(core.handle, tab.id, window, index) != 0 { needsRefresh = true }
+        if pytty_app_move_tab(core.handle, tab.tab, window, index) != 0 { needsRefresh = true }
         core.poll()
     }
 
     func move(_ tab: Core.Tab, to space: Core.Space) {
         guard let core else { return }
-        if pytty_app_move_tab_to_space(core.handle, tab.id, space.id) { needsRefresh = true }
+        if pytty_app_move_tab_to_space(core.handle, tab.tab, space.id) { needsRefresh = true }
         core.poll()
     }
 
     func canMove(_ tab: Core.Tab, to space: Core.Space) -> Bool {
         guard let core else { return false }
-        guard let reason = pytty_app_move_tab_to_space_unavailable(core.handle, tab.id, space.id) else {
+        guard let reason = pytty_app_move_tab_to_space_unavailable(core.handle, tab.tab, space.id) else {
             return true
         }
         pytty_string_free(reason)
@@ -297,13 +298,13 @@ final class AppModel {
 
     /// Why the tab cannot move to the machine; nil when it can.
     func moveProblem(_ tab: Core.Tab, to machine: Core.Machine) -> String? {
-        core?.moveProblem(tab.id, in: window, to: machine.id)
+        core?.moveProblem(tab.tab, in: window, to: machine.id)
     }
 
     /// Without `space` the tab goes to the space with the same name there, which can be new.
     func move(_ tab: Core.Tab, to machine: Core.Machine, space: Core.Space?) {
         guard let core else { return }
-        if let question = core.moveQuestion(tab.id, to: machine.id) {
+        if let question = core.moveQuestion(tab.tab, to: machine.id) {
             asksMove = TabMove(tab: tab, machine: machine, space: space, question: question)
         } else {
             move(TabMove(tab: tab, machine: machine, space: space, question: ""))
@@ -312,8 +313,8 @@ final class AppModel {
 
     func move(_ move: TabMove) {
         guard let core else { return }
-        if !pytty_app_move_tab_to_machine(core.handle, move.tab.id, window, move.machine.id, move.space?.id ?? 0) {
-            problem = core.moveProblem(move.tab.id, in: window, to: move.machine.id) ?? "The tab cannot move now."
+        if !pytty_app_move_tab_to_machine(core.handle, move.tab.tab, window, move.machine.id, move.space?.id ?? 0) {
+            problem = core.moveProblem(move.tab.tab, in: window, to: move.machine.id) ?? "The tab cannot move now."
         }
         needsRefresh = true
         core.poll()
@@ -321,13 +322,13 @@ final class AppModel {
 
     func setFavorite(_ tab: Core.Tab, _ favorite: Bool) {
         guard let core else { return }
-        if pytty_app_set_tab_favorite(core.handle, tab.id, favorite) { needsRefresh = true }
+        if pytty_app_set_tab_favorite(core.handle, tab.tab, favorite) { needsRefresh = true }
         core.poll()
     }
 
     func rename(_ tab: Core.Tab, to title: String) {
         guard let core else { return }
-        if pytty_app_set_tab_title(core.handle, tab.id, title) { needsRefresh = true }
+        if pytty_app_set_tab_title(core.handle, tab.tab, title) { needsRefresh = true }
         core.poll()
     }
 
@@ -382,8 +383,8 @@ final class AppModel {
     }
 
     func open(pane: UInt64) {
-        guard let space = spaces.first(where: { $0.tabs.contains { $0.panes.contains(pane) } }),
-              let tab = space.tabs.first(where: { $0.panes.contains(pane) }) else { return }
+        guard let space = spaces.first(where: { $0.tabs.contains { $0.pane == pane } }),
+              let tab = space.tabs.first(where: { $0.pane == pane }) else { return }
         select(tab, in: space)
     }
 
@@ -544,7 +545,7 @@ final class AppModel {
     func open(_ url: URL, from pane: UInt64) {
         guard ["http", "https", "mailto"].contains(url.scheme?.lowercased()) else { return }
         guard let core, let host = url.host(), Page.isLoopback(host), ["http", "https"].contains(url.scheme?.lowercased()),
-              let space = spaces.first(where: { $0.tabs.contains { $0.panes.contains(pane) } }), space.machine != Core.machine else {
+              let space = spaces.first(where: { $0.tabs.contains { $0.pane == pane } }), space.machine != Core.machine else {
             return UIApplication.shared.open(url)
         }
         let port = url.port ?? (url.scheme?.lowercased() == "https" ? 443 : 80)
@@ -613,7 +614,7 @@ final class AppModel {
             clearReconnecting()
         }
         lastActiveMachineLink = newLink
-        let open = Set(spaces.flatMap(\.tabs).flatMap(\.panes))
+        let open = Set(spaces.flatMap(\.tabs).map(\.pane))
         for (pane, view) in views where !open.contains(pane) {
             view.teardown()
             views[pane] = nil

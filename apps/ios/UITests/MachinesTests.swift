@@ -70,6 +70,95 @@ final class MachinesTests: XCTestCase {
         driver.shot("moved")
     }
 
+    func testListOfTabs() {
+        // A tap on the tab that shows, in the bar at the top.
+        func open() {
+            app.buttons.matching(NSPredicate(format: "isSelected == true")).firstMatch.tap()
+            driver.wait(1.5)
+        }
+        let asks = row("Release the next version"), works = row("Fix the sidebar")
+        XCTAssertFalse(works.exists)
+        open()
+        driver.shot("tab-list")
+        XCTAssert(asks.exists && works.exists, "the tabs of the space")
+        works.tap()
+        driver.wait(1.5)
+        driver.shot("tab-list-chosen")
+        XCTAssertFalse(works.exists, "a choice closes the list")
+        open()
+        driver.shot("tab-list-again")
+        XCTAssert(works.isSelected, "the tab that shows is marked")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+        driver.wait(1.5)
+        XCTAssertFalse(works.exists, "a tap outside closes the list")
+        // A long press has the menu of the tab, as before.
+        app.buttons.matching(NSPredicate(format: "isSelected == true")).firstMatch.press(forDuration: 1.2)
+        driver.wait(1)
+        driver.shot("tab-list-menu")
+        XCTAssert(app.buttons["Close Tab"].firstMatch.exists)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+        driver.wait(1.5)
+        open()
+        app.buttons["Search All Tabs"].firstMatch.tap()
+        driver.wait(1.5)
+        driver.shot("tab-list-search")
+        XCTAssert(app.searchFields.firstMatch.exists || app.textFields.firstMatch.exists, "the list opens the search")
+    }
+
+    /// Each pane of a split tab has its page, and a close leaves the other one.
+    func testPanesOfASplitTab() {
+        let pin = row("Pin a tab for all spaces"), beside = row("Pane beside the pin")
+        func open() {
+            app.buttons.matching(NSPredicate(format: "isSelected == true")).firstMatch.tap()
+            driver.wait(1.5)
+        }
+        open()
+        driver.shot("split-list")
+        XCTAssert(pin.exists && beside.exists, "both panes are in the list")
+        pin.tap()
+        driver.wait(2)
+        driver.shot("split-first")
+        XCTAssert(label("Terminal").exists)
+        // The other pane is the next page.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.3))
+            .press(forDuration: 0, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.3)))
+        driver.wait(2)
+        driver.shot("split-swiped")
+        open()
+        XCTAssert(beside.isSelected, "a swipe goes to the other pane")
+        beside.tap()
+        driver.wait(1.5)
+        app.buttons.matching(NSPredicate(format: "isSelected == true")).firstMatch.press(forDuration: 1.2)
+        driver.wait(1)
+        driver.shot("split-menu")
+        app.buttons["Close Pane"].firstMatch.tap()
+        driver.wait(3)
+        open()
+        driver.shot("split-closed")
+        XCTAssertFalse(beside.exists, "the pane is closed")
+        XCTAssert(pin.exists, "the other pane of the tab stays")
+    }
+
+    /// A tap anywhere on the row of a space shows or hides its tabs, and the list stays.
+    func testTapASpace() {
+        app.buttons["Machines and Spaces"].firstMatch.tap()
+        driver.wait(1)
+        let space = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Space ' AND label ENDSWITH ' tabs' AND value == 'Open'")).firstMatch
+        XCTAssert(space.exists)
+        let name = space.label
+        XCTAssert(row("Fix the sidebar").exists)
+        app.buttons[name].firstMatch.tap()
+        driver.wait(1)
+        driver.shot("space-closed")
+        XCTAssert(app.navigationBars["Machines"].exists, "the list stays")
+        XCTAssertFalse(row("Fix the sidebar").exists)
+        app.buttons[name].firstMatch.tap()
+        driver.wait(1)
+        driver.shot("space-open")
+        XCTAssert(app.navigationBars["Machines"].exists, "the list stays")
+        XCTAssert(row("Fix the sidebar").exists)
+    }
+
     func testPullTheKeyboardDown() {
         let keyboard = app.keyboards.firstMatch
         let terminal = label("Terminal")
@@ -140,19 +229,24 @@ final class MachinesTests: XCTestCase {
         XCTAssertFalse(app.staticTexts["Favorites"].exists, "no favorites, no section")
     }
 
-    func testTapTheTabForSearch() {
+    /// The conversation stays while the machine does not answer after the background. What runs the
+    /// test ends the tunnel to the machines at the first note and starts it again at the second.
+    func testConversationAfterTheBackground() {
         launchConversation()
-        let active = app.buttons.matching(NSPredicate(format: "selected == true")).firstMatch
-        active.press(forDuration: 1.2)
-        driver.wait(1)
-        driver.shot("tab-long-press")
-        XCTAssert(app.buttons["Rename Tab"].exists, "a long press still has the menu")
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)).tap()
-        driver.wait(1)
-        active.tap()
-        driver.wait(1.5)
-        driver.shot("tab-search")
-        XCTAssert(app.searchFields.firstMatch.exists || app.textFields.firstMatch.exists, "one tap opens the search")
+        XCTAssert(part("two litres").exists)
+        XCUIDevice.shared.press(.home)
+        driver.note("break the tunnel")
+        driver.wait(18)
+        app.activate()
+        for number in 1...6 {
+            driver.wait(1)
+            driver.shot("back-\(number)")
+            XCTAssert(part("two litres").exists, "the conversation \(number) s after the background")
+        }
+        driver.note("mend the tunnel")
+        driver.wait(12)
+        driver.shot("back-again")
+        XCTAssert(part("two litres").exists)
     }
 
     func testReplyAndTalk() {

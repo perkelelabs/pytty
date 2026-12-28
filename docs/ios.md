@@ -42,7 +42,7 @@ command from the settings in a new tab. With *Close Keyboard After Return* in th
 Control or Option closes the keyboard of iOS. A finger that pulls the row of keys, the message bar or the text above them
 down closes the keyboard too.
 
-Each space lists its tabs. A tab with an agent has the state of the agent, what it works on, and below that the number and
+Each space lists its tabs. A tap on the row of a space shows or hides them, and only a tap on a tab goes to a terminal. A tab with an agent has the state of the agent, what it works on, and below that the number and
 the name of the tab. With the order *Priority* (the button with the arrows, on without a choice) the tabs with an agent
 come first, in the order of the [agents list](core-api.md#agents-list) of the core; *Tab Order* is that of the tab bar.
 
@@ -50,7 +50,12 @@ come first, in the order of the [agents list](core-api.md#agents-list) of the co
 list, with its machine and its space. The mark is part of the shared tab ([cluster.md](cluster.md)): it is the same on all
 computers, and Linux shows it as a star.
 
-A tap on another tab in the tab bar shows it. A tap on the tab that shows opens the search.
+A tap on another tab in the tab bar shows it. A tap on the tab that shows opens a list of the tabs of the space, with
+the state of each agent, and the search above them.
+
+The phone shows one pane at a time. Each pane of a split tab is a page and a tab of its own in the bar and in the lists,
+next to the others of its tab, with its own title and agent. *Close Pane* closes only that pane. *Rename*, *Move* and
+*Add to Favorites* are for the whole tab.
 
 Hold a tab to rename it, to move it in the bar or to another space, or to move it to another machine. The phone cannot run
 a move command, so another pytty of the cluster does it ([cluster.md](cluster.md#moves)).
