@@ -292,7 +292,7 @@ export class View {
   sent(text) {
     // The commands of an agent do not go to its log as they are written, nor do answers.
     if (this.state === null || this.live.childElementCount || /^\s*[/!]/.test(text) || !text.trim()) return;
-    this.pending.push({ text, since: Date.now() });
+    this.pending.push({ text, since: Date.now(), waits: !!this.work });
     this.drawWaiting();
     this.drawThinking();
     this.toEnd(false);
@@ -316,11 +316,13 @@ export class View {
     // An agent that does nothing has read all; an old log can end with some in the queue.
     const queue = this.work ? this.queue.filter((each) => !each.hidden) : [];
     const each = [...queue.map(({ text }) => [text, "Waits"]), ...this.pending.map(({ text }) => [text, "Sent"])];
-    const key = JSON.stringify([each, !!this.work]);
+    // An agent that did nothing took the message at once: only its log is late.
+    const waits = !!this.work && (queue.length > 0 || this.pending.some((one) => one.waits));
+    const key = JSON.stringify([each, waits]);
     if (key === this.waitingKey) return;
     this.waitingKey = key;
     const rows = each.map(([text, state]) => this.mine(text, state));
-    if (each.length && this.work) {
+    if (waits) {
       rows.push(el("button.send-now", {
         title: "Send Now (Ctrl+Enter)",
         onclick: () => this.host.send("read_send_now"),

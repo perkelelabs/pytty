@@ -221,6 +221,12 @@ def main():
             log.new()
             rows = ["A new conversation", ""]
             continue
+        if said == "late":
+            # It works before its log has the message.
+            log.status("busy")
+            for second in range(10):
+                draw(rows, [f"✽ Watering… ({second}s · ↓ 1.2k tokens)", "", f"{sign} ", status])
+                key(0.25)
         if NAME == "claude" and said == "work":
             # A notice from before a restart, which never goes, and a message that waited.
             wait = {"type": "queue-operation", "timestamp": now(), "sessionId": log.id}
