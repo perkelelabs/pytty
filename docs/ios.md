@@ -245,6 +245,8 @@ just ios testflight    # archive + upload to App Store Connect / TestFlight
 
 Set `BUILD_NUMBER`, `PYTTY_TEAM_ID`, and `PYTTY_BUNDLE_ID` as needed. For non-interactive signing and
 upload, set `ASC_KEY_PATH`, `ASC_KEY_ID`, and `ASC_ISSUER_ID` to an App Store Connect API team key.
+Over ssh the login keychain is locked: `PYTTY_APP_PROFILE` (the name of an App Store profile), `PYTTY_KEYCHAIN` and
+`PYTTY_KEYCHAIN_PASSWORD_FILE` sign with the distribution certificate in a keychain of its own instead.
 
 ## Test in the simulator
 
