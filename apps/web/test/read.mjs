@@ -90,6 +90,7 @@ for (const agent of ["claude", "agy", "codex"]) {
   await check(`${agent}: what it does now`, async () => (await view(phone)).locator(".status b").isVisible());
   await check(`${agent}: Stop button shows while working`, async () => await (await view(phone)).locator(".status").getByRole("button", { name: "Stop" }).isVisible());
   await phone.waitForTimeout(1500);
+  await check(`${agent}: a message that the agent reads does not wait`, async () => await (await view(phone)).locator(".waiting .me").count() === 0);
   await shot(phone, `${agent}-work`);
   await check(`${agent}: it follows`, async () => (await items(phone)).includes("You said: work") && (await place(phone)).end < 3, 20000);
   await type(phone, "ask");

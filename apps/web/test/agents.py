@@ -221,6 +221,11 @@ def main():
             log.new()
             rows = ["A new conversation", ""]
             continue
+        if NAME == "claude" and said == "work":
+            # A notice from before a restart, which never goes, and a message that waited.
+            wait = {"type": "queue-operation", "timestamp": now(), "sessionId": log.id}
+            log.write([{**wait, "operation": "enqueue", "content": "<task-notification>lost</task-notification>"},
+                       {**wait, "operation": "enqueue", "content": said}, {**wait, "operation": "dequeue"}])
         log.write(log.entry("me", text=said))
         if said == "ask":
             chosen = ask(log, rows, sign)

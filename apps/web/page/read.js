@@ -205,6 +205,9 @@ export class View {
       switch (item.is) {
         case "me":
           own.push(item.text);
+          // The agent has read it, also when its log took something else out of the queue: notices
+          // that waited when Claude Code ended stay in the log without an end.
+          if (!old) this.queue = this.queue.filter((each) => plain(each.text) !== plain(item.text));
           add(this.mine(item.text, known ? time(date) : "", item.pictures));
           if (known) last.time = date;
           break;
