@@ -35,7 +35,7 @@ if [ -z "$(find "$fonts" -name AdwaitaMono-Regular.ttf 2>/dev/null)" ]; then
   fonts=$target/$name
   # The cache of CI can bring the directory back without its files.
   if [ -z "$(find "$fonts" -name AdwaitaMono-Regular.ttf 2>/dev/null)" ]; then
-    curl -fsSL -o "$target/$name.tar.xz" "https://download.gnome.org/sources/adwaita-fonts/51/$name.tar.xz"
+    curl -fsSL --retry 5 -o "$target/$name.tar.xz" "https://download.gnome.org/sources/adwaita-fonts/51/$name.tar.xz"
     echo "fa104ae2c1b96580d322f563ffe8b2dfca5296b0eca4971efd2d8011405123d2  $target/$name.tar.xz" |
       { sha256sum -c - 2>/dev/null || shasum -a 256 -c -; } >/dev/null
     # For the tar of Windows, `D:` in a path is another computer.
