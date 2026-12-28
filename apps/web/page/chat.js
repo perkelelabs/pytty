@@ -15,6 +15,8 @@ let view = null;
 let box = null;
 /** What the agent does, in its own words: `{ text, about }`. */
 let work = null;
+/** Whether the terminal screen shows an approval or question prompt. */
+let screenBlocked = false;
 /** The messages that the agent has not read yet: `{ text, hidden }`. */
 let queue = [];
 /** How much of its limits each agent has used, by its name: `{ name, used, reset }`. */
@@ -25,6 +27,7 @@ const UNKNOWN = "Codex does not show which conversation this is. "
   + "Add thread-id to its status line: /statusline in Codex.";
 /** The tools that wait for their result, by id. */
 const tools = new Map();
+const ASK_TOOLS = new Set(["ask_question", "AskUserQuestion", "request_user_input"]);
 
 /** The agents whose conversations the server can read, with their names. */
 const AGENTS = { claude: "Claude", codex: "Codex", agy: "Antigravity", antigravity: "Antigravity" };
@@ -58,6 +61,7 @@ export function showChat(again = false) {
     view = null;
     tools.clear();
     work = null;
+    screenBlocked = false;
     queue = [];
     if (pane !== null) {
       view = el("div", { id: "chat", role: "log", ariaLabel: "Conversation" },
@@ -194,22 +198,26 @@ function state() {
   const now = focusedPane()?.state;
   const line = view.querySelector(".state");
   showQueue();
-  const all = JSON.stringify([now, work]);
+  const pendingAsk = [...tools.values()].some((box) => ASK_TOOLS.has(box.dataset.name));
+  const pendingStalled = tools.size > 0 && now === "working" && !work;
+  const blocked = now === "blocked" || screenBlocked || pendingAsk || pendingStalled;
+  const all = JSON.stringify([now, blocked, work]);
   if (line.dataset.now === all) return;
   const stays = atEnd() || !line.dataset.now?.startsWith(`["${now}"`);
   line.dataset.now = all;
-  if (now === "blocked") {
+  if (blocked) {
     line.replaceChildren(el("button.pill.suggested", { onclick: toggle }, `${agentName() ?? "The agent"} asks something: show the terminal`));
   } else {
     line.replaceChildren(...(now === "working" ?
       [el("span.mark.working", {}, work?.text ?? "Working…"), work?.about ? el("small", {}, work.about) : null].filter(Boolean) : []));
   }
-  if (now === "blocked" || now === "working") follow(stays);
+  if (blocked || now === "working") follow(stays);
 }
 
-export function chatStatus({ pane, work: now, limits: used }) {
+export function chatStatus({ pane, work: now, limits: used, blocked = false }) {
   if (!view || pane !== open) return;
   work = now;
+  screenBlocked = !!blocked;
   // A narrow terminal can have no room for them: then the last ones stay.
   if (used.length) { limits.set(agentName(), used); showLimits(); }
   state();
@@ -305,6 +313,7 @@ export function chatItems({ pane, new: fresh, items, unknown }) {
     if (element) list.append(element);
   }
   showQueue();
+  state();
   follow(stays);
 }
 
@@ -313,13 +322,15 @@ function draw(item) {
   if (item.is === "agent") return el("div.agent", {}, markdown(item.text));
   if (item.is === "thought") return fold("thought", [el("b", {}, "Thought")], item.text);
   if (item.is === "tool") {
-    const box = fold("tool", [el("b", {}, item.name), el("span", {}, item.about)], item.text);
+    const box = fold("tool.pending", [el("b", {}, item.name), el("span", {}, item.about)], item.text);
+    box.dataset.name = item.name;
     tools.set(item.id, box);
     return box;
   }
   const tool = tools.get(item.id);
   tools.delete(item.id);
   if (!tool) return null;
+  tool.classList.remove("pending");
   tool.classList.toggle("failed", item.error);
   if (item.text) tool.append(el("pre", {}, item.text));
   return null;

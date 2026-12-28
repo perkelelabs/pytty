@@ -251,6 +251,7 @@ body.on-link .pane canvas { cursor: pointer !important; }
 #chat table { border-collapse: collapse; font-size: 14px; }
 #chat th, #chat td { padding: 5px 9px; border: 1px solid var(--line); text-align: left; vertical-align: top; }
 #chat details { border-radius: 10px; background: color-mix(in srgb, currentColor 6%, transparent); font-size: 14px; }
+#chat details.pending summary b::after { content: " …"; opacity: .65; }
 #chat summary { display: flex; align-items: center; gap: 7px; min-height: 36px; padding: 0 11px; list-style: none; }
 #chat summary::-webkit-details-marker { display: none; }
 #chat summary .icon { width: 12px; height: 12px; opacity: .6; transition: transform .12s; }

@@ -14,6 +14,44 @@ const STATUS_ROWS: usize = 8;
 /// The most characters of the line of the work.
 const MAX_WORK: usize = 80;
 
+/// The rows at the end of the screen that can have a prompt or selection hint.
+const BLOCKED_ROWS: usize = 16;
+
+/// Whether the terminal screen shows a prompt or selection UI waiting for the user.
+pub fn blocked(agent: Agent, screen: &str) -> bool {
+    let mut rows = screen
+        .trim_end()
+        .lines()
+        .rev()
+        .map(str::trim)
+        .filter(|row| !row.is_empty())
+        .take(BLOCKED_ROWS);
+    match agent {
+        Agent::Antigravity | Agent::Claude | Agent::Codex => rows.any(is_prompt_row),
+    }
+}
+
+fn is_prompt_row(row: &str) -> bool {
+    let lower = row.to_ascii_lowercase();
+    let hints = [
+        "esc to cancel",
+        "enter to confirm",
+        "enter to select",
+        "enter to submit",
+        "space to select",
+        "allow once",
+        "always allow",
+        "allow for this session",
+        "don't allow",
+        "do you want to proceed",
+        "do you want to run",
+    ];
+    if hints.iter().any(|hint| lower.contains(hint)) {
+        return true;
+    }
+    ["[y/n]", "(y/n)"].iter().any(|tag| lower.ends_with(tag))
+}
+
 /// The words of the agent for its work and what it adds to them: `Transmuting…`, `12s · ↓ 1k
 /// tokens`.
 pub fn work(agent: Agent, screen: &str) -> Option<(String, String)> {
@@ -272,5 +310,14 @@ mod tests {
             ]
         );
         assert!(limits("in 5h we meet").is_empty());
+    }
+
+    #[test]
+    fn prompts_on_the_screen() {
+        let prompt = "Run command: rm -rf build\n  Allow once\n  Always allow\n  Esc to cancel";
+        assert!(blocked(Agent::Antigravity, prompt));
+        assert!(blocked(Agent::Claude, "Do you want to proceed? (y/n)"));
+        assert!(!blocked(Agent::Antigravity, "Running command... 5s\n> "));
+        assert!(!blocked(Agent::Antigravity, "Sure, I can help.\n> "));
     }
 }

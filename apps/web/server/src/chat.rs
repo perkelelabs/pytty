@@ -128,13 +128,14 @@ impl Chat {
             *self.shown.lock().unwrap_or_else(PoisonError::into_inner) = Some(id);
         }
         let work = screen::work(self.agent, text);
+        let blocked = work.is_none() && screen::blocked(self.agent, text);
         // The status line of Codex has what is left of its limits; its file has what is used.
         let limits = match self.agent {
             Agent::Codex => Vec::new(),
             Agent::Claude | Agent::Antigravity => screen::limits(text),
         };
         let status = json!({
-            "t": "chat_status", "pane": self.pane, "limits": limits,
+            "t": "chat_status", "pane": self.pane, "limits": limits, "blocked": blocked,
             "work": work.map(|(text, about)| json!({ "text": text, "about": about })),
         });
         if *self.status.borrow() != status {
