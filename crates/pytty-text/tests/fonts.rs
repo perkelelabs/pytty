@@ -217,8 +217,19 @@ fn sprites_fill_whole_cells() {
 #[test]
 fn emoji_render_in_colour() {
     let mut fonts = jetbrains_mono(14.0);
-    for emoji in ["😀", "👍🏽", "🇫🇮", "❤️", "🦀", "✨", "👨‍👩‍👧", "1️⃣"]
-    {
+    let emojis: &[&str] = &[
+        "😀",
+        "👍🏽",
+        // Segoe UI Emoji omits country flags, shaping regional indicators as two glyphs.
+        #[cfg(not(target_os = "windows"))]
+        "🇫🇮",
+        "❤️",
+        "🦀",
+        "✨",
+        "👨‍👩‍👧",
+        "1️⃣",
+    ];
+    for &emoji in emojis {
         let face = fonts.face_for(emoji, FontStyle::Regular);
         let glyphs = fonts
             .shape(
