@@ -2435,7 +2435,7 @@ impl Session {
             Program::Pty { .. } => {
                 let mut vt = self.shared.lock_vt_timed();
                 *self.pane.lock() = size;
-                let (_, grid, resized) = self.fit(&mut vt)?;
+                let (_, grid, resized) = self.fit(&mut vt, true)?;
                 drop(vt);
                 if resized.is_some() {
                     self.resize_pty(resized)?;
@@ -2481,12 +2481,17 @@ impl Session {
     /// timestamps on, the primary screen, a program of its own (tmux sizes its panes).
     /// Called with the terminal locked. Returns whether the column shows, the target grid,
     /// and when the grid changed, the size for [`Session::resize_pty`] once the terminal is
-    /// unlocked.
-    fn fit(&self, vt: &mut Vt) -> Result<(bool, GridSize, Option<GridSize>)> {
+    /// unlocked. Without `gives_size` ([`Session::gives_size`]) the grid stays as it is.
+    fn fit(&self, vt: &mut Vt, gives_size: bool) -> Result<(bool, GridSize, Option<GridSize>)> {
         if matches!(self.program, Program::Tmux) {
             return Ok((false, vt.size(), None));
         }
         let times = self.timestamps() && !vt.alt_screen();
+        if !gives_size {
+            let grid = vt.size();
+            let pane = grid.cols.saturating_add(TIMESTAMP_COLUMNS);
+            return Ok((times && pane >= MIN_COLUMNS_WITH_TIMESTAMPS, grid, None));
+        }
         let (grid, times) = grid_in_pane(*self.pane.lock(), times);
         let old = vt.size();
         if old == grid {
@@ -2525,6 +2530,22 @@ impl Session {
             )
         });
         Ok((times, grid, Some(grid)))
+    }
+
+    /// Whether a view gave the session its size, and did not release it since.
+    pub(crate) fn gave_size(&self) -> bool {
+        self.sent_size.lock().is_some()
+    }
+
+    /// Whether the program has the size of this pane. A tyttyy session can be on the screen of
+    /// another client at the same time: until a view here gives it a size
+    /// ([`Session::resize`]), and after [`Session::release_size`], this one only shows it in
+    /// the size that it has. `pane` is then no size of a view, but the default one or an old one.
+    fn gives_size(&self) -> bool {
+        match &self.program {
+            Program::Pty { master, .. } => self.gave_size() || master.tyttyy_size().is_none(),
+            Program::Tmux => false,
+        }
     }
 
     /// The PTY follows a grid that [`Session::fit`] changed.
@@ -3722,7 +3743,7 @@ impl Session {
                 return Ok(false);
             }
             // The timestamp column comes and goes with timestamps and the alternate screen.
-            let (shows_times, _, resized) = self.fit(&mut vt)?;
+            let (shows_times, _, resized) = self.fit(&mut vt, self.gives_size())?;
             let view = match &mut side.view {
                 Some(view) => view,
                 None => side.view.insert(RenderView::new()?),

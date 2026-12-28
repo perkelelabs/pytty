@@ -60,7 +60,7 @@ pub fn uninstall(installed: &Installed, report: &dyn Report) -> Result<()> {
         // Moves this exe out of the folder; a copy deletes it once this process has exited.
         self_replace::self_delete_outside_path(dir).context("cannot remove pytty-setup.exe")?;
     }
-    remove_folders(dir);
+    remove_folders(dir, &files);
     reg::delete(UNINSTALL)?;
     report.fraction(1.0);
     Ok(())
@@ -93,11 +93,11 @@ fn remove_path_entry(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The install folder and its `bin` once empty, and `%LOCALAPPDATA%\Programs` when pytty
+/// The install folder and the folders of `files` in it once empty, and `%LOCALAPPDATA%\Programs` when pytty
 /// was the last thing in it.
-fn remove_folders(dir: &Path) {
+fn remove_folders(dir: &Path, files: &[String]) {
     let parent = dir.parent().unwrap_or(dir);
-    fsops::remove_empty_dirs(&dir.join("bin"), parent);
+    fsops::remove_folders_of(dir, files, parent);
     if dir.exists() {
         log!(
             "kept {}: it holds files setup did not install",

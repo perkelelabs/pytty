@@ -103,7 +103,7 @@ b8() {
   # asked again (Cancel) until it has the core's text of the new default, 10 s at most.
   local try
   for try in $(seq 20); do
-    ui press 3  # Delete... the selected profile
+    ui press 4  # Delete... the selected profile (3 resets it)
     texts > "$tmp/p-delete.txt"
     { grep -q 'It is the default profile' "$tmp/p-delete.txt" || ((try == 20)); } && break
     ui press 0  # Cancel
@@ -131,15 +131,15 @@ check_profiles_tab() {
 }
 
 b9() {
-  ui press 4; ui type 0 /bin/zsh  # Command: Add Path to Command
-  ui press 5; ui type 1 -l  # Add Argument
+  ui press 5; ui type 0 /bin/zsh  # Command: Add Path to Command
+  ui press 6; ui type 1 -l  # Add Argument
   cp "$PYTTY_CONFIG" "$tmp/q-command.toml"
   ui type 3 16  # Font size
   cp "$PYTTY_CONFIG" "$tmp/q-size.toml"
   ui items 2 > "$tmp/q-light.txt"; ui items 1 > "$tmp/q-dark.txt"
   texts > "$tmp/q-texts.txt"
-  ui press 11; cp "$PYTTY_CONFIG" "$tmp/q-reset-size.toml"  # Reset of the font size
-  ui press 7; cp "$PYTTY_CONFIG" "$tmp/q-reset-command.toml"  # Reset of the command
+  ui press 12; cp "$PYTTY_CONFIG" "$tmp/q-reset-size.toml"  # Reset of the font size
+  ui press 8; cp "$PYTTY_CONFIG" "$tmp/q-reset-command.toml"  # Reset of the command
 }
 check round2 profile-fields
 check_profile_fields() {
@@ -153,7 +153,9 @@ check_profile_fields() {
   grep -q '^command' "$tmp/q-reset-size.toml" || fail "B9: Reset of the size removed the command: $(cat "$tmp/q-reset-size.toml")"
   grep -q '^command' "$tmp/q-reset-command.toml" && fail "B10: Reset left command: $(cat "$tmp/q-reset-command.toml")"
   grep -q 'PyTTY Light' "$tmp/q-light.txt" && grep -q 'Catppuccin Latte' "$tmp/q-light.txt" || fail "B9: light schemes: $(cat "$tmp/q-light.txt")"
-  grep -qE 'Dracula|PyTTY Dark|Mocha|Tokyo Night(,|$)' "$tmp/q-light.txt" && fail "B9: the light picker lists a dark scheme: $(cat "$tmp/q-light.txt")"
+  # Each picker lists every scheme.
+  grep -q 'Dracula' "$tmp/q-light.txt" && grep -q 'Catppuccin Latte' "$tmp/q-dark.txt" \
+    || fail "B9: a scheme picker does not list every scheme: $(cat "$tmp/q-light.txt" "$tmp/q-dark.txt")"
   grep -q 'uses the general setting' "$tmp/q-texts.txt" && grep -q 'A terminal switches to this profile' "$tmp/q-texts.txt" \
     || fail "B10: the text at the bottom: $(tail -3 "$tmp/q-texts.txt")"
   echo "checks: profile fields, command list and Reset ok (B9, B10)"
@@ -166,7 +168,7 @@ check_manage_profiles() {
   drive ui press 0                       # General > Default profile: Manage Profiles…
   settings_run general
   grep -q '^profiles: home, work' "$tmp/last-options.txt" || fail "B11: Manage Profiles… of General did not select the Profiles tab: $(head -3 "$tmp/last-options.txt")"
-  drive ui press 3                       # Hotkey Window > Profile: Manage Profiles… (after the recorder and the stepper)
+  drive ui press 8                       # Hotkey Window > Profile: Manage Profiles… (after the 2 recorders and 3 steppers)
   settings_run hotkey
   grep -q '^profiles: home, work' "$tmp/last-options.txt" || fail "B11: Manage Profiles… of Hotkey Window did not select the Profiles tab: $(head -3 "$tmp/last-options.txt")"
   "$here/smoke.sh" - <<STEPS
@@ -208,7 +210,7 @@ check_color_overrides() {
 # --- A12, A7: the hotkey animation help and the repeat mark switch -------------------------
 b12() {
   texts > "$tmp/h-texts.txt"
-  ui type 2 0  # Animation (ms) = 0 (after the height and width fields)
+  ui type 4 0  # Animation (ms) = 0 (after 2 fields of the visor, the height and the width)
   cfg animation_ms > "$tmp/h-animation.txt"
 }
 check round2 hotkey-animation
@@ -224,8 +226,8 @@ check_hotkey_animation() {
 # ADR 0001: the number fields of height and width write a percentage as a string when the
 # row shows a share (the default: 80 % both ways, ADR 0025; typing it writes nothing).
 bh() {
-  ui type 0 30; cfg height > "$tmp/h-height.txt"
-  ui type 1 60; cfg width > "$tmp/h-width.txt"
+  ui type 2 30; cfg height > "$tmp/h-height.txt"
+  ui type 3 60; cfg width > "$tmp/h-width.txt"
 }
 check round2 hotkey-percent
 check_hotkey_percent() {

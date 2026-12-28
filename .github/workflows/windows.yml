@@ -138,7 +138,8 @@ jobs:
         run: >-
           scripts/ci/changes.sh packaging LICENSE docs/licenses.md apps/windows/packaging
           apps/windows/scripts apps/windows/build apps/windows/resources apps/windows/Cargo.toml
-          apps/windows-installer .github/actions/windows-setup .github/workflows/windows.yml
+          apps/windows-installer apps/web/build.sh .github/actions/windows-setup
+          .github/workflows/windows.yml
           .github/workflows/package-windows.yml
 
   # Release build, pytty-setup and the zip, install-tested; parallel to the tests (the release

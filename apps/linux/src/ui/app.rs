@@ -504,11 +504,23 @@ impl PyTTYApplication {
             ".pytty-sidebar separator.pytty-tier-separator { min-height: 1px; margin: 3px 6px 5px 6px; ",
             "background-color: color-mix(in srgb, currentColor 14%, transparent); }\n",
             ".pytty-sidebar .pytty-bold { font-weight: bold; }\n",
+            // As high as the letters of a line, and one cell of space to the text.
+            ".pytty-sidebar .pytty-row-icon { -gtk-icon-size: 1.1em; margin: 0.1em 0.6em 0 0; }\n",
             // The sort label of the agents list: text of one line, as the heading.
             ".pytty-sidebar button.pytty-sort { min-height: 0; min-width: 0; padding: 0 6px; ",
             "border: none; font-weight: normal; }\n",
             // The row that navigation mode selects in the sidebar.
             ".pytty-sidebar row.pytty-navigation { box-shadow: inset 0 0 0 2px var(--accent-bg-color); }\n",
+            // A drag over the sidebar (`sidebar.rs`, `DropMarks`). GTK draws thin frames for
+            // it, also around the whole sidebar: the rows have marks of their own.
+            ".pytty-sidebar :drop(active) { box-shadow: none; }\n",
+            ".pytty-sidebar row.pytty-drop-refuses { opacity: 0.4; }\n",
+            ".pytty-sidebar row.pytty-drop-before { box-shadow: inset 0 3px var(--accent-bg-color); }\n",
+            ".pytty-sidebar row.pytty-drop-after { box-shadow: inset 0 -3px var(--accent-bg-color); }\n",
+            // The margin keeps the label off the pointer and the row under it.
+            ".pytty-drag-label { margin: 16px 0 0 14px; padding: 4px 10px; border-radius: 8px; ",
+            "background: var(--popover-bg-color); color: var(--popover-fg-color); ",
+            "border: 1px solid color-mix(in srgb, currentColor 25%, transparent); }\n",
             // Where a dragged pane would land.
             ".pytty-pane-drop { background: color-mix(in srgb, var(--accent-bg-color) 25%, transparent); ",
             "border: 2px solid var(--accent-bg-color); }\n",

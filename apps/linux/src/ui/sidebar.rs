@@ -41,18 +41,19 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib, graphene};
 use pytty_core::{
-    AgentPaneRow, AgentPaneState, AgentsHeading, AgentsListRow, AgentsSort, Direction, MachineLink,
-    MachineRow, PaneId, SIDEBAR_WIDTH_MIN, SidebarItem, SidebarNavigation, SpaceId, TabId,
-    WindowId, Workspace,
+    AgentIcon, AgentPaneRow, AgentPaneState, AgentsHeading, AgentsListRow, AgentsSort, Direction,
+    MachineLink, MachineRow, PaneId, ProjectIcon, SIDEBAR_WIDTH_MIN, SidebarItem,
+    SidebarNavigation, SpaceId, TabId, WindowId, Workspace,
 };
 
 use super::app::{PyTTYApplication, with_ws};
 use super::sidebar_lists::{Section, SidebarLists};
-use super::sidebar_look::state_class;
+use super::sidebar_look::{icon_class, state_class};
 use super::sidebar_split::SidebarSplit;
 use super::tab::TabContent;
 use super::window::{
@@ -76,6 +77,49 @@ const AGENT_META_CLASS: &str = "pytty-agent-meta";
 const AGENT_PROGRAM_CLASS: &str = "pytty-agent-program";
 /// The CSS class on the 1 px horizontal divider between attention and non-attention rows.
 const TIER_SEPARATOR_CLASS: &str = "pytty-tier-separator";
+
+/// The CSS class of the icon of a row; its size follows the font of the sidebar.
+const ICON_CLASS: &str = "pytty-row-icon";
+/// The CSS class of the lists while a drag is over them.
+const DRAGGING_CLASS: &str = "pytty-dragging";
+/// The CSS class of a row that does not take what the user drags.
+const REFUSES_CLASS: &str = "pytty-drop-refuses";
+/// The CSS class of the picture of a dragged row.
+const DRAG_LABEL_CLASS: &str = "pytty-drag-label";
+
+/// What a drop on the row under the pointer does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DropPlace {
+    /// It goes into the space or to the machine of the row: the whole row has the accent
+    /// colour.
+    Into,
+    /// It takes the place above the row: a line at the top edge.
+    Before,
+    /// It takes the place below the row: a line at the bottom edge.
+    After,
+}
+
+impl DropPlace {
+    const ALL: [Self; 3] = [Self::Into, Self::Before, Self::After];
+
+    fn class(self) -> &'static str {
+        match self {
+            Self::Into => "pytty-drop-into",
+            Self::Before => "pytty-drop-before",
+            Self::After => "pytty-drop-after",
+        }
+    }
+
+    /// Where a row that moves from index `from` of a list lands with a drop on row `to`: it
+    /// takes the index of that row. `from` is none when it comes from another list.
+    fn reorder(from: Option<usize>, to: usize) -> Self {
+        if from.is_some_and(|from| from < to) {
+            Self::After
+        } else {
+            Self::Before
+        }
+    }
+}
 
 /// A tab that the user dropped on a space row, until its page lands in a tab view
 /// ([`PyTTYApplication::space_drop`]).
@@ -122,6 +166,8 @@ struct Row {
     row: gtk::ListBoxRow,
     status: StateSymbol,
     number: gtk::Label,
+    /// The favicon of the project.
+    icon: gtk::Image,
     name: gtk::Label,
     /// The accessible label of the row.
     label: RefCell<String>,
@@ -160,12 +206,19 @@ pub struct RowData {
     pub name: String,
     /// The state of the space from the core (`Workspace::space_state`).
     pub status: Option<AgentPaneState>,
+    pub icon: Option<Arc<ProjectIcon>>,
+    /// A row of the list has an icon: the rows with none keep its place empty, so that the
+    /// names align.
+    pub icon_column: bool,
 }
 
 /// The widgets of one row of the agents list.
 struct AgentRow {
     row: gtk::ListBoxRow,
     state: StateSymbol,
+    /// The icon of the agent program; hidden on a heading row.
+    icon: gtk::Image,
+    shown_icon: Cell<Option<AgentIcon>>,
     /// The primary line: `<heading> · <subtitle>` in `grouped` (the suffix is dim and
     /// non-bold via Pango attributes), the wrapped task title on a 2-line `priority` row,
     /// the compact location on a 1-line `priority` row, or the title of a heading row.
@@ -1106,15 +1159,16 @@ fn divider_reset() -> gtk::GestureClick {
 pub fn rows_of(ws: &Workspace, window: WindowId) -> Option<(Vec<RowData>, usize)> {
     let all = ws.spaces(window)?;
     let shown = all.spaces.get(all.active_space)?;
-    let rows = all
-        .spaces
-        .iter()
-        .filter(|space| space.machine == shown.machine)
+    let here = || (all.spaces.iter()).filter(|space| space.machine == shown.machine);
+    let icon_column = here().any(|space| space.icon.is_some());
+    let rows = here()
         .map(|space| RowData {
             space: space.id,
             number: space.number,
             name: space.name.clone(),
             status: ws.space_state(window, space.id),
+            icon: space.icon.clone(),
+            icon_column,
         })
         .collect();
     Some((rows, shown.number - 1))
@@ -1128,6 +1182,7 @@ fn new_row() -> Row {
         .xalign(0.0)
         .css_classes([DIM_CLASS])
         .build();
+    let icon = row_icon();
     let name = gtk::Label::builder()
         .xalign(0.0)
         .hexpand(true)
@@ -1136,6 +1191,7 @@ fn new_row() -> Row {
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     content.append(&status.label);
     content.append(&number);
+    content.append(&icon);
     content.append(&name);
     let row = gtk::ListBoxRow::builder()
         .child(&content)
@@ -1145,9 +1201,50 @@ fn new_row() -> Row {
         row,
         status,
         number,
+        icon,
         name,
         label: RefCell::default(),
         data: RefCell::default(),
+    }
+}
+
+/// An empty icon of a row. The text of the row says what it means, so a screen reader skips
+/// it.
+fn row_icon() -> gtk::Image {
+    let icon = gtk::Image::builder()
+        .css_classes([ICON_CLASS])
+        .valign(gtk::Align::Start)
+        .visible(false)
+        .build();
+    icon.update_state(&[gtk::accessible::State::Hidden(true)]);
+    icon
+}
+
+/// The picture of `icon` for GTK, in the CSS colour of its widget: GTK does not give that
+/// colour to `currentColor`, but to a paint server of its own.
+fn agent_paintable(icon: AgentIcon) -> gtk::Svg {
+    let svg = icon
+        .svg()
+        .replace("currentColor", "url(#gpa:foreground) black");
+    gtk::Svg::from_bytes(&glib::Bytes::from_owned(svg))
+}
+
+/// The picture of `icon` for GTK.
+fn project_paintable(icon: &ProjectIcon) -> gdk::Paintable {
+    match icon {
+        ProjectIcon::Svg(bytes) => gtk::Svg::from_bytes(&glib::Bytes::from(bytes)).upcast(),
+        ProjectIcon::Pixels {
+            width,
+            height,
+            rgba,
+        } => gdk::MemoryTexture::new(
+            *width as i32,
+            *height as i32,
+            gdk::MemoryFormat::R8g8b8a8,
+            &glib::Bytes::from(rgba),
+            *width as usize * 4,
+        )
+        .upcast(),
     }
 }
 
@@ -1155,6 +1252,12 @@ fn fill_row(row: &Row, data: &RowData) {
     if row.data.borrow().as_ref() == Some(data) {
         return;
     }
+    let shown = row.data.borrow().as_ref().and_then(|d| d.icon.clone());
+    if shown != data.icon {
+        let paintable = data.icon.as_deref().map(project_paintable);
+        row.icon.set_paintable(paintable.as_ref());
+    }
+    row.icon.set_visible(data.icon_column);
     row.data.replace(Some(data.clone()));
     // Only spaces 1 to 9 have a number: their shortcuts select them.
     let number = if data.number <= 9 {
@@ -1533,8 +1636,10 @@ fn new_agent_row() -> AgentRow {
         .build();
     texts.append(&primary_row);
     texts.append(&title);
+    let icon = row_icon();
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     content.append(&state.label);
+    content.append(&icon);
     content.append(&texts);
     let row = gtk::ListBoxRow::builder()
         .child(&content)
@@ -1543,6 +1648,8 @@ fn new_agent_row() -> AgentRow {
     AgentRow {
         row,
         state,
+        icon,
+        shown_icon: Cell::default(),
         heading,
         program,
         title,
@@ -1575,6 +1682,16 @@ fn fill_agent_row(row: &AgentRow, data: &AgentPaneRow, priority: bool) {
     set_widget_class(&row.heading, BOLD_CLASS, agent.state.needs_attention());
     row.row.set_activatable(true);
     row.row.set_selectable(true);
+    let icon = agent.icon();
+    let before = row.shown_icon.replace(Some(icon));
+    if before != Some(icon) {
+        if let Some(before) = before {
+            row.icon.remove_css_class(&icon_class(before));
+        }
+        row.icon.add_css_class(&icon_class(icon));
+        row.icon.set_paintable(Some(&agent_paintable(icon)));
+    }
+    row.icon.set_visible(true);
     row.state.label.set_visible(true);
     row.state.set(Some(agent.state));
     if priority {
@@ -1672,6 +1789,7 @@ fn fill_heading_row(row: &AgentRow, data: &AgentsHeading) {
     row.title.remove_css_class(AGENT_META_CLASS);
     row.title.set_label("");
     row.title.set_visible(false);
+    row.icon.set_visible(false);
     row.state.label.set_visible(false);
     row.state.set(None);
     row.row.set_tooltip_text(None);
@@ -1815,26 +1933,46 @@ fn row_at(list: &gtk::ListBox, spaces: &[SpaceId], y: f64) -> Option<(usize, Spa
     Some((index, *spaces.get(index)?))
 }
 
-/// The drag of a space row: its content is the space ([`SpaceDrag`]), and its icon is the
-/// row.
+/// Gives the drags of `source` a small label at the lower right of the pointer as their
+/// picture, so that it never hides the row under the pointer. The label has the text that the
+/// `prepare` handler puts in the returned cell.
+fn drag_label(source: &gtk::DragSource) -> Rc<RefCell<String>> {
+    let text = Rc::new(RefCell::new(String::new()));
+    source.connect_drag_begin(glib::clone!(
+        #[strong]
+        text,
+        move |_, drag| {
+            let label = gtk::Label::builder()
+                .label(text.borrow().as_str())
+                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .max_width_chars(32)
+                .css_classes([DRAG_LABEL_CLASS])
+                .build();
+            if let Ok(icon) = gtk::DragIcon::for_drag(drag).downcast::<gtk::DragIcon>() {
+                icon.set_child(Some(&label));
+            }
+        }
+    ));
+    text
+}
+
+/// The drag of a space row: its content is the space ([`SpaceDrag`]), and its picture has the
+/// name of the space.
 fn drag_source(spaces: &Rc<RefCell<Vec<SpaceId>>>) -> gtk::DragSource {
     let source = gtk::DragSource::builder()
         .actions(gdk::DragAction::MOVE)
         .build();
+    let text = drag_label(&source);
     source.connect_prepare(glib::clone!(
         #[strong]
         spaces,
-        move |source, x, y| {
+        #[strong]
+        text,
+        move |source, _, y| {
             let list = source.widget().and_downcast::<gtk::ListBox>()?;
             let (_, space) = row_at(&list, &spaces.borrow(), y)?;
-            let row = list.row_at_y(y as i32)?;
-            let at = row.compute_bounds(&list)?;
-            let paintable = gtk::WidgetPaintable::new(Some(&row));
-            source.set_icon(
-                Some(&paintable),
-                x as i32 - at.x() as i32,
-                y as i32 - at.y() as i32,
-            );
+            let name = with_ws(|ws| ws.space_name(ws.window_of_space(space)?, space));
+            text.replace(name.unwrap_or_default());
             let value = SpaceDrag(space.get()).to_value();
             Some(gdk::ContentProvider::for_value(&value))
         }
@@ -1843,28 +1981,29 @@ fn drag_source(spaces: &Rc<RefCell<Vec<SpaceId>>>) -> gtk::DragSource {
 }
 
 /// The drag of an agent row: its content is the tab of the pane ([`AgentTabDrag`]), and
-/// its icon is the row. Headings and pinned panes are not draggable.
+/// its picture has the title of the pane. Headings and pinned panes are not draggable.
 fn agent_drag_source(targets: &Rc<RefCell<Vec<Target>>>) -> gtk::DragSource {
     let source = gtk::DragSource::builder()
         .actions(gdk::DragAction::MOVE)
         .build();
+    let text = drag_label(&source);
     source.connect_prepare(glib::clone!(
         #[strong]
         targets,
-        move |source, x, y| {
+        #[strong]
+        text,
+        move |source, _, y| {
             let list = source.widget().and_downcast::<gtk::ListBox>()?;
             let row = list.row_at_y(y as i32)?;
             let index = usize::try_from(row.index()).ok()?;
-            let Target::Pane { tab: Some(tab), .. } = targets.borrow().get(index).copied()? else {
+            let Target::Pane {
+                pane,
+                tab: Some(tab),
+            } = targets.borrow().get(index).copied()?
+            else {
                 return None;
             };
-            let at = row.compute_bounds(&list)?;
-            let paintable = gtk::WidgetPaintable::new(Some(&row));
-            source.set_icon(
-                Some(&paintable),
-                x as i32 - at.x() as i32,
-                y as i32 - at.y() as i32,
-            );
+            text.replace(with_ws(|ws| ws.pane_title(pane)));
             let value = AgentTabDrag(tab.get()).to_value();
             Some(gdk::ContentProvider::for_value(&value))
         }
@@ -1902,6 +2041,116 @@ pub(super) fn dragged_tab(value: &glib::Value) -> Option<TabId> {
     Some(TabId::from_raw(raw))
 }
 
+/// The marks of the rows while the user drags something over the sidebar: a row that does not
+/// take it is dim, and the row under the pointer shows what the drop does ([`DropPlace`]).
+#[derive(Clone)]
+struct DropMarks {
+    machine_list: glib::WeakRef<gtk::ListBox>,
+    machines: Rc<RefCell<Vec<Option<String>>>>,
+    list: glib::WeakRef<gtk::ListBox>,
+    spaces: Rc<RefCell<Vec<SpaceId>>>,
+    agents_list: glib::WeakRef<gtk::ListBox>,
+    targets: Rc<RefCell<Vec<Target>>>,
+    priority: Rc<Cell<bool>>,
+}
+
+impl DropMarks {
+    /// Marks all rows for a drag of `value` with the pointer on the row `over`.
+    fn show(&self, value: &glib::Value, over: Option<&gtk::ListBoxRow>) {
+        let tab = dragged_tab(value);
+        if let Some(list) = self.machine_list.upgrade() {
+            let window = window_of(&list);
+            let machines = self.machines.borrow();
+            mark_rows(&list, over, |index| {
+                let (tab, window, to) = (tab?, window?, machines.get(index)?.as_deref());
+                with_ws(|ws| ws.move_tab_to_machine_unavailable(tab, window, to))
+                    .is_none()
+                    .then_some(DropPlace::Into)
+            });
+        }
+        if let Some(list) = self.list.upgrade() {
+            let spaces = self.spaces.borrow();
+            let moved = value.get::<SpaceDrag>().ok();
+            let from = moved.and_then(|SpaceDrag(id)| spaces.iter().position(|s| s.get() == id));
+            mark_rows(&list, over, |index| {
+                accepts_drop(value, *spaces.get(index)?).then(|| match moved {
+                    Some(_) => DropPlace::reorder(from, index),
+                    None => DropPlace::Into,
+                })
+            });
+        }
+        if let Some(list) = self.agents_list.upgrade() {
+            let targets = self.targets.borrow();
+            // Only an agent row goes to a place in this list.
+            let moved = value.get::<AgentTabDrag>().ok().and(tab);
+            mark_rows(&list, over, |index| {
+                let (tab, target) = (moved?, *targets.get(index)?);
+                if !accepts_agent_drop(tab, target, self.priority.get()) {
+                    return None;
+                }
+                Some(match target {
+                    Target::Pane { tab: Some(to), .. } => agent_drop_place(tab, to),
+                    _ => DropPlace::Into,
+                })
+            });
+        }
+    }
+
+    fn clear(&self) {
+        let lists = [&self.machine_list, &self.list, &self.agents_list];
+        for row in lists
+            .iter()
+            .filter_map(|l| l.upgrade())
+            .flat_map(|l| rows_in(&l))
+        {
+            mark_row(&row, true, None);
+        }
+    }
+}
+
+/// Where the tab `tab` lands with a drop on the agent row of the tab `to`
+/// (`Workspace::reorder_tab_to_tab`): it takes the place of `to`.
+fn agent_drop_place(tab: TabId, to: TabId) -> DropPlace {
+    with_ws(|ws| {
+        let (from, at) = (ws.space_of_tab(tab), ws.space_of_tab(to));
+        let tabs = at.and_then(|(window, space)| {
+            let all = ws.spaces(window)?.spaces;
+            Some(all.into_iter().find(|s| s.id == space)?.tabs)
+        });
+        let index = |tab| tabs.as_ref()?.iter().position(|t| t.id == tab);
+        let same_space = from.is_some() && from == at;
+        DropPlace::reorder(
+            index(tab).filter(|_| same_space),
+            index(to).unwrap_or_default(),
+        )
+    })
+}
+
+fn rows_in(list: &gtk::ListBox) -> impl Iterator<Item = gtk::ListBoxRow> + use<> {
+    let list = list.clone();
+    (0..).map_while(move |index| list.row_at_index(index))
+}
+
+/// Marks the rows of `list`: `place` tells what a drop on the row of an index does, none when
+/// that row does not take it.
+fn mark_rows(
+    list: &gtk::ListBox,
+    over: Option<&gtk::ListBoxRow>,
+    place: impl Fn(usize) -> Option<DropPlace>,
+) {
+    for (index, row) in rows_in(list).enumerate() {
+        let place = place(index);
+        mark_row(&row, place.is_some(), place.filter(|_| over == Some(&row)));
+    }
+}
+
+fn mark_row(row: &gtk::ListBoxRow, takes: bool, drop: Option<DropPlace>) {
+    set_widget_class(row, REFUSES_CLASS, !takes);
+    for place in DropPlace::ALL {
+        set_widget_class(row, place.class(), drop == Some(place));
+    }
+}
+
 /// The drop target of the sidebar: a tab or an agent row goes to the machine of the row under
 /// the pointer (the core finds the space there), a space row of this window goes to the place of the
 /// row under the pointer, a tab moves to the space of that row, and an agent row moves
@@ -1932,6 +2181,15 @@ fn drop_target(
         let lists = target.widget().and_downcast::<SidebarLists>()?;
         lists.agents_row_at(x, y)
     };
+    let marks = DropMarks {
+        machine_list: machines.list.downgrade(),
+        machines: machines.machines.clone(),
+        list: list.downgrade(),
+        spaces: spaces.clone(),
+        agents_list: agents_list.downgrade(),
+        targets: agents_targets.clone(),
+        priority: agents_priority.clone(),
+    };
     let (machine_list, machines) = (&machines.list, &machines.machines);
     // The value of a local drag is there during the motion, so the row can ask the core.
     target.set_preload(true);
@@ -1941,89 +2199,30 @@ fn drop_target(
         #[weak]
         machine_list,
         #[strong]
-        spaces,
-        #[strong]
-        agents_targets,
-        #[strong]
-        agents_priority,
-        #[weak]
-        list,
-        #[weak]
-        agents_list,
+        marks,
         #[upgrade_or]
         gdk::DragAction::empty(),
         move |target, x, y| {
-            let value = target.value();
-            let machine = machine_row_at(target, &machine_list, &machines.borrow(), x, y);
-            if let Some((row, machine)) = machine {
-                list.drag_unhighlight_row();
-                agents_list.drag_unhighlight_row();
-                let tab = value.as_ref().and_then(dragged_tab);
-                let window = window_of(&machine_list);
-                let accepts = tab.zip(window).is_some_and(|(tab, window)| {
-                    let to = machine.as_deref();
-                    with_ws(|ws| ws.move_tab_to_machine_unavailable(tab, window, to)).is_none()
-                });
-                if accepts {
-                    machine_list.drag_highlight_row(&row);
-                } else {
-                    machine_list.drag_unhighlight_row();
-                }
-                return gdk::DragAction::MOVE;
-            }
-            machine_list.drag_unhighlight_row();
-            if let Some(row) = space_row_under(target, x, y) {
-                agents_list.drag_unhighlight_row();
-                let space = usize::try_from(row.index())
-                    .ok()
-                    .and_then(|index| spaces.borrow().get(index).copied());
-                let accepts = space.is_some_and(|space| match &value {
-                    Some(value) => accepts_drop(value, space),
-                    None => false,
-                });
-                if accepts {
-                    list.drag_highlight_row(&row);
-                } else {
-                    list.drag_unhighlight_row();
-                }
-                return gdk::DragAction::MOVE;
-            }
-            list.drag_unhighlight_row();
-            let agent_row = agent_row_under(target, x, y);
-            let accepts_agent = agent_row.as_ref().is_some_and(|row| {
-                let Some(value) = &value else {
-                    return false;
-                };
-                let Ok(AgentTabDrag(raw)) = value.get::<AgentTabDrag>() else {
-                    return false;
-                };
-                let Some(item) = usize::try_from(row.index())
-                    .ok()
-                    .and_then(|i| agents_targets.borrow().get(i).copied())
-                else {
-                    return false;
-                };
-                accepts_agent_drop(TabId::from_raw(raw), item, agents_priority.get())
-            });
-            match agent_row.filter(|_| accepts_agent) {
-                Some(row) => agents_list.drag_highlight_row(&row),
-                None => agents_list.drag_unhighlight_row(),
+            let over = machine_row_at(target, &machine_list, &machines.borrow(), x, y)
+                .map(|(row, _)| row)
+                .or_else(|| space_row_under(target, x, y))
+                .or_else(|| agent_row_under(target, x, y));
+            if let (Some(lists), Some(value)) = (target.widget(), target.value()) {
+                lists.add_css_class(DRAGGING_CLASS);
+                marks.show(&value, over.as_ref());
             }
             // Also a drop that does nothing: a refused drop makes libadwaita open a window.
             gdk::DragAction::MOVE
         }
     ));
     target.connect_leave(glib::clone!(
-        #[weak]
-        machine_list,
-        #[weak]
-        list,
-        #[weak]
-        agents_list,
-        move |_| {
-            machine_list.drag_unhighlight_row();
-            list.drag_unhighlight_row();
-            agents_list.drag_unhighlight_row();
+        #[strong]
+        marks,
+        move |target| {
+            if let Some(lists) = target.widget() {
+                lists.remove_css_class(DRAGGING_CLASS);
+            }
+            marks.clear();
         }
     ));
     target.connect_drop(glib::clone!(
@@ -2039,14 +2238,15 @@ fn drop_target(
         agents_priority,
         #[weak]
         list,
-        #[weak]
-        agents_list,
+        #[strong]
+        marks,
         #[upgrade_or]
         false,
         move |target, value, x, y| {
-            machine_list.drag_unhighlight_row();
-            list.drag_unhighlight_row();
-            agents_list.drag_unhighlight_row();
+            if let Some(lists) = target.widget() {
+                lists.remove_css_class(DRAGGING_CLASS);
+            }
+            marks.clear();
             let machine = machine_row_at(target, &machine_list, &machines.borrow(), x, y);
             if let Some((_, machine)) = machine {
                 let tab = dragged_tab(value);
@@ -2316,6 +2516,13 @@ fn pop_up(menu: &gtk::PopoverMenu, list: &gtk::ListBox, model: &gio::Menu, x: f6
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_moved_row_lands_below_a_later_row_and_above_an_earlier_one() {
+        assert_eq!(DropPlace::reorder(Some(0), 2), DropPlace::After);
+        assert_eq!(DropPlace::reorder(Some(2), 0), DropPlace::Before);
+        assert_eq!(DropPlace::reorder(None, 2), DropPlace::Before);
+    }
 
     #[test]
     fn focused_row_index_finds_only_matching_agent_pane() {

@@ -546,14 +546,16 @@ final class ReadView: UIView, WKNavigationDelegate, WKScriptMessageHandler, UITe
         if let state = Self.readState(from: message) {
             switch state {
             case "log", "empty": isSure = true
-            // What was read stays.
-            case "offline" where isSure == true: break
+            // What was read stays, also on the page: after the background the machine answers a moment later.
+            case "offline" where isSure == true: return
             case let state:
                 problem = state.flatMap { Self.problems[$0] } ?? Self.silent
                 // Codex shows its conversation a moment after its start.
                 if isSure != nil || started.duration(to: .now) > Self.grace { isSure = false }
             }
         }
+        // The text of the terminal is only for a page without a conversation.
+        if isSure == true, message.contains(#""t":"read_text""#) { return }
         if message.hasPrefix("{"), message.contains(#""t":"read_status""#) { lastStatus = message }
         talk?.came(message)
         noteTime(message)
