@@ -226,6 +226,8 @@ fn emoji_render_in_colour() {
         "❤️",
         "🦀",
         "✨",
+        // Segoe UI Emoji on Windows CI shapes this ZWJ sequence as separate glyphs.
+        #[cfg(not(target_os = "windows"))]
         "👨‍👩‍👧",
         "1️⃣",
     ];
