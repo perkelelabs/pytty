@@ -719,6 +719,8 @@ with it) and colour scheme (makes it `theme.dark` or `theme.light`, per the sche
 background), so frontends only draw a native list. `subtitle` is a human category: `Pane`,
 `Tab`, `Window`, `View`, `Edit`, `Find`, `Terminal`, `Configuration`, `Application` for
 actions; `Profile`; `Colour scheme, dark/light (current)`; the tab's position and directory.
+A tab has one more row (id `pane:<id>`) for each pane of its splits that has no focus in it,
+with the title of that pane (`pane_tab_title`).
 The tab rows are the tabs of all spaces of all windows, also the tabs that a window does not
 show; `run_palette_item` shows the space of the tab. The position is `Tab 3`, then the name
 of the space when the window has two or more spaces (`Tab 3 of pytty`, with the number of

@@ -42,15 +42,29 @@ command from the settings in a new tab. With *Close Keyboard After Return* in th
 Control or Option closes the keyboard of iOS. A finger that pulls the row of keys, the message bar or the text above them
 down closes the keyboard too.
 
-Each space lists its tabs. A tab with an agent has the state of the agent, what it works on, and below that the number and
+Each space lists its tabs. A tap on the row of a space shows or hides them, and only a tap on a tab goes to a terminal. A tab with an agent has the state of the agent, what it works on, and below that the number and
 the name of the tab. With the order *Priority* (the button with the arrows, on without a choice) the tabs with an agent
 come first, in the order of the [agents list](core-api.md#agents-list) of the core; *Tab Order* is that of the tab bar.
+
+Hold a tab and drag it to change its place, also into another space of the same machine; below the row of a closed space
+it goes to the end of that space. The list then shows the *Tab Order*. A space is dragged the same way. To another
+machine a tab goes with its menu.
 
 *Add to Favorites* in the menu of a tab, or a swipe to the right on its row, puts the tab in *Favorites* at the top of the
 list, with its machine and its space. The mark is part of the shared tab ([cluster.md](cluster.md)): it is the same on all
 computers, and Linux shows it as a star.
 
-A tap on another tab in the tab bar shows it. A tap on the tab that shows opens the search.
+A tap on another tab in the tab bar shows it. A tap on the tab that shows opens a list of the tabs of the space, with
+the state of each agent, and a search above them. With text in it the list shows what the command palette finds: the tabs
+of all machines, and commands. Return goes to the first one.
+
+iOS ends the app without a word. It opens again with the terminal that showed last, by its session (`lastSession` in the
+user defaults), and each session keeps the choice between the conversation and the terminal. When the machine of that
+terminal does not tell of it in 20 seconds, or the user goes elsewhere first, the app stays where it is.
+
+The phone shows one pane at a time. Each pane of a split tab is a page and a tab of its own in the bar and in the lists,
+next to the others of its tab, with its own title and agent. *Close Pane* closes only that pane. *Rename*, *Move* and
+*Add to Favorites* are for the whole tab.
 
 Hold a tab to rename it, to move it in the bar or to another space, or to move it to another machine. The phone cannot run
 a move command, so another pytty of the cluster does it ([cluster.md](cluster.md#moves)).
@@ -240,6 +254,8 @@ just ios testflight    # archive + upload to App Store Connect / TestFlight
 
 Set `BUILD_NUMBER`, `PYTTY_TEAM_ID`, and `PYTTY_BUNDLE_ID` as needed. For non-interactive signing and
 upload, set `ASC_KEY_PATH`, `ASC_KEY_ID`, and `ASC_ISSUER_ID` to an App Store Connect API team key.
+Over ssh the login keychain is locked: `PYTTY_APP_PROFILE` (the name of an App Store profile), `PYTTY_KEYCHAIN` and
+`PYTTY_KEYCHAIN_PASSWORD_FILE` sign with the distribution certificate in a keychain of its own instead.
 
 ## Test in the simulator
 
