@@ -27,11 +27,19 @@ struct MachinesView: View {
                     ForEach(model.machines) { machine in
                         Section {
                             let spaces = model.spaces.filter { $0.machine == machine.id }
-                            ForEach(spaces) { space in
-                                row(space)
-                                if isOpen(space) {
-                                    ForEach(model.sorted(space)) { row($0, in: space).id($0.id) }
-                                }
+                            let rows = spaces.flatMap { space in
+                                [Row(space: space)] + (isOpen(space) ? model.sorted(space).map { Row(space: space, tab: $0) } : [])
+                            }
+                            // One list of rows, so that a tab can drop between any two of them. Also the
+                            // spaces move: iOS drops nothing on a row that cannot.
+                            ForEach(rows) { item in
+                                if let tab = item.tab { row(tab, in: item.space) } else { row(item.space) }
+                            }
+                            .onMove { from, offset in
+                                guard let item = from.first.map({ rows[$0] }) else { return }
+                                if let tab = item.tab { return drop(tab, at: offset, of: rows) }
+                                let index = rows[..<offset].count { $0.tab == nil && $0.id != item.id }
+                                withAnimation { model.move(item.space, to: index) }
                             }
                             if spaces.isEmpty {
                                 Button("New Terminal", systemImage: "plus") { go { model.newTab(on: machine.id) } }
@@ -59,7 +67,7 @@ struct MachinesView: View {
                 .onAppear {
                     // The favorites are at the top.
                     guard !model.spaces.contains(where: { $0.tabs.contains(where: \.isFavorite) }) else { return }
-                    reader.scrollTo(model.activeTab?.id, anchor: .center)
+                    reader.scrollTo(model.activeTab.map { Row.ID.tab($0.id) }, anchor: .center)
                 }
             }
             .navigationTitle("Machines")
@@ -107,6 +115,22 @@ struct MachinesView: View {
     private func go(_ action: () -> Void) {
         action()
         if isSheet { dismiss() }
+    }
+
+    /// A row of a machine: a space, or a tab of it.
+    private struct Row: Identifiable {
+        enum ID: Hashable { case space(UInt64), tab(UInt64) }
+        let space: Core.Space
+        var tab: Core.Tab?
+        var id: ID { tab.map { .tab($0.id) } ?? .space(space.id) }
+    }
+
+    /// `offset`: the row that will be below the tab.
+    private func drop(_ tab: Core.Tab, at offset: Int, of rows: [Row]) {
+        guard let above = offset > 0 ? rows[min(offset, rows.count) - 1] : rows.first else { return }
+        // Below the row of a closed space: into it.
+        let last = isOpen(above.space) ? nil : above.space.tabs.last
+        withAnimation { model.drop(tab, in: above.space, below: above.tab ?? last) }
     }
 
     private func row(_ space: Core.Space) -> some View {
@@ -336,7 +360,7 @@ extension Core.Machine {
 }
 
 /// What the programs need, as a symbol next to a name.
-private struct StateIcon: View {
+struct StateIcon: View {
     let state: Core.ProgramState
 
     var body: some View {
@@ -355,7 +379,7 @@ private struct StateIcon: View {
 }
 
 /// The state of an agent at the start of its row. Also idle and unknown have a symbol there.
-private struct AgentIcon: View {
+struct AgentIcon: View {
     let state: Core.ProgramState
 
     var body: some View {

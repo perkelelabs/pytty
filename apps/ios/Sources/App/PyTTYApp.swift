@@ -324,43 +324,80 @@ private struct TabBar: View {
     }
 }
 
-/// The search, and the tabs of the space in the order of the tab bar.
+/// The tabs of the space in the order of the tab bar, and a search of all tabs and commands above
+/// them.
 private struct TabList: View {
     let model: AppModel
     let space: Core.Space
     let dismiss: () -> Void
     @State private var height: CGFloat = 0
+    @State private var query = ""
+    @State private var items: [Core.PaletteItem] = []
+    @FocusState private var hasField: Bool
+    /// The field took the keyboard from the terminal.
+    @State private var tookKeyboard = false
 
     var body: some View {
         VStack(spacing: 0) {
-            Button {
-                dismiss()
-                model.showsSearch = true
-            } label: {
-                HStack(spacing: 12) {
-                    Image(systemName: "magnifyingglass").frame(width: 22)
-                    Text("Search All Tabs")
-                    Spacer(minLength: 0)
+            HStack(spacing: 12) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary).frame(width: 22)
+                TextField("Search All Tabs", text: $query)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.go)
+                    .focused($hasField)
+                    .onChange(of: hasField) { if hasField { tookKeyboard = true } }
+                    .onSubmit { if let first = items.first { choose(first) } }
+                if !query.isEmpty {
+                    Button("Clear", systemImage: "xmark.circle.fill") { query = "" }
+                        .labelStyle(.iconOnly).foregroundStyle(.secondary)
                 }
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 16)
-                .frame(height: 48)
-                .contentShape(.rect)
             }
             .buttonStyle(.plain)
+            .padding(.horizontal, 16)
+            .frame(height: 48)
             Divider()
             ScrollViewReader { reader in
-                ScrollView { rows.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 } }
-                    .scrollBounceBehavior(.basedOnSize)
-                    .onChange(of: height) { old, _ in if old == 0 { reader.scrollTo(model.activeTab?.id, anchor: .center) } }
+                ScrollView {
+                    Group { if isSearching { results } else { rows } }
+                        .id(isSearching)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .onChange(of: height) { old, _ in if old == 0 { reader.scrollTo(model.activeTab?.id, anchor: .center) } }
+                .onChange(of: query) { reader.scrollTo(isSearching, anchor: .top) }
             }
             // A scroll view has no height of its own. Above the keyboard there can be less room.
-            .frame(idealHeight: min(max(height, 44), 420), maxHeight: min(max(height, 44), 420))
+            // The results do not move the edge at each letter.
+            .frame(idealHeight: isSearching ? 420 : min(max(height, 44), 420), maxHeight: isSearching ? 420 : min(max(height, 44), 420))
         }
         .frame(width: 320)
         .presentationBackground(Color(uiColor: .secondarySystemGroupedBackground))
         // A popover on a phone too, not a sheet.
         .presentationCompactAdaptation(.popover)
+        .onDisappear { if tookKeyboard { model.setKeyboard(true) } }
+        .onChange(of: query) { items = isSearching ? model.find(query) : [] }
+        // Tabs open, close and get new titles meanwhile.
+        .onChange(of: model.spaces) { if isSearching { items = model.find(query) } }
+    }
+
+    private var isSearching: Bool { !query.allSatisfy(\.isWhitespace) }
+
+    private func choose(_ item: Core.PaletteItem) {
+        model.run(item)
+        dismiss()
+    }
+
+    private var results: some View {
+        LazyVStack(alignment: .leading, spacing: 0) {
+            if items.isEmpty {
+                ContentUnavailableView.search(text: query)
+            } else {
+                SearchResults(model: model, items: items, rowHeight: 48, choose: choose)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+            }
+        }
     }
 
     private var rows: some View {

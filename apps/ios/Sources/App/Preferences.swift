@@ -42,6 +42,11 @@ enum Preferences {
         get { store.object(forKey: "sortsByPriority") as? Bool ?? true }
         set { store.set(newValue, forKey: "sortsByPriority") }
     }
+    /// The session of the terminal that showed last: the app opens with it.
+    static var lastSession: String? {
+        get { store.string(forKey: "lastSession") }
+        set { store.set(newValue, forKey: "lastSession") }
+    }
     /// The language that the user speaks to an agent (`Talk`), such as `fi-FI`.
     static var talkLanguage: String {
         get { store.string(forKey: "talkLanguage") ?? Locale.preferredLanguages.first ?? "en-US" }

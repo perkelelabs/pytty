@@ -7,10 +7,22 @@ final class MachinesTests: XCTestCase {
     let driver = Driver(Driver.setting("PYTTY_UI_BUNDLE") ?? "com.perkelelabs.PyTTY.ios")
     var app: XCUIApplication { driver.app }
 
+    /// A long press on a row that can also be dragged leaves an animation of iOS that stops at its
+    /// start, and XCTest waits a minute for its end before each step. The tests wait by themselves.
+    private static let ignoresAnimations: Void = {
+        let name = Selector(("waitForQuiescenceIncludingAnimationsIdle:isPreEvent:"))
+        guard let type = NSClassFromString("XCUIApplicationProcess"), let method = class_getInstanceMethod(type, name) else { return }
+        typealias Wait = @convention(c) (AnyObject, Selector, Bool, Bool) -> Void
+        let wait = unsafeBitCast(method_getImplementation(method), to: Wait.self)
+        let block: @convention(block) (AnyObject, Bool, Bool) -> Void = { wait($0, name, false, $2) }
+        method_setImplementation(method, imp_implementationWithBlock(block))
+    }()
+
     override func setUp() async throws {
+        _ = Self.ignoresAnimations
         continueAfterFailure = true
-        // Steps turn off the question about notifications.
-        app.launchEnvironment["PYTTY_STEPS"] = "wait:5\nmachine:x"
+        // Steps turn off the question about notifications. The app opens with the tab of the test before.
+        app.launchEnvironment["PYTTY_STEPS"] = "wait:5\nmachine:x\ntab:0"
         app.launchEnvironment["PYTTY_PEERS"] = "127.0.0.1:9091"
         driver.note("== \(name)")
         app.launch()
@@ -99,10 +111,42 @@ final class MachinesTests: XCTestCase {
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
         driver.wait(1.5)
         open()
-        app.buttons["Search All Tabs"].firstMatch.tap()
-        driver.wait(1.5)
+        let field = app.textFields["Search All Tabs"].firstMatch
+        field.tap()
+        driver.wait(1)
+        driver.shot("tab-list-field")
+        XCTAssert(works.exists, "the tabs stay until there is text")
+        field.typeText("upload")
+        driver.wait(1)
         driver.shot("tab-list-search")
-        XCTAssert(app.searchFields.firstMatch.exists || app.textFields.firstMatch.exists, "the list opens the search")
+        let found = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Upload the build'")).firstMatch
+        XCTAssert(found.exists)
+        XCTAssertFalse(asks.exists, "only what matches")
+        app.buttons["Clear"].firstMatch.tap()
+        field.typeText("t")
+        driver.wait(1)
+        driver.shot("tab-list-many")
+        app.buttons["Clear"].firstMatch.tap()
+        field.typeText("new sp")
+        driver.wait(1)
+        driver.shot("tab-list-command")
+        XCTAssert(app.buttons.matching(NSPredicate(format: "label CONTAINS 'New Space'")).firstMatch.exists, "commands too")
+        app.buttons["Clear"].firstMatch.tap()
+        field.typeText("zzzz")
+        driver.wait(1)
+        driver.shot("tab-list-nothing")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+        driver.wait(2)
+        driver.shot("tab-list-left")
+        XCTAssertFalse(field.exists)
+        XCTAssert(app.keyboards.firstMatch.exists, "the terminal has its keyboard again")
+        open()
+        field.tap()
+        field.typeText("upload\n")
+        driver.wait(2)
+        driver.shot("tab-list-found")
+        XCTAssertFalse(field.exists, "Return goes to the first one")
+        XCTAssert(app.buttons.matching(NSPredicate(format: "isSelected == true AND label CONTAINS 'Upload'")).firstMatch.exists)
     }
 
     /// Each pane of a split tab has its page, and a close leaves the other one.
@@ -157,6 +201,65 @@ final class MachinesTests: XCTestCase {
         driver.shot("space-open")
         XCTAssert(app.navigationBars["Machines"].exists, "the list stays")
         XCTAssert(row("Fix the sidebar").exists)
+    }
+
+    /// Drags a tab between other tabs, between those of another space, and onto a closed space.
+    /// The tests after it need new test machines: their tabs are elsewhere.
+    func testDragATab() {
+        func drag(_ from: XCUIElement, to: XCUIElement, dy: CGFloat, hold: TimeInterval, _ name: String) {
+            // `scripts/ui-test.sh` takes pictures while the last note says "drag".
+            driver.note("drag \(name)")
+            from.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                .press(forDuration: 0.5, thenDragTo: to.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: dy)),
+                       withVelocity: 200, thenHoldForDuration: hold)
+            driver.note("dropped")
+            driver.wait(2)
+            driver.shot(name)
+        }
+        let list = app.collectionViews.firstMatch
+        app.buttons["Machines and Spaces"].firstMatch.tap()
+        driver.wait(1)
+        // An earlier run can leave the other order.
+        app.buttons["Order of Tabs"].firstMatch.tap()
+        driver.wait(1)
+        app.buttons["Priority"].firstMatch.tap()
+        driver.wait(1)
+        let build = row("Upload the build"), works = row("Fix the sidebar"), asks = row("Release the next version")
+        XCTAssertLessThan(build.frame.minY, works.frame.minY, "by priority")
+        drag(works, to: build, dy: 0.1, hold: 1, "between")
+        XCTAssertLessThan(works.frame.minY, build.frame.minY)
+        XCTAssertGreaterThan(works.frame.minY, asks.frame.minY, "the order of the tabs")
+        XCTAssert(app.navigationBars["Machines"].exists, "the list stays")
+
+        // The name of a space without one of its own comes from its tabs: it changes with them.
+        let all = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Space ' AND label ENDSWITH ' tabs'"))
+        func last() -> XCUIElement { all.allElementsBoundByIndex.last! }
+        all.firstMatch.press(forDuration: 1.2)
+        driver.wait(1)
+        app.buttons["New Space"].firstMatch.tap()
+        driver.wait(3)
+        app.buttons["Machines and Spaces"].firstMatch.tap()
+        driver.wait(1)
+        XCTAssertEqual(all.count, 2)
+        all.firstMatch.tap()
+        driver.wait(1)
+        list.swipeUp()
+        driver.wait(1)
+        drag(row("Write the tests of the cluster"), to: last(), dy: 0.5, hold: 1, "to-the-start-of-a-space")
+        XCTAssert(last().label.hasSuffix(" 2 tabs"), last().label)
+        drag(row("Release the next version"), to: last(), dy: 2.6, hold: 1, "to-the-end-of-a-space")
+        XCTAssert(last().label.hasSuffix(" 3 tabs"), last().label)
+        last().tap()
+        driver.wait(1)
+        drag(build, to: last(), dy: 0.9, hold: 1, "into-a-closed-space")
+        XCTAssert(last().label.hasSuffix(" 4 tabs"), last().label)
+
+        list.swipeDown()
+        driver.wait(1)
+        if all.firstMatch.value as? String == "Open" { all.firstMatch.tap() }
+        driver.wait(1)
+        drag(last(), to: all.firstMatch, dy: 0.1, hold: 1, "a-space")
+        XCTAssert(all.firstMatch.label.hasSuffix(" 4 tabs"), "the order of the spaces")
     }
 
     func testPullTheKeyboardDown() {
@@ -248,6 +351,28 @@ final class MachinesTests: XCTestCase {
         driver.wait(12)
         driver.shot("back-again")
         XCTAssert(part("centimetres deep").exists)
+    }
+
+    /// iOS ends the app without a word: it opens with the same terminal, and the same side of it.
+    func testReturnsToTheTerminal() {
+        launchConversation()
+        func again(_ button: String, _ name: String) {
+            driver.wait(1)
+            app.terminate()
+            app.launchEnvironment["PYTTY_STEPS"] = "wait:1"
+            app.launch()
+            // The titles and the agents come from the other machine.
+            XCTAssert(app.buttons[button].firstMatch.waitForExistence(timeout: 25), button)
+            driver.wait(1)
+            driver.shot(name)
+            let shown = app.buttons.matching(NSPredicate(format: "isSelected == true")).firstMatch
+            XCTAssert(shown.exists && shown.label.contains("garden"), "the same tab")
+        }
+        again("Show the Terminal", "again-conversation")
+        app.buttons["Show the Terminal"].firstMatch.tap()
+        again("Show the Conversation", "again-terminal")
+        app.buttons["Show the Conversation"].firstMatch.tap()
+        again("Show the Terminal", "again-conversation-2")
     }
 
     func testReplyAndTalk() {

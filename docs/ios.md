@@ -46,12 +46,21 @@ Each space lists its tabs. A tap on the row of a space shows or hides them, and 
 the name of the tab. With the order *Priority* (the button with the arrows, on without a choice) the tabs with an agent
 come first, in the order of the [agents list](core-api.md#agents-list) of the core; *Tab Order* is that of the tab bar.
 
+Hold a tab and drag it to change its place, also into another space of the same machine; below the row of a closed space
+it goes to the end of that space. The list then shows the *Tab Order*. A space is dragged the same way. To another
+machine a tab goes with its menu.
+
 *Add to Favorites* in the menu of a tab, or a swipe to the right on its row, puts the tab in *Favorites* at the top of the
 list, with its machine and its space. The mark is part of the shared tab ([cluster.md](cluster.md)): it is the same on all
 computers, and Linux shows it as a star.
 
 A tap on another tab in the tab bar shows it. A tap on the tab that shows opens a list of the tabs of the space, with
-the state of each agent, and the search above them.
+the state of each agent, and a search above them. With text in it the list shows what the command palette finds: the tabs
+of all machines, and commands. Return goes to the first one.
+
+iOS ends the app without a word. It opens again with the terminal that showed last, by its session (`lastSession` in the
+user defaults), and each session keeps the choice between the conversation and the terminal. When the machine of that
+terminal does not tell of it in 20 seconds, or the user goes elsewhere first, the app stays where it is.
 
 The phone shows one pane at a time. Each pane of a split tab is a page and a tab of its own in the bar and in the lists,
 next to the others of its tab, with its own title and agent. *Close Pane* closes only that pane. *Rename*, *Move* and
