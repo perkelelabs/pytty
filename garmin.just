@@ -5,7 +5,7 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 set positional-arguments
 
-# Build the app for the pytty at an address -> build/garmin/pytty-<watch>.prg
+# Build the app for the pytty at an address -> build/garmin/pytty-<watch>.prg (`store`: pytty.iq)
 build address watch="fenix847mm":
     scripts/garmin.sh build "$1" "$2"
 

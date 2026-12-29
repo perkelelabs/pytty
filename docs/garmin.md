@@ -33,6 +33,15 @@ A finger does the same: tap, drag, and hold for more.
 3. Connect the watch with its cable, choose MTP when it asks, and copy
    `build/garmin/pytty-fenix847mm.prg` to `GARMIN/Apps` of the watch.
 
+Without a cable that carries data, a beta app of the Connect IQ store does the same. Only your own
+Garmin account sees it:
+
+1. `just garmin build https://<computer>.<tailnet>.ts.net store` makes `build/garmin/pytty.iq`.
+2. Upload it on the developer page of Connect IQ, with **Beta App** on.
+3. Open the page of the app with the same account on the phone, and install it.
+
+The address is then in the package that Garmin has.
+
 The requests of the watch go through Garmin Connect on the phone. So the phone needs Tailscale on, and
 it must be a device that may open the page. Without the phone the app does not work.
 
