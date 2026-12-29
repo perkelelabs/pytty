@@ -17,7 +17,8 @@ use pytty_core::{
 
 const CELL_W: u32 = 8;
 const CELL_H: u32 = 16;
-const TIMEOUT: Duration = Duration::from_secs(10);
+/// Long: PowerShell can need more than 10 s to start on a busy CI machine.
+const TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Default)]
 struct Signal {
@@ -1037,8 +1038,13 @@ fn two_readers_get_every_change() {
     assert!(other.full_redraw && lines(&other).iter().any(|l| l.starts_with('$')));
     for (round, text) in ["one", "two", "three"].into_iter().enumerate() {
         h.type_text(&format!("echo {text}\n"));
-        // The first reader takes the change out of the terminal.
-        h.wait_for("the output", |h| h.lines().iter().any(|l| l == text));
+        // The first reader takes the change out of the terminal. The next prompt is part of it:
+        // it must not come between the two readers.
+        h.wait_for("the output and the prompt", |h| {
+            let lines = h.lines();
+            let last = lines.iter().rfind(|l| !l.is_empty());
+            lines.iter().any(|l| l == text) && last.is_some_and(|l| l == "$")
+        });
         if round == 1 {
             // This one missed a round.
             continue;
