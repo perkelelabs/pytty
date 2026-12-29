@@ -1,12 +1,11 @@
 package dev.pytty.wear
 
-import android.app.Activity
+import android.Manifest
 import android.app.RemoteInput
-import android.content.ActivityNotFoundException
-import android.content.Intent
-import android.speech.RecognizerIntent
+import android.content.pm.PackageManager
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -40,6 +39,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.rotary.onRotaryScrollEvent
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
@@ -88,7 +88,7 @@ fun Screens(app: App) {
         AppScaffold {
             Box(Modifier.fillMaxSize().background(Color.Black)) {
                 // Without this the crown stays with a question that is gone.
-                Box(Modifier.hierarchicalFocusGroup(active = app.question == null)) {
+                Box(Modifier.hierarchicalFocusGroup(active = app.question == null && app.ears.words == null)) {
                     SwipeDismissableNavHost(pages, startDestination = "list") {
                         composable("list") {
                             List(app, { pages.navigate("pane") }, { pages.navigate("settings") })
@@ -105,8 +105,8 @@ fun Screens(app: App) {
 }
 
 @Composable
-private fun Page(content: ScalingLazyListScope.() -> Unit) {
-    val state = rememberScalingLazyListState()
+private fun Page(first: Int = 1, content: ScalingLazyListScope.() -> Unit) {
+    val state = rememberScalingLazyListState(first)
     ScreenScaffold(scrollState = state) { padding ->
         ScalingLazyColumn(Modifier.fillMaxSize(), state = state, contentPadding = padding, content = content)
     }
@@ -251,19 +251,13 @@ private fun Round(icon: Int, name: String, onClick: () -> Unit) {
 /** Speech to text by the watch itself. What it heard goes to the program after a look at it. */
 @Composable
 private fun Dictate(app: App) {
-    val done = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        val heard = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
-        if (result.resultCode == Activity.RESULT_OK && !heard.isNullOrBlank()) app.heard(heard)
+    val context = LocalContext.current
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { yes ->
+        if (yes) app.listen() else app.toast = "PyTTY may not use the microphone"
     }
     Round(R.drawable.mic, "Dictate") {
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
-        try {
-            done.launch(intent)
-        } catch (_: ActivityNotFoundException) {
-            app.toast = "This watch has no dictation"
-        }
+        val may = context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (may) app.listen() else ask.launch(Manifest.permission.RECORD_AUDIO)
     }
 }
 
@@ -391,9 +385,11 @@ private fun Keys(app: App) {
 @Composable
 private fun Settings(app: App) {
     val address = rememberInput("Address") { app.useServer(it) }
+    val language = rememberInput("Language, such as fi-FI") { app.useLanguage(it) }
     Page {
         item { ListHeader { Text("Settings") } }
         item { Line("Server", app.server.ifEmpty { "Not set" }, null, onClick = address) }
+        item { Line("Speech", Locale.forLanguageTag(app.language).displayName, null, onClick = language) }
         item {
             Line("Columns", "${app.columns}", null) { app.useColumns(SIZES[(SIZES.indexOf(app.columns) + 1) % SIZES.size]) }
         }
@@ -409,10 +405,26 @@ private fun Notices(app: App) {
     app.question?.let { (text, answer) ->
         val done = { yes: Boolean -> app.question = null; answer(yes) }
         Box(Modifier.fillMaxSize().background(Color.Black).hierarchicalFocusGroup(active = true)) {
-            Page {
-                item { Text(text, Modifier.padding(top = 20.dp), fontSize = 14.sp, textAlign = TextAlign.Center) }
+            Page(first = 0) {
+                item { Text(text, Modifier.padding(18.dp, 20.dp, 18.dp, 0.dp), fontSize = 14.sp, textAlign = TextAlign.Center) }
+                if (app.tidies != null && app.tidies === app.question) item { Small("Tidying…") }
                 item { Button({ done(true) }, Modifier.fillMaxWidth()) { Text("OK") } }
                 item { FilledTonalButton({ done(false) }, Modifier.fillMaxWidth()) { Text("Cancel") } }
+            }
+        }
+    }
+    app.ears.words?.let { words ->
+        BackHandler { app.ears.cancel() }
+        Box(Modifier.fillMaxSize().background(Color.Black).hierarchicalFocusGroup(active = true)) {
+            Page(first = 0) {
+                item {
+                    Text(
+                        words.ifEmpty { "Speak now" }, Modifier.padding(18.dp, 20.dp, 18.dp, 0.dp).semantics { contentDescription = "Listening" },
+                        fontSize = 14.sp, textAlign = TextAlign.Center,
+                    )
+                }
+                item { Button({ app.ears.finish() }, Modifier.fillMaxWidth()) { Text("Done") } }
+                item { FilledTonalButton({ app.ears.cancel() }, Modifier.fillMaxWidth()) { Text("Cancel") } }
             }
         }
     }

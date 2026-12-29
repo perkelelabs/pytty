@@ -9,7 +9,7 @@ set positional-arguments
 build:
     scripts/wear.sh build
 
-# Use the app in an emulator with the pytty of `just web build` (`page` or `read`; needs /dev/kvm)
+# Use the app in an emulator with the pytty of `just web build` (`page`, `read` or `speech`; needs /dev/kvm)
 test *args:
     scripts/wear.sh test "$@"
 

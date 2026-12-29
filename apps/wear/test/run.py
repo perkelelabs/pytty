@@ -33,6 +33,10 @@ class Server:
     """Another client of the server, which only reads."""
 
     def __init__(self):
+        self.number = 0
+        self.connect()
+
+    def connect(self):
         for _ in range(600):
             try:
                 self.socket = socket.create_connection(("127.0.0.1", 9090), 5)
@@ -41,7 +45,6 @@ class Server:
                 time.sleep(0.5)
         self.data = b""
         self.state = {}
-        self.number = 0
         key = base64.b64encode(os.urandom(16)).decode()
         self.socket.sendall((
             f"GET /ws HTTP/1.1\r\nHost: 127.0.0.1:9090\r\nOrigin: http://127.0.0.1:9090\r\nUpgrade: websocket\r\n"
@@ -74,6 +77,14 @@ class Server:
         return message
 
     def ask(self, kind, **parts):
+        try:
+            return self.asks(kind, **parts)
+        except OSError:
+            # The server ends a connection that is silent for long, as while the watch starts.
+            self.connect()
+            return self.asks(kind, **parts)
+
+    def asks(self, kind, **parts):
         self.number += 1
         data = json.dumps({"t": kind, "n": self.number, **parts}).encode()
         head = bytes([0x81]) + (bytes([0x80 | len(data)]) if len(data) < 126 else b"\xfe" + struct.pack(">H", len(data)))
@@ -203,7 +214,7 @@ def boot():
 
 def page(server):
     before = len(server.panes())
-    check("the list has the terminal of the server", lambda: find("New Terminal") or swipe(1))
+    check("the list has the terminal of the server", lambda: find("New Terminal") or swipe(1), 40)
     shot("list")
     tap("New Terminal")
     check("a new terminal opens", lambda: len(server.panes()) > before)
@@ -226,6 +237,11 @@ def page(server):
     adb("input", "swipe", "228", "150", "228", "280", "300")
     check("a finger scrolls", lambda: picture() != before, 5)
     shot("dragged")
+    adb("am", "start", "-n", f"{APP}/.MainActivity", "--es", "heard", base64.b64encode(b"echo comic").decode())
+    check("the command of the server tidies dictated text", lambda: find("echo commit"))
+    shot("tidied")
+    tap("OK")
+    check("the tidied text goes to the terminal", lambda: "$ echo commit" in server.text(pane))
     tap("Keys")
     shot("keys")
     tap("⌃C")
@@ -233,7 +249,7 @@ def page(server):
 
 
 def read(server):
-    check("the terminal is in the list", lambda: find("New Agent") or swipe(1))
+    check("the terminal is in the list", lambda: find("New Agent") or swipe(1), 40)
     tap("New Agent")
     check("the agent runs", lambda: any("pane" in agent for agent in server.panes() and server.state["agents"]), 30)
     check("the conversation shows", lambda: find("Write"), 30)
@@ -259,11 +275,26 @@ def read(server):
     shot("agents")
 
 
+def speech(server):
+    """Sound through the recognizer of Google, which needs the internet: `sound.pcm` and `words.txt` in PYTTY_WEAR_SOUND."""
+    folder = os.environ["PYTTY_WEAR_SOUND"]
+    adb("mkdir", "-p", f"/sdcard/Android/data/{APP}/files")
+    sh("adb", "push", f"{folder}/sound.pcm", f"/sdcard/Android/data/{APP}/files/sound.pcm")
+    check("the list shows", lambda: find("New Terminal") or swipe(1), 40)
+    adb("am", "start", "-n", f"{APP}/.MainActivity", "--es", "language", os.environ.get("PYTTY_WEAR_LANGUAGE", "fi-FI"),
+        "--es", "sound", "sound.pcm")
+    with open(f"{folder}/words.txt") as file:
+        words = file.read().strip()
+    check("the watch listens", lambda: find("Done"))
+    check(f"it understands: {words}", lambda: find("OK") and any(" ".join(text.split()) == words for text, _, _ in nodes()), 40)
+    shot("heard")
+
+
 os.makedirs(OUT, exist_ok=True)
-server = Server()
 emulator = boot()
+server = Server()
 try:
-    done = subprocess.run(["adb", "install", "-r", "build/wear/pytty-wear.apk"], capture_output=True, text=True)
+    done = subprocess.run(["adb", "install", "-r", "-g", "build/wear/pytty-wear.apk"], capture_output=True, text=True)
     print("     " + (done.stdout + done.stderr).strip().replace("\n", " "), flush=True)
     adb("dumpsys", "battery", "unplug")
     adb("input", "keyevent", "KEYCODE_WAKEUP")
@@ -272,7 +303,7 @@ try:
     sh("adb", "logcat", "-c")
     start = adb("am", "start", "-W", "-n", f"{APP}/.MainActivity", "--es", "server", "http://127.0.0.1:9090")
     print("     start:", re.findall(r"TotalTime: (\d+)", start), "ms", flush=True)
-    {"page": page, "read": read}[TEST](server)
+    {"page": page, "read": read, "speech": speech}[TEST](server)
     check("the app did not crash", lambda: adb("pidof", APP).strip() and "FATAL EXCEPTION" not in sh("adb", "logcat", "-d"))
     print("     " + " ".join(re.findall(r"TOTAL PSS: +\d+", adb("dumpsys", "meminfo", APP))))
 finally:

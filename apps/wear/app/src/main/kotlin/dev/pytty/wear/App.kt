@@ -2,6 +2,7 @@ package dev.pytty.wear
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.ParcelFileDescriptor
 import android.speech.tts.TextToSpeech
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -33,10 +34,19 @@ class App(private val context: Context) {
     var toast by mutableStateOf<String?>(null)
     /** A question of the server that waits for yes or no: its text and what each does. */
     var question by mutableStateOf<Pair<String, (Boolean) -> Unit>?>(null)
+    /** The question with dictated text that the server still changes (`[web] dictation`). */
+    var tidies by mutableStateOf<Pair<String, (Boolean) -> Unit>?>(null)
+        private set
+    private var dictated = 0
     var columns by mutableIntStateOf(settings.getInt("columns", 40))
         private set
     var speaks by mutableStateOf(settings.getBoolean("speaks", false))
         private set
+
+    /** What the user speaks, also when the watch shows another language. */
+    var language by mutableStateOf(settings.getString("language", null) ?: Locale.getDefault().toLanguageTag())
+        private set
+    val ears = Ears(context, ::heard) { toast = it }
 
     private val all = JSONObject()
     private var room: Room? = null
@@ -55,6 +65,7 @@ class App(private val context: Context) {
     fun stop() {
         link.close()
         speech?.stop()
+        ears.cancel()
     }
 
     fun useServer(text: String) {
@@ -101,6 +112,7 @@ class App(private val context: Context) {
             "gone" -> drawing.gone(message.getLong("pane"))
             "toast" -> toast = message.optString("text")
             "notify" -> toast = listOfNotNull(message.text("title"), message.text("body")).joinToString("\n")
+            "dictated" -> tidied(message.optInt("id"), message.optString("text"))
             "ask_paste" -> question = "Paste this text? It can run commands.\n\n${message.optString("text")}" to { yes ->
                 if (yes) link.send("paste", "pane" to message.getLong("pane"), "text" to message.getString("text"), "sure" to true)
             }
@@ -177,7 +189,23 @@ class App(private val context: Context) {
 
     /** What the dictation understood goes to the program after a look at it. */
     fun heard(text: String) {
+        ask(text)
+        if (!all.optBoolean("dictation")) return
+        dictated++
+        tidies = question
+        link.send("dictated", "id" to dictated, "text" to text)
+    }
+
+    private fun ask(text: String) {
         question = text to { yes -> if (yes) compose(text, submit = true) }
+    }
+
+    /** The command of the user on the server made this of what the watch heard. */
+    private fun tidied(id: Int, text: String) {
+        if (id != dictated || tidies == null) return
+        // Not over another question, or after the user sent the first text.
+        if (question === tidies) ask(text)
+        tidies = null
     }
 
     // The conversation
@@ -205,6 +233,22 @@ class App(private val context: Context) {
 
     // The voice
 
+    fun useLanguage(text: String) {
+        val locale = Locale.forLanguageTag(text.trim().replace('_', '-'))
+        if (locale.language.isEmpty()) {
+            toast = "Not a language, such as fi-FI"
+            return
+        }
+        language = locale.toLanguageTag()
+        settings.edit().putString("language", language).apply()
+        speech?.language = locale
+    }
+
+    fun listen(sound: ParcelFileDescriptor? = null) {
+        speech?.stop()
+        ears.listen(language, sound)
+    }
+
     fun useSpeech(on: Boolean) {
         speaks = on
         settings.edit().putBoolean("speaks", on).apply()
@@ -222,7 +266,7 @@ class App(private val context: Context) {
         speech = TextToSpeech(context) { status ->
             speechReady = status == TextToSpeech.SUCCESS
             if (speechReady) {
-                speech?.language = Locale.getDefault()
+                speech?.language = Locale.forLanguageTag(language)
                 say(text, now)
             } else {
                 toast = "This watch has no voice"

@@ -9,12 +9,18 @@ machines of a pytty that has its [web page](web.md) on, and it is one more view 
 
 - The list has the agents first, then the other terminals, spaces and machines.
 - An agent opens as a conversation. The button with a prompt shows its terminal.
-- The microphone opens the dictation of the watch. The app shows the words, and sends them after OK.
+- The microphone starts the speech recognizer of the watch. The app shows the words, and sends them
+  after OK. **Settings > Speech** has the language, which can differ from that of the watch.
 - The app can say the answers of an agent aloud, with the voice of the watch (**Settings**).
 - The crown and a finger scroll. A double tap on a terminal changes the size of its text.
 - The keyboard button has Esc, Tab, arrows and Ctrl keys.
 
-pytty calls no model for this: speech becomes text in the watch.
+- A command of yours can correct the words first: `dictation` in `[web]` ([config.md](config.md)). The
+  heard text shows at once, and the new text takes its place when the command is ready.
+
+pytty calls no model for this. The recognizer belongs to the watch, and the one of Google sends the
+sound to Google, unless the watch has a language pack. There is none for Finnish (December 2026), so
+Finnish needs a network.
 
 ## How it works
 
@@ -45,8 +51,12 @@ PYTTY_TEST_TYTTYY=<static tyttyy> just wear test read   # conversation with a fa
 ```
 
 The test runs Wear OS 7.1 with the screen of a 45 mm Pixel Watch (456x456) in a container and needs
-`/dev/kvm`. It gives the app text as if it was dictated. It cannot show how well a watch hears, or its
+`/dev/kvm`. It gives the app text as if it was dictated. It cannot show how well the microphone hears, or
 battery life, mobile network and speed of drawing. Screenshots and the log go to `build/wear/test/`.
+
+`just wear test speech` sends a recording through the recognizer and compares the words. It needs the
+internet and a folder in `PYTTY_WEAR_SOUND` with `sound.pcm` (16 bits, 16 kHz, one channel) and
+`words.txt`; `PYTTY_WEAR_LANGUAGE` is `fi-FI` if not set.
 
 A debug build takes the address of a server from `adb`:
 
