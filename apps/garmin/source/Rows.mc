@@ -69,6 +69,17 @@ class RowsView extends WatchUi.View {
         glide();
     }
 
+    //! Shows the chosen row at once.
+    protected function jump() as Void {
+        _shown = _at.toFloat();
+        WatchUi.requestUpdate();
+    }
+
+    //! Whether the view has a step back of its own.
+    function back() as Boolean {
+        return false;
+    }
+
     private function glide() as Void {
         if (!_moves) {
             _moves = true;
@@ -221,6 +232,10 @@ class RowsDelegate extends WatchUi.BehaviorDelegate {
             case WatchUi.KEY_DOWN: _view.move(1); return true;
         }
         return false;
+    }
+
+    function onBack() as Boolean {
+        return _view.back();
     }
 
     function onTap(event as ClickEvent) as Boolean {

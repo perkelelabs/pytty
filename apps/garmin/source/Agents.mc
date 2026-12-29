@@ -16,6 +16,10 @@ class AgentsView extends RowsView {
     //! What the user chose in the old list. After a new start of pytty its number can be that of
     //! another agent, so it opens only when the new list has it with the same name.
     private var _wanted as Array? = null;
+    //! The space whose agents show, `:terminals`, or null for the list of the spaces.
+    private var _space as String or Symbol or Null = null;
+    //! So many agents still show without their spaces.
+    private const FEW = 5;
 
     function initialize() {
         RowsView.initialize("PyTTY", [] as Array<Row>);
@@ -100,29 +104,129 @@ class AgentsView extends RowsView {
         }
     }
 
+    //! The space of an agent: what its place has before the tab.
+    private function space(item as Array) as String {
+        var place = item[2] as String;
+        var end = place.find(" · ");
+        return end == null ? "" : place.substring(0, end) as String;
+    }
+
+    //! The name of a space, without its computer when all are on the same one.
+    private function label(name as String) as String {
+        var agents = (_data as Dictionary)["agents"] as Array;
+        var end = name.find(": ");
+        for (var i = 0; end != null && i < agents.size(); i += 1) {
+            var place = (agents[i] as Array)[2] as String;
+            if (place.find(name.substring(0, end + 2) as String) != 0) {
+                end = null;
+            }
+        }
+        if (end != null) {
+            name = name.substring(end + 2, name.length()) as String;
+        }
+        return name.length() == 0 ? "PyTTY" : name;
+    }
+
+    private function spaces(agents as Array) as Array<String> {
+        var names = [] as Array<String>;
+        var last = Storage.getValue("space");
+        for (var i = 0; i < agents.size(); i += 1) {
+            var name = space(agents[i] as Array);
+            if (names.indexOf(name) < 0) {
+                names.add(name);
+            }
+        }
+        // The one that was opened last is the first.
+        if (last instanceof String && names.indexOf(last) > 0) {
+            names.remove(last);
+            names = ([last] as Array<String>).addAll(names) as Array<String>;
+        }
+        return names;
+    }
+
+    //! A row for a space: how many of its agents wait, work and are ready.
+    private function spaceRow(name as String, agents as Array) as Row {
+        var states = ["blocked", "done", "working"];
+        var words = [Rez.Strings.Waiting, Rez.Strings.Ready, Rez.Strings.Working];
+        var counts = [0, 0, 0];
+        var all = 0;
+        for (var i = 0; i < agents.size(); i += 1) {
+            var item = agents[i] as Array;
+            if (space(item).equals(name)) {
+                all += 1;
+                var state = states.indexOf(item[3]);
+                if (state >= 0) {
+                    counts[state] += 1;
+                }
+            }
+        }
+        var about = "";
+        var color = Look.FAINT;
+        for (var i = 0; i < 3; i += 1) {
+            if (counts[i] > 0) {
+                if (about.length() == 0) {
+                    color = Look.color(states[i]);
+                } else {
+                    about += ", ";
+                }
+                about += counts[i] + " " + word(words[i]);
+            }
+        }
+        return new Row(name, label(name), about.length() == 0 ? all.toString() : about, color);
+    }
+
+    private function add(rows as Array<Row>, item as Array, terminal as Boolean) as Void {
+        var place = item[2] as String;
+        if (_space != null && !terminal) {
+            // The title has the space.
+            var end = place.find(" · ");
+            place = end == null ? place : place.substring(end + 3, place.length()) as String;
+        }
+        rows.add(new Row([item[0], item[1], terminal], item[1] as String, place, Look.color(item[3] as String?)));
+    }
+
     private function build() as Void {
         var data = _data as Dictionary;
         var chosen = _at < _rows.size() ? _rows[_at].id : null;
         var rows = [] as Array<Row>;
-        var lists = [data["agents"], data["terminals"]] as Array<Array>;
-        for (var list = 0; list < 2; list += 1) {
-            for (var i = 0; i < lists[list].size(); i += 1) {
-                var item = lists[list][i] as Array;
-                var state = item[3] as String?;
-                rows.add(new Row([item[0], item[1], list == 1], item[1] as String, item[2] as String, Look.color(state)));
+        var agents = data["agents"] as Array;
+        var terminals = data["terminals"] as Array;
+        var names = spaces(agents);
+        // A few agents need no spaces.
+        var grouped = agents.size() > FEW && names.size() > 1;
+        if (_space != null && (!grouped || (_space != :terminals && names.indexOf(_space as String) < 0))) {
+            _space = null;
+        }
+        if (_space == null && grouped) {
+            for (var i = 0; i < names.size(); i += 1) {
+                rows.add(spaceRow(names[i], agents));
             }
-            if (list == 0) {
-                if (rows.size() == 0) {
-                    rows.add(new Row(:none, word(Rez.Strings.NoAgents), "", Look.FAINT));
-                }
-                if (data["new_agent"] == true) {
-                    rows.add(new Row(:new, word(Rez.Strings.NewAgent), "", Look.WORKS));
+        } else if (_space != :terminals) {
+            for (var i = 0; i < agents.size(); i += 1) {
+                var item = agents[i] as Array;
+                if (_space == null || space(item).equals(_space)) {
+                    add(rows, item, false);
                 }
             }
         }
+        if (rows.size() == 0 && _space == null) {
+            rows.add(new Row(:none, word(Rez.Strings.NoAgents), "", Look.FAINT));
+        }
+        if (data["new_agent"] == true && _space != :terminals) {
+            rows.add(new Row(:new, word(Rez.Strings.NewAgent), "", Look.WORKS));
+        }
+        if (_space == null && grouped && terminals.size() > 0) {
+            rows.add(new Row(:terminals, word(Rez.Strings.Terminals), terminals.size().toString(), Look.FAINT));
+        } else if (_space == null || _space == :terminals) {
+            for (var i = 0; i < terminals.size(); i += 1) {
+                add(rows, terminals[i] as Array, true);
+            }
+        }
         var quiet = Storage.getValue("quiet") == true;
-        rows.add(new Row(:notify, word(Rez.Strings.Notify), word(quiet ? Rez.Strings.Off : Rez.Strings.On), Look.FAINT));
-        _title = "PyTTY";
+        if (_space == null) {
+            rows.add(new Row(:notify, word(Rez.Strings.Notify), word(quiet ? Rez.Strings.Off : Rez.Strings.On), Look.FAINT));
+        }
+        _title = _space == null ? "PyTTY" : _space == :terminals ? word(Rez.Strings.Terminals) : label(_space as String);
         // The same agent stays chosen when the order changes, but the first place stays first.
         var at = _at < rows.size() ? _at : rows.size() - 1;
         for (var i = 0; _at > 0 && i < rows.size(); i += 1) {
@@ -135,6 +239,29 @@ class AgentsView extends RowsView {
             _at = at;
             move(0);
         }
+    }
+
+    //! Shows the agents of a space, or with null the spaces.
+    private function enter(to as String or Symbol or Null) as Void {
+        var from = _space;
+        _space = to;
+        _wanted = null;
+        _at = 0;
+        build();
+        for (var i = 0; from != null && i < _rows.size(); i += 1) {
+            if (same(_rows[i].id, from)) {
+                _at = i;
+            }
+        }
+        jump();
+    }
+
+    function back() as Boolean {
+        if (_space == null) {
+            return false;
+        }
+        enter(null);
+        return true;
     }
 
     private function same(a as Object, b as Object?) as Boolean {
@@ -151,8 +278,19 @@ class AgentsView extends RowsView {
         } else if (id instanceof Array) {
             var view = new TalkView(id[0] as Number, id[1] as String, id[2] as Boolean);
             WatchUi.pushView(view, new TalkDelegate(view), WatchUi.SLIDE_LEFT);
+        } else if (id instanceof String) {
+            Storage.setValue("space", id);
+            enter(id);
+        } else if (id == :terminals) {
+            enter(:terminals);
         } else if (id == :new) {
-            Net.act({ "do" => "new" }, method(:onDone));
+            // Next to the first agent of the space.
+            var near = _space != null ? _rows[0].id : null;
+            var message = { "do" => "new" };
+            if (near instanceof Array) {
+                message["pane"] = near[0];
+            }
+            Net.act(message, method(:onDone));
         } else if (id == :notify) {
             var quiet = Storage.getValue("quiet") != true;
             Storage.setValue("quiet", quiet);
