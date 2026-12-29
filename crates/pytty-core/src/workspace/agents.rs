@@ -162,13 +162,14 @@ pub struct AgentPaneRow {
     pub favorite: bool,
     /// The location or tab label of the row. In the `spaces` order (and in `priority` with
     /// one space in the current window) it is `<tab number> <tab name>` (the user-set tab
-    /// title or the directory basename; or the title alone without a directory), or the title
-    /// of a pinned pane in `spaces`. In `priority` with a separate task title and a single
-    /// space in the current window, it uses `Tab <tab number>` when `<tab name>` repeats the
-    /// agent program name. In `priority` with two or more spaces or another window, it uses a
-    /// compact location: `<space> <tab number>` or `Pinned` in the current window, with
-    /// `Win <N> - ` before it for another normal window (`Win <N> - Tab <tab number>` when
-    /// that window has one space) and `Hotkey Window - ` for the hotkey window.
+    /// title or the directory basename), `Tab <tab number>` when the pane has a program title
+    /// but no directory, or the title of a pinned pane in `spaces`. In `priority` with a
+    /// separate task title and a single space in the current window, it uses
+    /// `Tab <tab number>` also when `<tab name>` repeats the agent program name. In
+    /// `priority` with two or more spaces or another window, it uses a compact location:
+    /// `<space> <tab number>` or `Pinned` in the current window, with `Win <N> - ` before it
+    /// for another normal window (`Win <N> - Tab <tab number>` when that window has one
+    /// space) and `Hotkey Window - ` for the hotkey window.
     pub heading: String,
     /// The optional task title of the row: the program title of the pane when it adds
     /// information beyond the agent program name (empty titles, the agent program name, and
@@ -253,6 +254,15 @@ fn group_title(space: Option<&str>, window: Option<usize>, hotkey: bool) -> Stri
         .flatten()
         .collect();
     parts.join(" \u{b7} ")
+}
+
+/// The first line of a row that names its tab: `<tab number> <tab name>`, or
+/// `Tab <tab number>` without a name.
+fn tab_heading(number: &str, name: Option<&str>) -> String {
+    match name {
+        Some(name) => format!("{number} {name}"),
+        None => format!("Tab {number}"),
+    }
 }
 
 /// Whether a candidate task title adds no information beyond the agent program: empty,
@@ -825,26 +835,22 @@ impl Workspace {
                                     tab_number,
                                 );
                                 let title = agent_title.or_else(|| {
-                                    let matches_space = shown_space.is_some_and(|space| {
-                                        tab_name.trim().eq_ignore_ascii_case(space)
-                                    });
-                                    (!matches_space
-                                        && !is_redundant_agent_title(&tab_name, &agent.name))
-                                    .then_some(tab_name)
+                                    tab_name.filter(|name| {
+                                        !shown_space.is_some_and(|space| {
+                                            name.trim().eq_ignore_ascii_case(space)
+                                        }) && !is_redundant_agent_title(name, &agent.name)
+                                    })
                                 });
                                 (heading, title)
                             } else {
-                                let heading = if agent_title.is_some()
-                                    && is_redundant_agent_title(&tab_name, &agent.name)
-                                {
-                                    format!("Tab {tab_number}")
-                                } else {
-                                    format!("{tab_number} {tab_name}")
-                                };
-                                (heading, agent_title)
+                                let name = tab_name.filter(|name| {
+                                    agent_title.is_none()
+                                        || !is_redundant_agent_title(name, &agent.name)
+                                });
+                                (tab_heading(tab_number, name.as_deref()), agent_title)
                             }
                         } else {
-                            (format!("{tab_number} {tab_name}"), agent_title)
+                            (tab_heading(tab_number, tab_name.as_deref()), agent_title)
                         };
                         group.rows.push(AgentPaneRow {
                             pane,

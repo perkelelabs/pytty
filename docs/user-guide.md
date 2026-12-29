@@ -729,7 +729,8 @@ the sidebar shows: with two or more spaces, or after Show Sidebar. With no agent
 shows "no agents". Each row has the state symbol of the pane, its location or tab name, and
 the name of the agent program. In the Grouped order, the first line shows the tab name and
 agent program (`1 cluster-beacon · claude`) with a separate task title wrapped to at most two
-lines below. In the Priority order, rows in the current window omit the window prefix and
+lines below. When pytty does not know the directory of the pane (for example without shell
+integration), the first line shows `Tab <N>` in place of the tab name. In the Priority order, rows in the current window omit the window prefix and
 other windows use `Win <N> - ` (`Win 1 - Tab 2`, `Win 1 - pytty 1`, `Win 1 - Pinned`).
 Priority puts the task title on top (wrapped to at most two lines) with a
 compact dim location and program line below (`tennesee 1 · claude`); when a pane has no

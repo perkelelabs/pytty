@@ -4500,10 +4500,11 @@ impl Workspace {
             .layout
             .all_tabs()
             .find(|tab| tab.panes().contains(&pane))?;
-        if tab.title.is_some() {
-            return Some(match self.agent_tab_title(tab, pane) {
-                (name, Some(title)) => format!("{name}: {title}"),
-                (name, None) => name,
+        if let Some(name) = &tab.title {
+            let (_, title, _) = self.agent_tab_parts(tab, pane, false);
+            return Some(match title {
+                Some(title) => format!("{name}: {title}"),
+                None => name.clone(),
             });
         }
         let (cwd, raw_title) = self.pane_title_inputs(pane);
@@ -4517,12 +4518,18 @@ impl Workspace {
     /// The tab name and the separate program title of `pane` for a row of the agents list,
     /// plus the tab's display title when `need_tab_title` is true (reusing `pane`'s title
     /// inputs when `pane` is the tab's focused pane).
+    ///
+    /// With a user-set tab title, the first part is that title, and the second part is the
+    /// OSC title of `pane` when it adds something beyond the directory and the tab title.
+    /// Without a user-set tab title, the directory basename is first and the program title
+    /// of `pane` is second ([`split_tab_title`]). Without a directory there is no tab name,
+    /// only the program title.
     pub(super) fn agent_tab_parts(
         &self,
         tab: &Tab,
         pane: PaneId,
         need_tab_title: bool,
-    ) -> (String, Option<String>, Option<String>) {
+    ) -> (Option<String>, Option<String>, Option<String>) {
         let home = cached_home_dir();
         if let Some(custom) = &tab.title {
             let raw_title = self.session(pane).map(Session::title).unwrap_or_default();
@@ -4534,7 +4541,7 @@ impl Workspace {
             }
             .filter(|title| title != custom);
             let ttitle = need_tab_title.then(|| custom.clone());
-            return (custom.clone(), agent_title, ttitle);
+            return (Some(custom.clone()), agent_title, ttitle);
         }
         let (cwd, raw_title) = self.pane_title_inputs(pane);
         let ttitle = need_tab_title.then(|| {
@@ -4546,18 +4553,10 @@ impl Workspace {
             }
         });
         let (tab_name, agent_title) = split_tab_title(cwd.as_deref(), home, &raw_title);
-        (tab_name, agent_title, ttitle)
-    }
-
-    /// The tab name and the separate program title of `pane` for a row of the agents list.
-    ///
-    /// With a user-set tab title, the first part is that title, and the second part is the
-    /// OSC title of `pane` when it adds something beyond the directory and the tab title.
-    /// Without a user-set tab title, the directory basename is first and the program title
-    /// of `pane` is second ([`split_tab_title`]).
-    pub(super) fn agent_tab_title(&self, tab: &Tab, pane: PaneId) -> (String, Option<String>) {
-        let (name, title, _) = self.agent_tab_parts(tab, pane, false);
-        (name, title)
+        if cwd.is_none() && !raw_title.trim().is_empty() {
+            return (None, Some(tab_name), ttitle);
+        }
+        (Some(tab_name), agent_title, ttitle)
     }
 
     fn with_session(&self, pane: PaneId, f: impl FnOnce(&Session)) {
