@@ -1354,6 +1354,10 @@ impl Workspace {
     }
 
     pub(crate) fn save_to(&self, dir: Option<&Path>) -> io::Result<()> {
+        // The panes have no sessions to save any more: keep what the first save wrote.
+        if self.left_shared_sessions() {
+            return Ok(());
+        }
         self.checkpoint.cancel_and_wait();
         let saved = dir.map_or(Ok(()), |dir| self.save_or_forget(dir));
         self.end_attached_sessions();
