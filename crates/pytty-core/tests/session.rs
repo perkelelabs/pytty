@@ -17,7 +17,8 @@ use pytty_core::{
 
 const CELL_W: u32 = 8;
 const CELL_H: u32 = 16;
-const TIMEOUT: Duration = Duration::from_secs(10);
+/// Long: PowerShell can need more than 10 s to start on a busy CI machine.
+const TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Default)]
 struct Signal {
