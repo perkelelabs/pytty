@@ -16,10 +16,10 @@
 #> check() { if [ "$2" = "$3" ]; then echo "ext-install-check $1: ok"; else echo "ext-install-check $1: FAIL ($2; expected $3)"; fi; }
 exec sed -n 's/^#> //p' /src/apps/linux/screenshots/ext-install.steps > /tmp/ei.sh
 # Programs that fail, for a PATH that starts with them (Homebrew's gsettings has no dconf).
-exec mkdir -p /tmp/fail && for p in gsettings gjs dbus-run-session; do printf '#!/bin/sh\necho "$0" >> /tmp/fail.log\nexit 1\n' > /tmp/fail/$p; chmod +x /tmp/fail/$p; done
+exec mkdir -p /tmp/fail && for p in gsettings gjs dbus-run-session gnome-extensions; do printf '#!/bin/sh\necho "$0" >> /tmp/fail.log\nexit 1\n' > /tmp/fail/$p; chmod +x /tmp/fail/$p; done
 # Not installed, turned off before, between other UUIDs; the failing programs first in PATH.
 exec . /tmp/ei.sh; lists "['a@test.dev']" "['c@test.dev', '$u']"; (PATH=/tmp/fail:$PATH; run); check installed "$(state) $(cat /tmp/fail.log 2>/dev/null)" "exit=0 login=1 current=0 ['a@test.dev', '$u'] ['c@test.dev'] same=yes files=extension.js,frame.js,metadata.json,windows.js "
-exec . /tmp/ei.sh; run; check second-run "$(state)" "exit=0 login=0 current=1 ['a@test.dev', '$u'] ['c@test.dev'] same=yes files=extension.js,frame.js,metadata.json,windows.js"
+exec . /tmp/ei.sh; (PATH=/tmp/fail:$PATH; run); check second-run "$(state) $(cat /tmp/fail.log 2>/dev/null)" "exit=0 login=1 current=1 ['a@test.dev', '$u'] ['c@test.dev'] same=yes files=extension.js,frame.js,metadata.json,windows.js "
 # An older version of the same UUID, turned off by the user: the update turns it on again,
 # as Update in the preferences window does.
 exec . /tmp/ei.sh; echo '// older' >> "$e/$u/extension.js"; lists "['a@test.dev']" "['$u']"; run; check updated "$(state)" "exit=0 login=1 current=0 ['a@test.dev', '$u'] @as [] same=yes files=extension.js,frame.js,metadata.json,windows.js"

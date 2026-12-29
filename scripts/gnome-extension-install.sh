@@ -3,8 +3,9 @@
 # a step of `just install`). Writes the files that the preferences window installs (FILES
 # in apps/linux/src/ui/gnome_extension.rs) to the same directory, each through a temporary
 # file, and puts the UUID in enabled-extensions of org.gnome.shell (and takes it out of
-# disabled-extensions). When all files are already the same, the lists do not change.
-# Removes the extensions of an older kukka/pytty (terminal-extensions@kukka.dev,
+# disabled-extensions). When all files are already the same, the lists do not change, and
+# the script reminds you to log out and log in if GNOME Shell does not have the extension
+# active. Removes the extensions of an older kukka/pytty (terminal-extensions@kukka.dev,
 # hotkey-window@kukka.dev) with scripts/gnome-extension-uninstall.sh. On a desktop that is
 # not GNOME it does nothing.
 set -euo pipefail
@@ -39,6 +40,16 @@ for file in metadata.json extension.js frame.js windows.js; do
 done
 if ((!written)); then
     echo "The GNOME Shell extension $uuid is up to date"
+    if [[ -x /usr/bin/gnome-extensions ]]; then
+        if info=$(LC_ALL=C /usr/bin/gnome-extensions info "$uuid" 2> /dev/null); then
+            state=$(awk '/^[[:space:]]*State:[[:space:]]*/ { sub(/^[[:space:]]*State:[[:space:]]*/, ""); print; exit }' <<< "$info")
+            if [[ "$state" != "ACTIVE" && "$state" != "ENABLED" ]]; then
+                echo "The GNOME Shell extension $uuid is not active (State: ${state:-unknown}): log out and log in"
+            fi
+        else
+            echo "GNOME Shell has not loaded it yet: log out and log in"
+        fi
+    fi
     exit 0
 fi
 

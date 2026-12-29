@@ -2061,9 +2061,11 @@ and placement, with different support on each desktop.
    and `just install-fast`) writes each of the four files of the source tree that is not the
    same as the installed file, also through a temporary file, so the row then shows the
    files as the same. After a write, it changes the two lists as Install does. When all
-   four files are the same, it says that the extension is up to date and does not change
-   the lists, so an extension that the user turned off stays off. It first removes the
-   extension of an older pytty (`hotkey-window@pytty.dev`) with
+   four files are the same, it says that the extension is up to date, does not change
+   the lists (so an extension that the user turned off stays off), and reminds the user
+   to log out and log in if GNOME Shell does not have the extension active. It first
+   removes the extensions of an older kukka/pytty (`terminal-extensions@kukka.dev`,
+   `hotkey-window@kukka.dev`) with
    `scripts/gnome-extension-uninstall.sh`. When `XDG_CURRENT_DESKTOP` does not contain
    `GNOME`, it writes one line and stops with exit status 0, so that `just install` also
    works on other desktops (preset `ext-install`). GNOME Shell reads the extension
