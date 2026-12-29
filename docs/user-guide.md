@@ -1072,7 +1072,7 @@ and stays pressed while the sidebar shows. New Space is also in the main menu on
 the Window menu of the menu bar, with the other space actions.
 The Keyboard Shortcuts page of the settings has a Spaces section.
 
-On Linux and macOS, the agents list is below the spaces (see [Agents](#agents)).
+The agents list is below the spaces (see [Agents](#agents)).
 
 The sidebar looks like a part of the terminal: it has the background, the
 text colour and the font (family and size of `[font]`) of the terminal, and each space is

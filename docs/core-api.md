@@ -1097,8 +1097,8 @@ ws.end_sidebar_navigation()
   reader does not read the selection of a list that has no keyboard focus. Linux: see
   [linux.md](linux.md#navigation-mode). macOS draws the frame of the selection on the space
   and agent rows, scrolls it into view and tells each new row to VoiceOver with an
-  announcement ([macos.md](macos.md)). Windows
-  shows no sidebar yet, so the mode cannot start there. The C ABI has the event `PYTTY_EVENT_KIND_SIDEBAR_NAVIGATION`,
+  announcement ([macos.md](macos.md)). The
+  sidebar of Windows does not show the selection yet, so the frontend ends the mode at once. The C ABI has the event `PYTTY_EVENT_KIND_SIDEBAR_NAVIGATION`,
   `pytty_app_sidebar_navigation(app, window)` (a `PyTTYSidebarNavigation`: `on`, the
   `kind` of the row, the `id` of its space or pane or the index of its machine, and `row`) and
   `pytty_app_end_sidebar_navigation`.
