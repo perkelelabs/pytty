@@ -350,6 +350,33 @@ await type(phone, "And the peas?");
 await phone.waitForTimeout(800);
 await check("it answers again", async () => (await text(phone)).includes("60. Water"));
 await shot(phone, "phone-agent-answer");
+// The field is the same for an agent with the whole screen: nothing goes to the program before Send.
+await type(phone, "whole screen");
+await check("the agent has the whole screen", async () => await state(phone, "S.layout.panes.find((p) => p.id === S.focus).full"));
+await phone.locator("#text").focus();
+await phone.keyboard.type("not sent yet");
+await check("a message waits in the field", async () => (await phone.locator("#text").inputValue()).replaceAll("\u200b", "") === "not sent yet");
+await check("and is not in the program", async () => !(await text(phone)).includes("not sent yet"));
+await phone.locator("#text").fill("");
+// The keyboard of a phone puts the text back after Send.
+const fieldText = async () => (await phone.locator("#text").inputValue()).replaceAll("\u200b", "");
+const putBack = (line, tells) => phone.locator("#text").evaluate((field, [line, tells]) => {
+  field.value += line;
+  if (tells) field.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertReplacementText", data: line }));
+}, [line, tells]);
+for (const tells of [true, false]) {
+  // Another text each time: the same one at once would count as put back.
+  const line = `Only one time, ${tells}`;
+  await type(phone, line);
+  await putBack(line, tells);
+  await check(`a sent message does not stay in the field (${tells ? "with" : "without"} an event)`, async () => await fieldText() === "");
+}
+await type(phone, "yes");
+await phone.locator("#text").focus();
+await phone.keyboard.type("yes");
+await phone.waitForTimeout(1200);
+await check("the same word can be typed again", async () => await fieldText() === "yes");
+await phone.locator("#text").fill("");
 // Without tyttyy there is no log of the agent: its text shows then.
 await phone.getByRole("button", { name: "Show the Conversation" }).tap();
 await check("the text of a terminal without a log", async () => (await phone.locator(".read .screen").textContent()).includes("60. Water"));
