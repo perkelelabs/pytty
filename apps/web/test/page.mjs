@@ -343,6 +343,11 @@ await check("terminal mode has terminal keys only", async () =>
   && await phone.locator("#keys").getByRole("button", { name: "Tab" }).isVisible()
   && await phone.getByRole("button", { name: /Previous [Mm]essage/ }).count() === 0);
 await check("terminal mode uses the command hint", async () => (await phone.locator("#hint").textContent()) === "Command");
+await check("Ctrl+V with an agent is the paste of the browser", async () => phone.evaluate(() => {
+  const event = new KeyboardEvent("keydown", { key: "v", code: "KeyV", ctrlKey: true, bubbles: true, cancelable: true });
+  document.querySelector("#input").dispatchEvent(event);
+  return !event.defaultPrevented;
+}));
 await shot(phone, "phone-agent");
 await type(phone, "Thank you, and the beans?");
 await check("the agent answers", async () => (await text(phone)).includes("60. Water"));
