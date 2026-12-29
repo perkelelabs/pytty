@@ -25,7 +25,7 @@ link-verified from macOS plus a Wine smoke run; not yet run on real Windows.
 Tab strip geometry follows Windows Terminal / WinUI 3 TabView: 40 DIP strip, tabs 80-240 DIP
 wide with an 8 DIP drag gap above them, selected tab merges into the terminal area (rounded top
 corners plus bottom "ears"), separators between unselected tabs, `+` button, then at least
-46 DIP of free drag space before the caption buttons. Below the strip, the config problem
+46 DIP of free drag space, a gear that opens the settings, and the caption buttons. Below the strip, the config problem
 banner (40 DIP, the colours of a WinUI InfoBar with a warning) shows while the config has
 problems, with the button of the fix of its first problem left of its second button (both
 as wide as their labels). Layout and hit testing are pure Rust in `src/chrome.rs` and unit-tested on any
@@ -59,7 +59,7 @@ Mica too; no `DwmExtendFrameIntoClientArea` needed).
 
 ```text
 root visual (IDCompositionTarget for the HWND)
-├── content      terminal background (config opacity) + split dividers (D2D surface)
+├── content      sidebar, terminal background (config opacity) + split dividers (D2D surface)
 │   └── panes    container
 │       └── pane visual per pane: pytty-render's composition swap chain
 │           └── overlay  inactive-pane dimming (D2D surface)
@@ -99,7 +99,7 @@ tab.
 
 | Native | Core |
 |---|---|
-| Startup | `Workspace::load(None, notifier)`, `set_appearance` from the system theme, `open_window(None)` |
+| Startup | `Workspace::load(None, notifier)`, `set_appearance` from the system theme, `set_shows_spaces(true)`, `set_shows_machines(true)` (starts the connections to the `[[hosts]]`), `open_window(None)` |
 | Notifier (any thread) | `PostMessage` to the message-only window: `WM_APP+1` (wParam 0 workspace, 1 pane + id) |
 | Every notification | `poll_events()`; events are applied in `App::apply` |
 | `WindowOpened` / `WindowClosed` | create / destroy the native window (the next `WindowOpened` after the hotkey becomes the dropdown) |
@@ -108,8 +108,11 @@ tab.
 | Tab click / `+` / tab close / middle click | `select_tab`, `perform_id("new_tab")`, `perform_id("close_tab", tab.focused)` |
 | Tab drag | past `SM_CXDRAG`/`SM_CYDRAG`: live reorder with `move_tab_to(tab, Some(this), slot)` while the pointer stays near the strip; released over another pytty window (`WindowFromPoint`) it joins that window at the drop position; released outside every pytty window it gets a new window under the pointer (`move_tab_to(tab, None, 0)`; not for a window's only tab) |
 | Wheel / touchpad | `Workspace::scroll(pane, lines)` with `-delta / 120 * SPI_GETWHEELSCROLLLINES` (a page for `WHEEL_PAGESCROLL`); the core accumulates touchpad fractions and routes them |
+| Spaces and machines | The [sidebar](#sidebar), read again when `agent_panes_revision()` changes (once in each `App::pump`) and at `LayoutChanged`. The views of the panes of all spaces stay alive (`spaces(window)`), so a change of the space rebuilds no renderer |
+| `MachineUnreachable` | A task dialog: "<machine> does not answer", one at a time (a debug script only logs it) |
+| `SidebarNavigation` | Ends the mode at once (`end_sidebar_navigation`): the sidebar does not show its selection yet |
 | Divider drag | `DividerRect::ratio_at` -> `set_split_ratio` (size cursors over draggable 2 DIP gaps +-4 DIP; dividers outside the zoom root of a zoomed tab draw as lines and are not draggable; the dividers inside a split zoom root, from `zoom_pane_group`, stay draggable) |
-| Keys | `Workspace::key(focused pane, KeyEvent)`: shortcuts (the core's `WINDOWS_DEFAULTS` and `PC_DEFAULTS` plus `[keybindings]`) run actions, everything else is encoded for the terminal |
+| Keys | `Workspace::key(focused pane, KeyEvent)`: shortcuts (the core's `WINDOWS_DEFAULTS`, `SPACE_DEFAULTS` and `PC_DEFAULTS` plus `[keybindings]`) run actions, everything else is encoded for the terminal |
 | Mouse | Pane title bars first ([below](#pane-title-bars)), then `Workspace::mouse(pane, MouseEvent)` in pane surface pixels; `Ignored` right click copies a selection or pastes (Windows console convention), middle click pastes |
 | `CopyToClipboard`, OSC 52 `ClipboardWrite` | `CF_UNICODETEXT` |
 | `PasteRequested`, drag and drop | Files (`CF_HDROP`) go to `send_files`, which copies them to the machine of a remote pane; for a pane of this computer their paths go to `dropped_paths`. Else the text goes to `Workspace::paste`; `NeedsConfirmation` asks with a warning message box, then `paste_unchecked`. Paste with only an image on the clipboard (the format `PNG`, else `CF_DIB` converted to PNG), such as a screenshot, gives it to `send_files` as `image.png`. `FilesReady` has the text to paste, and `FilesFailed` the reason for a task dialog. Windows has no primary selection, so Paste Selection (Shift+Insert) is the same as Paste |
@@ -448,12 +451,12 @@ arguments, another file is quoted and keeps where it runs. A typed or chosen com
 program is not found is not written: the status line (editor) or the help of the field (rule)
 gives the reason (`editors::check_command`).
 
-Opened by the core's `preferences` action (Ctrl+,) through `Ui { ui: Preferences }`, and from
-the window menu ("Settings", Alt+Space or right-click on the tab strip). Debug-script steps:
-`settings`, `shotsettings <png>`.
+Opened by the core's `preferences` action (Ctrl+,) through `Ui { ui: Preferences }`, by the gear
+in the tab strip (hidden with `window.tab_bar_buttons = false`), and from the window menu ("Settings", Alt+Space or right-click on the tab strip). Debug-script steps:
+`settings`, `gear` (a click on that button), `shotsettings <png>`.
 
-The window menu also has "New Window with Profile", "New Tab with Profile", "Servers…" and
-"Activity" (the lists below) above "Settings". The first two are popup submenus with an item
+The window menu also has "New Window with Profile", "New Tab with Profile", "New Space",
+"Show or Hide Sidebar", "Servers…" and "Activity" (the lists below) above "Settings". The first two are popup submenus with an item
 per profile of the config, then "Manage profiles…" (the settings on the Profiles page),
 alone without a profile. A right-click on the new-tab button (+) opens the list of "New
 Tab with Profile", which ends with "Servers…" too. The items call
@@ -461,6 +464,49 @@ Tab with Profile", which ends with "Servers…" too. The items call
 The command ids (`profile_menu.rs`, unit-tested) are multiples of 16 below 0xF000, as
 `WM_SYSCOMMAND` needs; a name has its `&` doubled (an access key otherwise) and is cut with
 "…" after 40 characters. The window fills the submenus again on each `ConfigReloaded`.
+
+## Sidebar
+
+The machines, the spaces and the agents of a window at its left edge, below the tab strip and the banner
+(which keep the full width). Not in the hotkey window. The core says when it shows
+(`sidebar_shown`) and keeps its width (`sidebar_width`, in DIPs here); a window where the
+panes would get less than 240 DIP shows it narrower. `src/sidebar.rs` has the layout and the hit testing
+(unit-tested on any host), `src/win/window/sidebar.rs` the state and the mouse, and
+`paint::sidebar` draws it into the content surface. `State::content_rect` starts after the
+sidebar, so the rectangles of panes, dividers and title bars have its width in them already.
+
+- Look: `sidebar_look()`, in the font and the size of the terminal. DirectWrite finds only
+  installed fonts there: with a family that is only in `[font] files` the sidebar uses
+  Cascadia Mono or Consolas.
+- The machines list shows when `machines(window)` has rows; the spaces are those of the
+  machine on screen. Both lists scroll together with the wheel.
+- The agents list is below a divider and scrolls on its own. It shows the rows of
+  `agents_list(window)`, so `[sidebar] agents_scope` and the order decide which agents and
+  where: grouped has a heading row for each space (with `agents_scope = "all"` or
+  `"window"`), priority a line between the agents that need the user and the others. A row
+  has the state symbol, the place, the program and the title of the task on up to two lines
+  (`SidebarFonts::title_lines` measures them); it is bold when the agent needs the user, and
+  the row of the focused pane has the selection colour. With no agent it shows "no agents".
+- A click on an agent calls `activate_pane`; on a heading row it does the same with the pane
+  of its space. The label at the right of the heading `agents` (`AgentsSort::label`) runs
+  `toggle_agents_sort`. A drag of the divider calls `set_sidebar_split`; until then it is five
+  rows below the last space.
+- A click on a row calls `select_machine` or `select_space`, on + the action `new_space`. The
+  click counts at the release, because a drag of a space row moves the space
+  (`move_space_to`). A drag of the edge calls `set_sidebar_width`. Escape ends a drag.
+- A tab dropped on a space row goes there (`move_tab_to_space`), also from another window.
+  Only a row that takes the tab lights up.
+- A drag of an agent row onto a space row does the same with the tab of the agent. A picture
+  of the row follows below the pointer in the sidebar and the row dims. The spaces that do not take
+  the tab (`move_tab_to_space_unavailable`) dim too, and over them the pointer is the
+  not-allowed one. A drop in another window does nothing. A right-click on the row has
+  "Move to Space" with the other spaces of the machine on screen, or one dimmed item with the reason.
+  A heading row and a pinned pane, which is in no tab, have neither.
+- Right-click on a space: Rename Space…, Move Tab Here, Move Up, Move Down, Close Space.
+  Rename Space (also `Ui { ui: RenameSpace }`) asks in a small dialog
+  (`src/win/name_dialog.rs`); an empty name follows the directory again.
+- A session of "Servers…" opens in a space of its server, as a new tab with `--host` does.
+- The Machines page of the settings (`MACHINES_PAGE`) edits `[[hosts]]` like the other lists.
 
 ## Command palette, shortcuts, Find in All Panes, activity list, servers, Insert Path
 
@@ -786,6 +832,8 @@ against a running exe, the shortcut's AppUserModelID) have unit tests that the `
   passes PTY master descriptors over a Unix socket; a ConPTY belongs to the process that
   created it, so a Windows daemon would have to stay in the data path or hand over the
   pseudo console's pipes, which is not built.
+- In the sidebar: navigation mode, a tab dropped on a machine or an agent, tooltips, and UIA
+  elements for its rows.
 - UIA elements for pane title bars and their pin buttons (like the tab strip, they are not
   exposed; `pin_pane` is reachable from the palette and its shortcut); dragging a pane to
   another window or onto a tab; a context menu on the bar.
@@ -806,11 +854,12 @@ against a running exe, the shortcut's AppUserModelID) have unit tests that the `
 | `src/launch.rs`, `src/console.rs` | App arguments (`--cwd`, `--toggle-quick-terminal`); `bin\pytty.exe` console CLI |
 | `build/main.rs`, `build/res.rs`, `build/icon.rs` | `.res` writer (icon group, `RT_MANIFEST`, `VS_VERSIONINFO`), procedural icon, linker args (`pytty.res`, `/MANIFEST:NO`) |
 | `resources/pytty.manifest` | PerMonitorV2, long paths, UTF-8 code page, segment heap, Common Controls 6, asInvoker |
-| `src/chrome.rs`, `src/geometry.rs`, `src/keymap.rs`, `src/dropdown.rs`, `src/find_layout.rs`, `src/labels.rs`, `src/settings_model.rs`, `src/a11y_model.rs`, `src/import_model.rs`, `src/insert_path_model.rs`, `src/tab_model.rs`, `src/pane_bar.rs` | Platform-independent, tested with `cargo test -p pytty-windows` on any host |
+| `src/chrome.rs`, `src/geometry.rs`, `src/keymap.rs`, `src/dropdown.rs`, `src/find_layout.rs`, `src/labels.rs`, `src/settings_model.rs`, `src/a11y_model.rs`, `src/import_model.rs`, `src/insert_path_model.rs`, `src/tab_model.rs`, `src/pane_bar.rs`, `src/sidebar.rs` | Platform-independent, tested with `cargo test -p pytty-windows` on any host |
 | `src/win/app.rs` | Workspace, notifier, event routing, classes, shared GPU, hotkey, message loop |
 | `src/win/render.rs` | Render thread: shared pane state, compositor-clock pacing |
 | `src/win/window/debug.rs`, `src/win/capture.rs` | `PYTTY_DEBUG_SCRIPT` self-test, window capture to PNG |
 | `src/win/window.rs` | `Window`: mirrors one core window (tabs, pane views, renderers), input, window procedure |
+| `src/win/window/sidebar.rs`, `src/win/name_dialog.rs` | The sidebar of a window and its mouse input; the dialog of Rename Space |
 | `src/win/frame.rs` | DWM attributes, `WM_NCCALCSIZE`/`WM_NCHITTEST`, system menu |
 | `src/win/compositor.rs` | D3D11/D2D/DComp devices, `Layer`, per-window visual tree |
 | `src/win/paint.rs` | Tab strip (with status dots), caption buttons, dividers, pane title bars, pane overlays (Direct2D/DirectWrite) |
@@ -829,7 +878,7 @@ pane to show it, else the run fails), `expectlog <text>` (the same for a log lin
 log shell-integration marks, finished commands and bells), `select c1 r1 c2 r2`, `preedit <text>` / `commit <text>`, `resize <w> <h>`
 (DIPs), `bar pin` (click the pin on the focused pane's title bar) and `bar move <side>` (drag
 the focused pane by its title bar onto that side of the first other pane; the drop logs
-`pane drop moved: ...`; both go through the real press, move and release handlers), `settle` (until no visible pane has anything left to draw), `shot <png>` and `quit`.
+`pane drop moved: ...`; both go through the real press, move and release handlers), `sidebar space <n>`, `sidebar machine <n>`, `sidebar agent <n>`, `sidebar new`, `sidebar sort`, `sidebar move <n> <m>`, `sidebar width <dip>`, `sidebar split <dip>`, `sidebar drag <n> <m>` (agent row to space row), `sidebar hold <n> <m>`, `sidebar cancel` and `sidebar tab <n>` (clicks and drags in the sidebar through the same handlers, and the active tab moved to space `n`; each change logs a line `sidebar width ... machines [...] spaces [...] agents <order> [...] split ...` for `expectlog`), `settle` (until no visible pane has anything left to draw), `shot <png>` and `quit`.
 `PYTTY_SCREENSHOT=<png>` adds a final settle, shot and quit. The process exits 1 when a step
 failed. While a script runs, release builds print their log to stderr too
 (`scripts/run-logged.ps1` starts either build with stderr in a file and waits for it). Shots use `PrintWindow(PW_RENDERFULLCONTENT)`, which includes DirectComposition content,

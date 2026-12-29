@@ -95,7 +95,7 @@ ends, with a line that tells how it ended. Ctrl+D closes the pane.
 
 macOS shortcuts use Cmd, as in iTerm2. On Windows and Linux they use Ctrl+Shift (or Alt for
 tab numbers), so most plain Ctrl keys reach the shell. Ctrl+F does not: on each platform it
-is the [prefix key](#key-sequences-and-the-prefix-key). On Linux and macOS, Ctrl+1
+is the [prefix key](#key-sequences-and-the-prefix-key). Ctrl+1
 through Ctrl+9, Alt+Up and Alt+Down (⌃1 to ⌃9, ⌥↑ and ⌥↓ on macOS) go to the
 [spaces](#spaces). On Linux, Super+D and
 Super+Shift+D also split, as Cmd+D does on macOS, and Super+Alt+Left/Right switch tabs.
@@ -223,22 +223,22 @@ in the config file.
 | Select Tab 7 | `⌘7` | `Alt+7` | `Alt+7` | - |
 | Select Tab 8 | `⌘8` | `Alt+8` | `Alt+8` | - |
 | Select Last Tab | `⌘9` | `Alt+9` | `Alt+9` | - |
-| New Space | `⌃⇧S` | - | `Ctrl+Shift+S` | `prefix+shift+n` |
+| New Space | `⌃⇧S` | `Ctrl+Shift+S` | `Ctrl+Shift+S` | `prefix+shift+n` |
 | Close Space | - | - | - | `prefix+shift+d` |
 | Rename Space | - | - | - | `prefix+shift+w` |
-| Next Space | `⌥↓` | - | `Alt+Down` | - |
-| Previous Space | `⌥↑` | - | `Alt+Up` | - |
+| Next Space | `⌥↓` | `Alt+Down` | `Alt+Down` | - |
+| Previous Space | `⌥↑` | `Alt+Up` | `Alt+Up` | - |
 | Next Machine | - | - | - | `prefix+m` |
 | Previous Machine | - | - | - | `prefix+shift+m` |
-| Select Space 1 | `⌃1` | - | `Ctrl+1` | `prefix+1` |
-| Select Space 2 | `⌃2` | - | `Ctrl+2` | `prefix+2` |
-| Select Space 3 | `⌃3` | - | `Ctrl+3` | `prefix+3` |
-| Select Space 4 | `⌃4` | - | `Ctrl+4` | `prefix+4` |
-| Select Space 5 | `⌃5` | - | `Ctrl+5` | `prefix+5` |
-| Select Space 6 | `⌃6` | - | `Ctrl+6` | `prefix+6` |
-| Select Space 7 | `⌃7` | - | `Ctrl+7` | `prefix+7` |
-| Select Space 8 | `⌃8` | - | `Ctrl+8` | `prefix+8` |
-| Select Space 9 | `⌃9` | - | `Ctrl+9` | `prefix+9` |
+| Select Space 1 | `⌃1` | `Ctrl+1` | `Ctrl+1` | `prefix+1` |
+| Select Space 2 | `⌃2` | `Ctrl+2` | `Ctrl+2` | `prefix+2` |
+| Select Space 3 | `⌃3` | `Ctrl+3` | `Ctrl+3` | `prefix+3` |
+| Select Space 4 | `⌃4` | `Ctrl+4` | `Ctrl+4` | `prefix+4` |
+| Select Space 5 | `⌃5` | `Ctrl+5` | `Ctrl+5` | `prefix+5` |
+| Select Space 6 | `⌃6` | `Ctrl+6` | `Ctrl+6` | `prefix+6` |
+| Select Space 7 | `⌃7` | `Ctrl+7` | `Ctrl+7` | `prefix+7` |
+| Select Space 8 | `⌃8` | `Ctrl+8` | `Ctrl+8` | `prefix+8` |
+| Select Space 9 | `⌃9` | `Ctrl+9` | `Ctrl+9` | `prefix+9` |
 | Move Tab to Space 1 | - | - | - | `prefix+ctrl+1` |
 | Move Tab to Space 2 | - | - | - | `prefix+ctrl+2` |
 | Move Tab to Space 3 | - | - | - | `prefix+ctrl+3` |
@@ -248,7 +248,7 @@ in the config file.
 | Move Tab to Space 7 | - | - | - | `prefix+ctrl+7` |
 | Move Tab to Space 8 | - | - | - | `prefix+ctrl+8` |
 | Move Tab to Space 9 | - | - | - | `prefix+ctrl+9` |
-| Show Sidebar | `⌃⇧B` | - | `Ctrl+Shift+B` | `prefix+b` |
+| Show Sidebar | `⌃⇧B` | `Ctrl+Shift+B` | `Ctrl+Shift+B` | `prefix+b` |
 | Navigate Sidebar | - | - | - | `prefix+w` |
 | Focus Pane Left | `⌥⌘←` | `Ctrl+Alt+Left` | `Ctrl+Alt+Left` | `prefix+h` |
 | Focus Pane Right | `⌥⌘→` | `Ctrl+Alt+Right` | `Ctrl+Alt+Right` | `prefix+l` |
@@ -719,7 +719,7 @@ A pane is an agent pane when one of these is true:
 Progress alone (OSC 9;4, for example of a build tool) does not make an agent pane. pytty
 does not read the screen of a pane.
 
-On Linux and macOS the agents list is in the sidebar, below the spaces, so it shows when
+The agents list is in the sidebar, below the spaces, so it shows when
 the sidebar shows: with two or more spaces, or after Show Sidebar. With no agent pane it
 shows "no agents". Each row has the state symbol of the pane, its location or tab name, and
 the name of the agent program. In the Grouped order, the first line shows the tab name and
@@ -736,10 +736,9 @@ heading of the hotkey window is Hotkey Window. Under the heading Pinned, a row s
 title of its pinned pane. The row of the focused agent pane of the window has the same
 highlight as the current space (none when the focused pane is not an agent pane). Click a row
 to go to its pane, also in a space that does not show, in another window or in the hotkey
-window. Click a heading row to show its space. On Linux and macOS, right-click a row to move its tab
+window. Click a heading row to show its space. Right-click a row to move its tab
 with "Move to Space", or drag the row onto a space. On Linux, the menu also has "Move to Machine" when there are
-other machines. Windows does not show the list yet: use Next
-Agent and Previous Agent.
+other machines.
 
 On Linux, each row also has the icon of its agent program (Claude, Codex, Antigravity, Pi,
 OpenCode, Gemini, Cursor or Copilot; a terminal for another program).
@@ -1040,7 +1039,7 @@ shows the tabs of one space at a time, and the other spaces keep their tabs and 
 programs. A space has the name that you give it. Without one, its name is the name of the
 git repository of its first tab, or the name of the directory.
 
-On Linux and macOS, a window with two or more spaces shows a sidebar at its left edge. Each
+A window with two or more spaces shows a sidebar at its left edge. Each
 row of the sidebar is a space: the state symbol when a program in the space reports a status
 (the same symbols as in the agents list; see [Agents](#agents)), the number of the space
 (1 to 9) and its name. On Linux, the favicon of the project shows before the name, when all tabs of the
@@ -1061,14 +1060,21 @@ in addition to Move Tab to Space in the Window menu and the command palette. On 
 macOS, the Show Spaces button (the sidebar icon), the New Space button and the New Tab button
 sit at the left end of the top row (on macOS, after the window controls in the title bar).
 Turn off **Show tab bar buttons** (`window.tab_bar_buttons = false`) in Settings > Window to
-hide them. Show Spaces shows and hides the sidebar, also in a window with one space,
+hide them. On Windows, the + button beside the `spaces` heading of the sidebar and **New
+Space** in the window menu (Alt+Space, or a right-click on the tab strip) make a space, and
+**Show or Hide Sidebar** in the same menu shows the sidebar also in a window with one space.
+On Windows you can also drag a tab onto a space row, of the same window or of another one,
+and a right-click on a row has Move Tab Here too. The row of an agent works the same: drag it
+onto a space row, or right-click it and choose Move to Space, to move the tab of the agent.
+
+Show Spaces shows and hides the sidebar, also in a window with one space,
 and stays pressed while the sidebar shows. New Space is also in the main menu on Linux and in
 the Window menu of the menu bar, with the other space actions.
 The Keyboard Shortcuts page of the settings has a Spaces section.
 
-Below the spaces, the sidebar shows the agents list (see [Agents](#agents)).
+The agents list is below the spaces (see [Agents](#agents)).
 
-On Linux and macOS the sidebar looks like a part of the terminal: it has the background, the
+The sidebar looks like a part of the terminal: it has the background, the
 text colour and the font (family and size of `[font]`) of the terminal, and each space is
 one line of text. The colours follow the colour scheme of the terminal for the appearance in
 use (with `default_profile`, the scheme of that profile) and change when the appearance
@@ -1086,22 +1092,19 @@ sidebar shows narrower, so that the panes keep at least 240 pixels. It gets its 
 make the window wider. To show the sidebar even with a single space, set `[sidebar] show = "always"`
 in the config file or **Show** on the Sidebar settings page.
 
-On Linux and macOS a line divides the spaces from the agents list. When you have not moved
+A line divides the spaces from the agents list. When you have not moved
 it, it is below the last space, with five empty rows between them (fewer in a short window
 or with many spaces). Drag it up or down to give more room to one list. Each list keeps its
-heading and two rows, and a list with more rows than its room scrolls. Double-click the line
-to put it back to this place.
+heading and two rows, and a list with more rows than its room scrolls. On Linux and macOS,
+double-click the line to put it back to this place.
 Each window keeps its own place of the line, also after a restart; a new window starts
 with the line at this place. After a drag, the line keeps its part of the height
 when the window gets taller or shorter. In navigation mode, the selected row scrolls
 into view.
 
-On Windows, pytty does not show spaces yet: each window has one space, the
-command palette and the keyboard shortcut settings do not list the space actions, the key
-sequences of the space actions (for example Ctrl+F, then 1) do nothing, and the scripts
-below tell "not available".
+On Windows, Navigate Sidebar does nothing yet.
 
-On Linux and macOS, the shortcuts of the table above (`Ctrl+Shift+S`, `Alt+Down`,
+The shortcuts of the table above (`Ctrl+Shift+S`, `Alt+Down`,
 `Alt+Up`, `Ctrl+1` through `Ctrl+9` and `Ctrl+Shift+B`; on macOS `⌃⇧S`, `⌥↓`, `⌥↑`, `⌃1`
 through `⌃9` and `⌃⇧B`) go to pytty, not to the program in the pane. To give
 one of these keys back to your programs, remove its shortcut in the keyboard shortcut
@@ -1146,8 +1149,7 @@ keys of the space shortcuts.
 
 Scripts have `pytty new-space`, `pytty rename-space`, `pytty new-tab --space` and
 `pytty focus --space`, and `pytty list` shows the spaces of each window (see
-[scripting.md](scripting.md)). On Windows, these commands tell "not available" until
-pytty shows spaces there.
+[scripting.md](scripting.md)).
 
 ### Favorite tabs
 
@@ -1158,7 +1160,7 @@ the same on all your computers that share tabs. macOS and Windows show favorites
 
 ### Machines
 
-On Linux and macOS, pytty can show the terminals of other computers that run
+pytty can show the terminals of other computers that run
 `tyttyy`. Add them on the Machines page of the settings
 (`[[hosts]]`, see [config.md](config.md#other-machines)). The sidebar then has a list of the
 machines above the spaces: this computer first, then the others.

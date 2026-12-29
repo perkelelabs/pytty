@@ -426,7 +426,7 @@ imported: a scheme or quake key you never set stays pytty's default.
 
 `[keybindings]` maps shortcuts to action ids, layered over the platform defaults (Cmd on
 macOS, Ctrl+Shift elsewhere, with the exceptions of ADR 0033: the prefix `ctrl+f`, the
-agent chords `alt+shift+up` and `alt+shift+down`, and on Linux and macOS the space chords
+agent chords `alt+shift+up` and `alt+shift+down`, and the space chords
 `ctrl+1` to `ctrl+9`, `alt+up`, `alt+down`, `ctrl+shift+s` and `ctrl+shift+b`);
 `\"unbind\"` removes a default. Shortcut syntax and the action list are in
 [core-api.md](core-api.md#actions).

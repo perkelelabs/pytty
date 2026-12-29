@@ -105,6 +105,11 @@ pub struct App {
     activity_revision: Cell<u64>,
     /// The same for the core's `servers_revision` and an open server list.
     servers_revision: Cell<u64>,
+    /// The same for the core's `agent_panes_revision` and the sidebar: it also counts the
+    /// changes of the spaces and the machines.
+    sidebar_revision: Cell<u64>,
+    /// A notice about a machine that does not answer shows.
+    machine_notice: Cell<bool>,
 }
 
 impl App {
@@ -136,6 +141,8 @@ impl App {
             config_banner: RefCell::new(None),
             activity_revision: Cell::new(0),
             servers_revision: Cell::new(0),
+            sidebar_revision: Cell::new(0),
+            machine_notice: Cell::new(false),
         });
         notify::register(hinstance);
         app.register_classes()?;
@@ -169,6 +176,9 @@ impl App {
         });
         let (mut workspace, diagnostics) = Workspace::load(None, notifier);
         workspace.set_appearance(theme::system_appearance());
+        // Before the restore in `run_app`. The machines also start to connect here.
+        workspace.set_shows_spaces(true);
+        workspace.set_shows_machines(true);
         // Scripting: `pytty <command>` from any terminal talks to us over a named pipe.
         match pytty_ipc::Server::start(&mut workspace) {
             Ok(server) => *self.ipc.borrow_mut() = Some(server),
@@ -553,6 +563,12 @@ impl App {
                 window.servers_changed();
             }
         }
+        let revision = self.ws().agent_panes_revision();
+        if self.sidebar_revision.replace(revision) != revision {
+            for window in self.live_windows() {
+                window.sidebar_changed();
+            }
+        }
     }
 
     /// An action asked for platform UI.
@@ -566,6 +582,12 @@ impl App {
             AppUi::BroadcastChooser(pane) => {
                 if let Some(window) = self.window(window) {
                     window.show_broadcast_chooser(pane);
+                }
+                return;
+            }
+            AppUi::RenameSpace(space) => {
+                if let Some(window) = self.window(window) {
+                    window.rename_space(space);
                 }
                 return;
             }
@@ -685,10 +707,14 @@ impl App {
                     window.show_key_sequence(first);
                 }
             }
-            // Windows shows no sidebar yet, so navigation mode cannot start here.
-            WorkspaceEvent::SidebarNavigation(_) => {}
-            // Not a frontend that shows machines.
-            WorkspaceEvent::MachineUnreachable { .. } | WorkspaceEvent::TabMove { .. } => {}
+            // The sidebar does not show the selection of navigation mode yet. The mode would
+            // take the keys from the terminal with nothing on screen, so it ends at once.
+            WorkspaceEvent::SidebarNavigation(_) => self.ws().end_sidebar_navigation(),
+            WorkspaceEvent::MachineUnreachable { window, machine } => {
+                self.machine_unreachable(window, &machine);
+            }
+            // Only the web page moves a tab to another machine here, and it tells the user.
+            WorkspaceEvent::TabMove { .. } => {}
             WorkspaceEvent::ShowFind { pane } => {
                 if let Some(window) = self.window_of_pane(pane) {
                     window.show_find(pane);
@@ -757,6 +783,28 @@ impl App {
             }
             WorkspaceEvent::WithdrawNotifications(ids) => remove_toasts(&ids),
         }
+    }
+
+    /// A new terminal could not start on `machine`. One notice at a time: each press of New
+    /// Tab sends the event again.
+    fn machine_unreachable(&self, window: WindowId, machine: &str) {
+        if super::util::capturing_logs() {
+            // A debug script: nobody is there to close a dialog.
+            return log!("machine does not answer");
+        }
+        let Some(window) = self.window(window) else {
+            return;
+        };
+        if self.machine_notice.replace(true) {
+            return;
+        }
+        super::dialogs::notice(
+            window.hwnd(),
+            &format!("{machine} does not answer"),
+            "No terminal opened. pytty tries to connect again until the machine answers.",
+            false,
+        );
+        self.machine_notice.set(false);
     }
 
     fn open_native_window(self: &Rc<Self>, id: WindowId) {

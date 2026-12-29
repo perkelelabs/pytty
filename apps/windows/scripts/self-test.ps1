@@ -13,6 +13,8 @@ The script types into the default shell (pwsh with automatic shell integration):
 - the app icon printed inline with OSC 1337 File, to see whether images survive ConPTY;
 - `exit 3`, which must arrive as OSC 133 marks and CommandFinished(3);
 - a badge set through the CLI over IPC (the pane comes from PYTTY_PANE);
+- the sidebar: a second space with its own shell, a drag of the edge, a drag of the second
+  space to the first place, and clicks on both rows (each must show its own terminal again);
 - bells for 1.5 s (the visual bell fades in 200 ms), so one shot catches the badge and the flash.
 
 .PARAMETER Exe
@@ -77,6 +79,21 @@ find world
 settle
 shot SHOTS/pytty-find.png
 findclose
+do toggle_sidebar
+expectlog spaces [*1
+sidebar new
+expectlog , *2
+type echo ('spa' + 'ce-two')\n
+expect space-two
+sidebar width 260
+expectlog sidebar width 260
+settle
+shot SHOTS/pytty-sidebar.png
+sidebar move 2 1
+sidebar space 2
+expect bell-done
+sidebar space 1
+expect space-two
 settings
 settle
 shotsettings SHOTS/pytty-settings.png

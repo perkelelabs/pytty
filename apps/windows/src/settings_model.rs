@@ -7,9 +7,10 @@ use pytty_core::ShortcutInfo;
 use pytty_core::config::schema::ListLabels;
 use pytty_core::config::{
     COMMAND_OPTIONS, Choice, ConfigOption, ConfigProblem, ConfigValue, EntryField, EntryFieldKind,
-    EntryKind, EntryValues, FieldProblem, LinkKind, OpenPlace, OptionKind, PREFIX_OPTION_KEY,
-    PROFILES_DESCRIPTION, PercentOrCount, ProblemFix, ProfileChoices, ProgramError, SETTINGS_PAGES,
-    SchemeInfo, is_color_override_section, settings_page_for_entry, split_profile_key,
+    EntryKind, EntryValues, FieldProblem, LinkKind, MACHINES_PAGE, OpenPlace, OptionKind,
+    PREFIX_OPTION_KEY, PROFILES_DESCRIPTION, PercentOrCount, ProblemFix, ProfileChoices,
+    ProgramError, SETTINGS_PAGES, SchemeInfo, is_color_override_section, settings_page_for_entry,
+    split_profile_key,
 };
 use pytty_core::editors::{self, EditorChoice, ProgramState};
 use pytty_core::link_programs::{self, ProgramChoice};
@@ -85,7 +86,8 @@ pub struct Section {
     pub options: Vec<ConfigOption>,
 }
 
-/// Group options into the canonical pages of [`SETTINGS_PAGES`], matching Linux and macOS.
+/// Group options into the canonical pages of [`SETTINGS_PAGES`], then the page of the
+/// machines, matching Linux and macOS.
 pub fn sections(options: Vec<ConfigOption>) -> Vec<Section> {
     let filtered: Vec<ConfigOption> = options
         .into_iter()
@@ -97,6 +99,7 @@ pub fn sections(options: Vec<ConfigOption>) -> Vec<Section> {
         .collect();
     SETTINGS_PAGES
         .iter()
+        .chain([&MACHINES_PAGE])
         .map(|page| {
             let mut page_options = Vec::new();
             for &section in page.sections {
@@ -845,6 +848,7 @@ pub const TRIGGERS: &str = "triggers";
 pub const LINK_RULES: &str = "link-rules";
 pub const OPEN_LINKS: &str = "open-links";
 pub const LINKS: &str = "links";
+pub const MACHINES: &str = MACHINES_PAGE.id;
 pub const SHORTCUTS: &str = "shortcuts";
 
 /// Selector row on the Links page that switches between Open Links and Link Rules.
@@ -905,8 +909,7 @@ fn entry_section(kind: EntryKind) -> &'static str {
         EntryKind::Trigger => TRIGGERS,
         EntryKind::LinkRule => LINK_RULES,
         EntryKind::LinkOpen => OPEN_LINKS,
-        // This frontend shows no machines.
-        EntryKind::Machine => pytty_core::config::MACHINES_PAGE.id,
+        EntryKind::Machine => MACHINES,
     }
 }
 
@@ -916,6 +919,7 @@ pub fn entry_kind_of(key: &str) -> Option<EntryKind> {
         TRIGGERS => Some(EntryKind::Trigger),
         LINK_RULES => Some(EntryKind::LinkRule),
         OPEN_LINKS => Some(EntryKind::LinkOpen),
+        MACHINES => Some(EntryKind::Machine),
         _ => None,
     }
 }
@@ -1344,7 +1348,11 @@ pub fn page_of(sections: &[Section], key: &str) -> Option<usize> {
     if key == PREFIX_OPTION_KEY {
         return sections.iter().position(|s| s.key == SHORTCUTS);
     }
-    let list = EntryKind::ALL.into_iter().find(|kind| kind.key() == key);
+    // `EntryKind::ALL` leaves out the machines, which not every frontend shows.
+    let list = EntryKind::ALL
+        .into_iter()
+        .chain([EntryKind::Machine])
+        .find(|kind| kind.key() == key);
     let page = match (split_profile_key(key), list) {
         (Some(_), _) => PROFILES,
         (None, Some(kind)) => settings_page_for_entry(kind).id,
@@ -1498,7 +1506,8 @@ mod tests {
     fn sections_follow_core_settings_pages() {
         let s = sections(pytty_core::Config::schema());
         let keys: Vec<&str> = s.iter().map(|s| s.key).collect();
-        let expected: Vec<&str> = SETTINGS_PAGES.iter().map(|p| p.id).collect();
+        let mut expected: Vec<&str> = SETTINGS_PAGES.iter().map(|p| p.id).collect();
+        expected.push(MACHINES);
         assert_eq!(keys, expected);
         assert_eq!(s[0].title, "General");
         assert!(
@@ -2073,7 +2082,24 @@ mod tests {
         );
         assert_eq!(entry_kind_of(LINK_RULES), Some(EntryKind::LinkRule));
         assert_eq!(entry_kind_of(OPEN_LINKS), Some(EntryKind::LinkOpen));
+        assert_eq!(entry_kind_of(MACHINES), Some(EntryKind::Machine));
         assert_eq!(entry_kind_of("font"), None);
+    }
+
+    #[test]
+    fn the_machines_page_edits_the_hosts() {
+        let kind = EntryKind::Machine;
+        let empty = Config::from_toml("").unwrap();
+        assert_eq!(entry_page(&empty, kind, None).len(), 1, "only the list");
+        let config = Config::from_toml("[[hosts]]\nname = \"build\"\n").unwrap();
+        assert_eq!(entry_labels(&config, kind, false), ["build"]);
+        let entries = config.entries(kind);
+        let rows = entry_page(&config, kind, Some((Some(0), &entries[0])));
+        assert!(rows.iter().all(|r| r.section == MACHINES));
+        let name = rows.iter().find(|r| r.key == format!("{ENTRY_FIELD}name"));
+        assert_eq!(name.unwrap().value, ConfigValue::from("build"));
+        let draft = entry_page(&config, kind, Some((None, &kind.empty_values())));
+        assert!(draft.iter().any(|r| r.key == ENTRY_ADD));
     }
 
     fn config_with_trigger() -> Config {
@@ -2345,6 +2371,7 @@ mod tests {
         assert_eq!(page("links.rules"), Some(LINKS));
         assert_eq!(page("links.open"), Some(LINKS));
         assert_eq!(page("triggers"), Some(TRIGGERS));
+        assert_eq!(page("hosts"), Some(MACHINES));
         assert_eq!(page("profiles.work.font_size"), Some(PROFILES));
         assert_eq!(page("colors.background"), None, "no page");
     }
