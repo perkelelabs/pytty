@@ -1,0 +1,6 @@
+.gradle/
+.kotlin/
+app/build/
+app/src/main/assets/fonts/
+app/src/main/jniLibs/
+local.properties

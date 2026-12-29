@@ -534,8 +534,13 @@ impl<R: Rasterizer> FaceSet<R> {
         self.files
             .entry(path.to_owned())
             .or_insert_with(|| {
+                // The fallback of Android names added fonts, its own collection real files.
+                #[cfg(any(target_family = "wasm", target_os = "android"))]
+                if let Some(font) = crate::platform::web::font(path) {
+                    return Some(font);
+                }
                 #[cfg(target_family = "wasm")]
-                return crate::platform::web::font(path);
+                return None;
                 #[cfg(not(target_family = "wasm"))]
                 {
                     let file = std::fs::File::open(path).ok()?;
@@ -622,9 +627,10 @@ static DISCOVERY: LazyLock<Mutex<Discovery>> = LazyLock::new(|| {
     })
 });
 
-/// Makes a font file known by its bytes (the web has no font files).
-#[cfg(target_family = "wasm")]
+/// Makes a font file known by its bytes.
+#[cfg(any(target_family = "wasm", target_os = "android"))]
 pub(crate) fn add_font(name: &str, data: Vec<u8>) {
+    #[cfg(target_family = "wasm")]
     if name == "SymbolsNerdFont-Regular" {
         let _ = SYMBOLS.set(data);
         return;

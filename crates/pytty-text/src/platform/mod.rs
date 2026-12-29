@@ -20,19 +20,29 @@ pub(crate) use directwrite::{
     family_files, family_for_postscript_name,
 };
 
-#[cfg(target_family = "wasm")]
+#[cfg(any(target_family = "wasm", target_os = "android"))]
 pub(crate) mod web;
-#[cfg(target_family = "wasm")]
+#[cfg(any(target_family = "wasm", target_os = "android"))]
 pub(crate) use {
     swash::SwashRasterizer as PlatformRasterizer,
     web::{WebFallback as PlatformFallback, family_files, family_for_postscript_name},
 };
 
-#[cfg(not(any(target_vendor = "apple", windows, target_family = "wasm")))]
+#[cfg(not(any(
+    target_vendor = "apple",
+    windows,
+    target_family = "wasm",
+    target_os = "android"
+)))]
 mod fontconfig;
 #[cfg(not(any(target_vendor = "apple", windows)))]
 mod swash;
-#[cfg(not(any(target_vendor = "apple", windows, target_family = "wasm")))]
+#[cfg(not(any(
+    target_vendor = "apple",
+    windows,
+    target_family = "wasm",
+    target_os = "android"
+)))]
 pub(crate) use {
     fontconfig::{
         FontconfigFallback as PlatformFallback, family_files, family_for_postscript_name,
@@ -44,9 +54,14 @@ pub(crate) use {
 /// them without a scan of every font: fontconfig's `monospace`, elsewhere fontique's own
 /// defaults for the platform.
 pub(crate) fn generic_monospace() -> Vec<String> {
-    #[cfg(target_family = "wasm")]
+    #[cfg(any(target_family = "wasm", target_os = "android"))]
     return Vec::new();
-    #[cfg(not(any(target_vendor = "apple", windows, target_family = "wasm")))]
+    #[cfg(not(any(
+        target_vendor = "apple",
+        windows,
+        target_family = "wasm",
+        target_os = "android"
+    )))]
     return fontconfig::generic_monospace().into_iter().collect();
     #[cfg(target_vendor = "apple")]
     return vec!["Courier".into(), "Courier New".into()];
@@ -75,8 +90,8 @@ pub(crate) enum Presentation {
 pub(crate) struct FallbackBase<'a> {
     /// Family of the regular primary face.
     #[cfg_attr(
-        target_family = "wasm",
-        allow(dead_code, reason = "the page gives the fallback fonts")
+        any(target_family = "wasm", target_os = "android"),
+        allow(dead_code, reason = "the app gives the fallback fonts")
     )]
     pub family: &'a str,
     /// The style's primary face: its data, file and index in the file.

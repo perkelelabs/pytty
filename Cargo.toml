@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "apps/windows", "apps/windows-installer", "apps/linux", "apps/headless", "apps/web/bindgen", "apps/web/client"]
+members = ["crates/*", "apps/windows", "apps/windows-installer", "apps/linux", "apps/headless", "apps/web/bindgen", "apps/web/client", "apps/wear/client"]
 exclude = ["third_party"]
 
 [workspace.package]
@@ -29,6 +29,12 @@ debug = false
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+# The renderer of the watch app (`scripts/wear.sh`).
+[profile.wear]
+inherits = "release"
+opt-level = "s"
+strip = true
 
 # The renderer of the web page (`apps/web/build.sh`): a phone downloads it.
 [profile.web]

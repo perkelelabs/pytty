@@ -86,11 +86,12 @@ use wgpu::util::DeviceExt;
 
 /// The format window outputs render to on this platform, for the warm-up to compile
 /// pipelines for (Windows surfaces may pick another one; they compile theirs then).
-pub(crate) const WINDOW_VIEW_FORMAT: wgpu::TextureFormat = if cfg!(target_os = "linux") {
-    wgpu::TextureFormat::Rgba8UnormSrgb
-} else {
-    wgpu::TextureFormat::Bgra8UnormSrgb
-};
+pub(crate) const WINDOW_VIEW_FORMAT: wgpu::TextureFormat =
+    if cfg!(any(target_os = "linux", target_os = "android")) {
+        wgpu::TextureFormat::Rgba8UnormSrgb
+    } else {
+        wgpu::TextureFormat::Bgra8UnormSrgb
+    };
 
 use super::{AtlasStore, Backend, DrawList, Quad, Uniforms};
 use crate::{Image, RenderError, SurfaceTarget};

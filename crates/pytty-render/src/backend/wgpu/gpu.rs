@@ -220,6 +220,9 @@ const WINDOW_BACKENDS: wgpu::Backends = if cfg!(target_vendor = "apple") {
     wgpu::Backends::DX12
 } else if cfg!(target_family = "wasm") {
     wgpu::Backends::GL
+} else if cfg!(target_os = "android") {
+    // Vulkan where the driver has it.
+    wgpu::Backends::VULKAN.union(wgpu::Backends::GL)
 } else {
     wgpu::Backends::VULKAN
 };

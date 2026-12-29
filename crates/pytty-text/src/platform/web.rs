@@ -1,5 +1,5 @@
-//! The web: a page cannot read the installed fonts, so it adds the files that it got from its
-//! server ([`add_font`]). A cluster that no added font has goes on a list, and the page asks
+//! The web and the watch app: they have no terminal fonts, so they add the files that they got from
+//! their server ([`add_font`]). A cluster that no added font has goes on a list, and the page asks
 //! the server for a font for it ([`take_missing_text`]).
 
 use std::collections::{BTreeMap, HashSet};

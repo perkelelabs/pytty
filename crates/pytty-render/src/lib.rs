@@ -38,6 +38,8 @@ pub(crate) use std::time::Instant;
 #[cfg(target_family = "wasm")]
 pub(crate) use web_time::Instant;
 
+#[cfg(target_os = "android")]
+pub use target::AndroidWindow;
 #[cfg(target_vendor = "apple")]
 pub use target::MetalLayer;
 pub use target::SurfaceTarget;

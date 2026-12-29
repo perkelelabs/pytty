@@ -1,8 +1,8 @@
 //! Where frames go: the platform window targets and offscreen rendering.
 
-#[cfg(any(target_vendor = "apple", windows))]
+#[cfg(any(target_vendor = "apple", windows, target_os = "android"))]
 use std::ffi::c_void;
-#[cfg(any(target_vendor = "apple", windows))]
+#[cfg(any(target_vendor = "apple", windows, target_os = "android"))]
 use std::ptr::NonNull;
 
 /// A `CAMetalLayer` owned by the frontend's view.
@@ -40,6 +40,21 @@ impl WindowsTarget {
     }
 }
 
+/// An `ANativeWindow` of the app.
+#[cfg(target_os = "android")]
+#[derive(Clone)]
+pub struct AndroidWindow(pub(crate) NonNull<c_void>);
+
+#[cfg(target_os = "android")]
+impl AndroidWindow {
+    /// # Safety
+    /// `window` must point to an `ANativeWindow` that outlives the
+    /// [`Renderer`](crate::Renderer).
+    pub unsafe fn new(window: NonNull<c_void>) -> Self {
+        Self(window)
+    }
+}
+
 /// Where frames go.
 #[derive(Clone)]
 pub enum SurfaceTarget {
@@ -47,6 +62,8 @@ pub enum SurfaceTarget {
     MetalLayer(MetalLayer),
     #[cfg(windows)]
     Windows(WindowsTarget),
+    #[cfg(target_os = "android")]
+    Android(AndroidWindow),
     /// A canvas of a web page, drawn with WebGL 2.
     #[cfg(target_family = "wasm")]
     Canvas(web_sys::HtmlCanvasElement),

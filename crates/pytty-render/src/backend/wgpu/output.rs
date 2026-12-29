@@ -10,7 +10,7 @@ pub(super) const OFFSCREEN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg
 pub(super) enum Output {
     #[cfg(target_vendor = "apple")]
     Metal(super::metal::MetalOutput),
-    #[cfg(any(windows, target_family = "wasm"))]
+    #[cfg(any(windows, target_family = "wasm", target_os = "android"))]
     Surface(SurfaceOutput),
     Offscreen(wgpu::Texture),
     #[cfg(target_os = "linux")]
@@ -24,14 +24,14 @@ pub(super) struct FrameTarget {
 }
 
 pub(super) enum Present {
-    #[cfg(any(windows, target_family = "wasm"))]
+    #[cfg(any(windows, target_family = "wasm", target_os = "android"))]
     Surface(wgpu::SurfaceTexture),
     /// With what to tell once it reaches the display.
     #[cfg(target_vendor = "apple")]
     Drawable(super::metal::Drawable, Option<crate::backend::PresentTrace>),
 }
 
-#[cfg(any(windows, target_family = "wasm"))]
+#[cfg(any(windows, target_family = "wasm", target_os = "android"))]
 pub(super) struct SurfaceOutput {
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
@@ -72,8 +72,28 @@ pub(super) fn create_surface(
     }
 }
 
+/// Creates the wgpu surface of a window of Android.
+#[cfg(target_os = "android")]
+pub(super) fn create_surface(
+    instance: &wgpu::Instance,
+    target: &SurfaceTarget,
+) -> Result<Option<wgpu::Surface<'static>>, RenderError> {
+    let SurfaceTarget::Android(crate::AndroidWindow(window)) = target else {
+        return Ok(None);
+    };
+    let window = wgpu::rwh::AndroidNdkWindowHandle::new(*window);
+    let raw = wgpu::SurfaceTargetUnsafe::RawHandle {
+        raw_display_handle: Some(wgpu::rwh::AndroidDisplayHandle::new().into()),
+        raw_window_handle: window.into(),
+    };
+    // SAFETY: `AndroidWindow::new` made the caller guarantee a live window.
+    let surface = unsafe { instance.create_surface_unsafe(raw) }
+        .map_err(|e| RenderError::Surface(e.to_string()))?;
+    Ok(Some(surface))
+}
+
 /// macOS presents to its `CAMetalLayer` directly and Linux into dmabufs: no wgpu surfaces.
-#[cfg(not(any(windows, target_family = "wasm")))]
+#[cfg(not(any(windows, target_family = "wasm", target_os = "android")))]
 pub(super) fn create_surface(
     _instance: &wgpu::Instance,
     _target: &SurfaceTarget,
@@ -89,16 +109,16 @@ impl Output {
         width: u32,
         height: u32,
     ) -> Result<Self, RenderError> {
-        #[cfg(any(windows, target_family = "wasm"))]
+        #[cfg(any(windows, target_family = "wasm", target_os = "android"))]
         if let Some(surface) = surface {
             return Ok(Output::Surface(SurfaceOutput::new(
                 surface, gpu, width, height,
             )?));
         }
-        #[cfg(not(any(windows, target_family = "wasm")))]
+        #[cfg(not(any(windows, target_family = "wasm", target_os = "android")))]
         debug_assert!(
             surface.is_none(),
-            "only Windows and the web have wgpu surfaces"
+            "only Windows, Android and the web have wgpu surfaces"
         );
         match target {
             // SAFETY: `MetalLayer::new` made the caller guarantee a live CAMetalLayer.
@@ -128,7 +148,7 @@ impl Output {
         match self {
             #[cfg(target_vendor = "apple")]
             Output::Metal(_) => frame * super::metal::DRAWABLES as u64,
-            #[cfg(any(windows, target_family = "wasm"))]
+            #[cfg(any(windows, target_family = "wasm", target_os = "android"))]
             Output::Surface(_) => frame * 2,
             Output::Offscreen(_) => frame,
             #[cfg(target_os = "linux")]
@@ -141,7 +161,7 @@ impl Output {
         match self {
             #[cfg(target_vendor = "apple")]
             Output::Metal(_) => super::metal::VIEW_FORMAT,
-            #[cfg(any(windows, target_family = "wasm"))]
+            #[cfg(any(windows, target_family = "wasm", target_os = "android"))]
             Output::Surface(s) => s.view_format,
             Output::Offscreen(_) => OFFSCREEN_FORMAT,
             #[cfg(target_os = "linux")]
@@ -153,7 +173,7 @@ impl Output {
         match self {
             #[cfg(target_vendor = "apple")]
             Output::Metal(metal) => metal.resize(width, height),
-            #[cfg(any(windows, target_family = "wasm"))]
+            #[cfg(any(windows, target_family = "wasm", target_os = "android"))]
             Output::Surface(s) => {
                 s.config.width = width;
                 s.config.height = height;
@@ -183,7 +203,7 @@ impl Output {
         match self {
             #[cfg(target_vendor = "apple")]
             Output::Metal(metal) => metal.acquire(gpu, background),
-            #[cfg(any(windows, target_family = "wasm"))]
+            #[cfg(any(windows, target_family = "wasm", target_os = "android"))]
             Output::Surface(s) => s.acquire(gpu),
             Output::Offscreen(texture) => Ok(Some(FrameTarget {
                 view: texture.create_view(&wgpu::TextureViewDescriptor::default()),
@@ -217,7 +237,7 @@ impl Output {
     pub fn present(
         &self,
         #[cfg_attr(
-            not(any(windows, target_family = "wasm")),
+            not(any(windows, target_family = "wasm", target_os = "android")),
             allow(unused_variables, reason = "only surfaces present through wgpu")
         )]
         queue: &wgpu::Queue,
@@ -229,7 +249,7 @@ impl Output {
                 Output::Metal(metal) => metal.present(drawable, trace),
                 _ => unreachable!("drawables come from Metal outputs"),
             },
-            #[cfg(any(windows, target_family = "wasm"))]
+            #[cfg(any(windows, target_family = "wasm", target_os = "android"))]
             Present::Surface(texture) => queue.present(texture),
         }
     }
@@ -252,7 +272,7 @@ fn offscreen_texture(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Te
     })
 }
 
-#[cfg(any(windows, target_family = "wasm"))]
+#[cfg(any(windows, target_family = "wasm", target_os = "android"))]
 impl SurfaceOutput {
     fn new(
         surface: wgpu::Surface<'static>,

@@ -2,7 +2,7 @@
 # `just` lists the recipes. Linux work runs in Docker (scripts/linux.sh).
 # This file has the recipes that are the same for each platform or that choose by host. The
 # recipes of one platform are in the module of that platform (linux.just, macos.just and
-# windows.just; web.just for the browser): `just linux deb`. A module names the target, not the host.
+# windows.just; web.just for the browser, wear.just for the watch): `just linux deb`. A module names the target, not the host.
 
 # Recipes run in bash whatever the caller's shell is (zsh does not split unquoted words), and
 # get their arguments unchanged as "$@". A module does not inherit these settings.
@@ -23,6 +23,9 @@ mod ios
 
 # pytty in a browser: the server and its page
 mod web
+
+# Watch app (Wear OS)
+mod wear
 
 [private]
 default:
