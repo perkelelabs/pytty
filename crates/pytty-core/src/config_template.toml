@@ -178,6 +178,7 @@
 # link_ports = "9001-9008"    # links to servers of the machines open through these ports; empty: off
 # agent = "claude"            # the command of the New Agent button of the page; empty: no button
 # dictation = ""              # a command that changes dictated text: gets it as input, writes the new text
+# speech = ""                 # a command that turns a recording of a Garmin watch into words (docs/garmin.md)
 
 [startup]
 # run = []                    # e.g. ["my-session-tool", "restore"], after the initial windows open
