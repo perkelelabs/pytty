@@ -5,8 +5,8 @@
 //! A slow compositor can hold a frame or two more for a moment, so a burst grows the pool,
 //! up to [`MAX_BUFFERS`]. The pool shrinks again in three ways: a free buffer not rendered into
 //! for [`IDLE_FRAMES`] frames goes, [`Pool::trim`] (for a pane that stopped rendering)
-//! keeps only one free buffer, and [`Pool::drop_spare`] (for a pane idle for long) keeps
-//! none.
+//! keeps only one free buffer, [`Pool::drop_spare`] (for a pane idle for long) keeps
+//! none, and [`Pool::release_all`] drops the current frame too when unheld.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
@@ -165,6 +165,12 @@ impl<B> Pool<B> {
     /// (and the current frame), and its next frame creates a buffer.
     pub fn drop_spare(&mut self) {
         self.drop_free("drop spare", |_| false);
+    }
+
+    /// Lets go of every buffer GTK does not hold, including the current frame.
+    pub fn release_all(&mut self) {
+        self.current = None;
+        self.drop_free("release all", |_| false);
     }
 
     /// Bytes of the buffers that exist, each at its own size.
@@ -467,6 +473,59 @@ mod tests {
 
         pane.pool.drop_spare();
         assert_eq!(pane.ids(), [current]);
+    }
+
+    #[test]
+    fn release_all_drops_an_unheld_current_buffer() {
+        let mut pane = Pane::new();
+        pane.frame(1);
+        for id in pane.shown.drain(..) {
+            pane.pool.release(id);
+        }
+        assert_eq!(pane.len(), 1);
+
+        pane.pool.release_all();
+        assert_eq!(pane.len(), 0);
+        assert_eq!(pane.pool.current, None);
+        assert!(pane.pool.current().is_none());
+    }
+
+    #[test]
+    fn release_all_keeps_held_buffers_until_released() {
+        let mut pane = Pane::new();
+        for _ in 0..3 {
+            pane.frame(2);
+        }
+        assert_eq!(pane.len(), 3);
+        let held: Vec<u64> = pane.shown.iter().copied().collect();
+
+        pane.pool.release_all();
+        assert_eq!(pane.ids(), held);
+        assert_eq!(pane.pool.current, None);
+
+        for id in pane.shown.drain(..) {
+            pane.pool.release(id);
+        }
+        pane.pool.release_all();
+        assert_eq!(pane.len(), 0);
+    }
+
+    #[test]
+    fn renders_cleanly_after_release_all() {
+        let mut pane = Pane::new();
+        pane.frame(1);
+        let old = pane.shown.pop_front().unwrap();
+        pane.pool.release(old);
+        pane.pool.release_all();
+        assert_eq!(pane.len(), 0);
+
+        let created = pane.created;
+        pane.frame(1);
+        assert_eq!(pane.created, created + 1);
+        assert_eq!(pane.len(), 1);
+        assert_eq!(pane.shown.len(), 1);
+        assert_ne!(pane.shown[0], old);
+        assert_eq!(pane.pool.current, Some(pane.shown[0]));
     }
 
     #[test]

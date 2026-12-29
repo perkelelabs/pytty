@@ -41,6 +41,15 @@ const TRIM_DELAY_MS: u64 = 1000;
 /// a buffer again: about 1 ms more for a 4010x3236 pane on radv.
 const DROP_SPARE_DELAY_MS: u64 = 30_000;
 
+/// Grace period after `unmap()` before dropping the pane's renderer, resetting its cached
+/// `Frame`, and trimming core render state.
+const DROP_RENDERER_DELAY_MS: u64 = 20_000;
+
+fn debug_script_active() -> bool {
+    static ACTIVE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ACTIVE.get_or_init(|| std::env::var_os("PYTTY_DEBUG_SCRIPT").is_some())
+}
+
 /// Minimum frame interval for non-focused panes in an active window (~10 FPS), keeping
 /// side-pane spinners from driving continuous GPU and compositor wakeups.
 const INACTIVE_PANE_FRAME_MS: u64 = 100;
@@ -97,6 +106,11 @@ mod imp {
         pub blink_epoch: Cell<u64>,
         /// Runs `TRIM_DELAY_MS`, then `DROP_SPARE_DELAY_MS`, after the last render.
         pub trim: RefCell<Option<glib::SourceId>>,
+        /// Drops the renderer and resets cached frame/render state `DROP_RENDERER_DELAY_MS`
+        /// after `unmap()`.
+        pub drop_renderer: RefCell<Option<glib::SourceId>>,
+        /// Cached background color so `snapshot()` never flashes while the renderer is dropped.
+        pub last_background: Cell<pytty_core::frame_types::Rgb>,
         /// Renderer panics so far (see `recover_renderer`).
         pub renderer_failures: Cell<u32>,
         /// `window.dim_inactive_panes`: veil opacity over inactive panes (0 is off).
@@ -125,6 +139,9 @@ mod imp {
         pub a11y_caret: Cell<u32>,
         pub a11y_selection: Cell<Option<(u32, u32)>>,
         pub a11y_scheduled: Cell<bool>,
+        pub a11y_gen: Cell<Option<u64>>,
+        pub a11y_cursor_pos: Cell<Option<(u16, u16)>>,
+        pub a11y_has_sel: Cell<bool>,
     }
 
     #[glib::object_subclass]
@@ -171,6 +188,9 @@ mod imp {
             if let Some(source) = self.trim.take() {
                 source.remove();
             }
+            if let Some(source) = self.drop_renderer.take() {
+                source.remove();
+            }
             if let Some(source) = self.throttle.take() {
                 source.remove();
             }
@@ -211,6 +231,12 @@ mod imp {
         fn map(&self) {
             self.parent_map();
             let obj = self.obj();
+            if let Some(source) = self.drop_renderer.take() {
+                source.remove();
+            }
+            if let Some(renderer) = self.renderer.borrow_mut().as_mut() {
+                renderer.set_unmapped(false);
+            }
             if let (Some(pane), Some(app)) = (self.pane.get(), PyTTYApplication::get()) {
                 app.register_terminal(pane, &obj);
             }
@@ -224,6 +250,7 @@ mod imp {
 
         fn unmap(&self) {
             self.parent_unmap();
+            let obj = self.obj();
             if let Some(id) = self.tick.take() {
                 id.remove();
             }
@@ -249,10 +276,16 @@ mod imp {
             // immediately instead of holding tens of MiB per hidden tab.
             self.texture.replace(None);
             if let Some(renderer) = self.renderer.borrow_mut().as_mut() {
+                renderer.set_unmapped(true);
                 renderer.trim();
-                renderer.drop_spare();
+                renderer.drop_all();
             }
+            self.a11y_text.borrow_mut().clear();
+            self.a11y_gen.set(None);
+            self.a11y_cursor_pos.set(None);
+            self.a11y_has_sel.set(false);
             self.needs_render.set(true);
+            obj.schedule_drop_renderer();
         }
 
         fn measure(&self, orientation: gtk::Orientation, _for_size: i32) -> (i32, i32, i32, i32) {
@@ -280,7 +313,7 @@ mod imp {
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
             let obj = self.obj();
             let bounds = graphene::Rect::new(0.0, 0.0, obj.width() as f32, obj.height() as f32);
-            let background = rgba(self.frame.borrow().background, 1.0);
+            let background = rgba(self.last_background.get(), 1.0);
             match self.texture.borrow().as_ref() {
                 Some(texture) => {
                     // 1:1 texels to device pixels. Not `append_scaled_texture` with nearest
@@ -428,7 +461,9 @@ impl TerminalWidget {
         if let Some(app) = PyTTYApplication::get() {
             app.register_terminal(pane, &term);
         }
-        term.create_renderer();
+        term.imp()
+            .last_background
+            .set(term.imp().frame.borrow().background);
         term.refresh_dimming();
         term
     }
@@ -450,7 +485,7 @@ impl TerminalWidget {
             .is_some_and(|w| w.is_active());
         if !win_active {
             // Keep scripted headless runs snappy while throttling real background windows.
-            if std::env::var_os("PYTTY_DEBUG_SCRIPT").is_some() {
+            if debug_script_active() {
                 return None;
             }
             return Some(std::time::Duration::from_millis(UNFOCUSED_WINDOW_FRAME_MS));
@@ -479,7 +514,8 @@ impl TerminalWidget {
         if imp.tick.borrow().is_some() || imp.throttle.borrow().is_some() {
             return;
         }
-        if !self.is_mapped() && imp.texture.borrow().is_some() {
+        if !self.is_mapped() {
+            imp.needs_render.set(true);
             return;
         }
         if let Some(interval) = self.frame_interval()
@@ -588,13 +624,16 @@ impl TerminalWidget {
         if let Some(tex) = imp.texture.borrow().as_ref()
             && imp.size_px.get() == (width_px, height_px)
         {
-            let bg = rgba(imp.frame.borrow().background, 1.0);
+            let bg = rgba(imp.last_background.get(), 1.0);
             return Some((tex.clone(), bg, dim_veil(bg), false));
         }
         let session = self.session()?;
         if (imp.scale.get() - scale).abs() > 1e-4 {
             imp.scale.set(scale);
             self.rescale_renderer();
+        }
+        if imp.renderer.borrow().is_none() {
+            self.create_renderer();
         }
         let mut renderer_guard = imp.renderer.borrow_mut();
         let renderer = renderer_guard.as_mut()?;
@@ -623,9 +662,10 @@ impl TerminalWidget {
         let mut frame = imp.frame.borrow_mut();
         if session.needs_render() || frame.rows.is_empty() {
             let _ = session.fill_frame(&mut frame);
+            imp.last_background.set(frame.background);
         }
         let tex = renderer.render(&frame).ok()?;
-        let bg = rgba(frame.background, 1.0);
+        let bg = rgba(imp.last_background.get(), 1.0);
         Some((tex, bg, dim_veil(bg), true))
     }
 
@@ -645,10 +685,71 @@ impl TerminalWidget {
         if self.is_mapped() {
             return;
         }
-        if let Some(renderer) = self.imp().renderer.borrow_mut().as_mut() {
-            renderer.trim();
-            renderer.drop_spare();
+        let imp = self.imp();
+        let can_drop = {
+            let mut renderer_guard = imp.renderer.borrow_mut();
+            match renderer_guard.as_mut() {
+                Some(renderer) => {
+                    renderer.set_unmapped(true);
+                    renderer.trim();
+                    renderer.drop_all();
+                    !renderer.has_held_dmabufs()
+                }
+                None => false,
+            }
+        };
+        if can_drop {
+            if let Some(source) = imp.drop_renderer.take() {
+                source.remove();
+            }
+            imp.renderer.replace(None);
+            *imp.frame.borrow_mut() = Frame::default();
+            if let Some(session) = self.session() {
+                session.trim_render_state();
+            }
+        } else {
+            self.schedule_drop_renderer();
         }
+    }
+
+    /// Called on the main loop when GTK releases a dmabuf while this widget is unmapped.
+    pub(super) fn dmabuf_released(&self) {
+        let mut renderer_guard = self.imp().renderer.borrow_mut();
+        let Some(renderer) = renderer_guard.as_mut() else {
+            return;
+        };
+        if self.is_mapped() {
+            renderer.apply_releases();
+        } else {
+            renderer.drop_all();
+        }
+    }
+
+    fn schedule_drop_renderer(&self) {
+        let imp = self.imp();
+        if let Some(source) = imp.drop_renderer.take() {
+            source.remove();
+        }
+        let source = glib::timeout_add_local_once(
+            std::time::Duration::from_millis(DROP_RENDERER_DELAY_MS),
+            glib::clone!(
+                #[weak(rename_to = term)]
+                self,
+                move || {
+                    let imp = term.imp();
+                    imp.drop_renderer.take();
+                    if term.is_mapped() {
+                        return;
+                    }
+                    imp.renderer.replace(None);
+                    *imp.frame.borrow_mut() = Frame::default();
+                    if let Some(session) = term.session() {
+                        session.trim_render_state();
+                    }
+                }
+            ),
+        );
+        imp.drop_renderer.replace(Some(source));
     }
 
     /// A render is scheduled for the next frame.
@@ -693,6 +794,16 @@ impl TerminalWidget {
         let Some(session) = self.session() else {
             return;
         };
+        let content_gen = session.content_generation();
+        let cursor_pos = imp.frame.borrow().cursor.map(|c| (c.col, c.row));
+        let has_sel = session.has_selection();
+        if imp.a11y_gen.get() == Some(content_gen)
+            && imp.a11y_cursor_pos.get() == cursor_pos
+            && imp.a11y_has_sel.get() == has_sel
+            && !has_sel
+        {
+            return;
+        }
         let pane = self.pane();
         let _phase = pytty_core::diagnostics::enter_ui_phase(pytty_core::Op::UiA11yUpdate, pane);
         let start = std::time::Instant::now();
@@ -702,6 +813,9 @@ impl TerminalWidget {
         let change = a11y_text::diff(&imp.a11y_text.borrow(), &text);
         let text_len = text.len();
         imp.a11y_text.replace(text);
+        imp.a11y_gen.set(Some(content_gen));
+        imp.a11y_cursor_pos.set(cursor_pos);
+        imp.a11y_has_sel.set(has_sel);
         if let Some((start, old_end, new_end)) = change {
             if old_end > start {
                 self.update_contents(gtk::AccessibleTextContentChange::Remove, start, old_end);
@@ -922,11 +1036,15 @@ impl TerminalWidget {
 
     /// The cell size in device pixels at the widget's scale.
     fn cell_size_px(&self) -> (u32, u32) {
-        self.imp()
-            .renderer
-            .borrow()
-            .as_ref()
-            .map_or((8, 16), PaneRenderer::cell_size)
+        if let Some(renderer) = self.imp().renderer.borrow().as_ref() {
+            return renderer.cell_size();
+        }
+        let font = self.font_config();
+        let scale = self.imp().scale.get() as f32;
+        match pytty_render::cell_metrics(&font, scale) {
+            Ok(m) => (m.cell_width, m.cell_height),
+            Err(_) => (8, 16),
+        }
     }
 
     /// After a renderer panic: start a fresh renderer, at most `MAX_RENDERER_FAILURES` times;
@@ -951,7 +1069,14 @@ impl TerminalWidget {
 
     fn create_renderer(&self) {
         let font = self.font_config();
-        match PaneRenderer::new((1, 1), self.imp().scale.get() as f32, font) {
+        let imp = self.imp();
+        match PaneRenderer::new(
+            (1, 1),
+            imp.scale.get() as f32,
+            font,
+            imp.pane.get(),
+            !self.is_mapped(),
+        ) {
             Ok(renderer) => {
                 glib::g_debug!(
                     "pytty",
@@ -962,7 +1087,8 @@ impl TerminalWidget {
                         "offscreen"
                     }
                 );
-                self.imp().renderer.replace(Some(renderer));
+                imp.renderer.replace(Some(renderer));
+                imp.needs_resize.set(true);
             }
             Err(err) => glib::g_critical!("pytty", "cannot create a renderer: {err}"),
         }
@@ -1025,6 +1151,7 @@ impl TerminalWidget {
         }
         let elapsed = start.elapsed();
         if let Some((gpu_elapsed, dmabuf, gpu_bytes)) = rendered_gpu {
+            super::watchdog::record_activity();
             pytty_core::diagnostics::record_op(
                 pytty_core::Op::UiRenderFrame,
                 elapsed,
@@ -1070,6 +1197,9 @@ impl TerminalWidget {
         if width <= 1 || height <= 1 {
             return (false, None);
         }
+        if imp.renderer.borrow().is_none() {
+            self.create_renderer();
+        }
         let mut renderer = imp.renderer.borrow_mut();
         let Some(renderer) = renderer.as_mut() else {
             return (false, None);
@@ -1102,6 +1232,9 @@ impl TerminalWidget {
                 glib::g_warning!("pytty", "frame: {err}");
                 false
             });
+        if changed {
+            imp.last_background.set(frame.background);
+        }
         let mut rendered_gpu = None;
         if changed || imp.needs_render.take() {
             let pane = self.pane();
@@ -1472,6 +1605,11 @@ impl TerminalWidget {
                     if with_ws(|ws| ws.open_link(pane, Some(cell))) {
                         return glib::Propagation::Stop;
                     }
+                }
+                // Ctrl and a right click on a file: the menu, also when the program has the mouse.
+                if held && button == Some(MouseButton::Right) && self.file_link_at(x, y).is_some() {
+                    self.popup_context_menu(x, y);
+                    return glib::Propagation::Stop;
                 }
                 imp.button.set(button);
             }
@@ -1929,8 +2067,42 @@ impl TerminalWidget {
         self.imp().context_menu.replace(Some(popover));
     }
 
+    /// The file that the link at a point of the widget names.
+    fn file_link_at(&self, x: f64, y: f64) -> Option<pytty_core::FileLink> {
+        let (pane, session, scale) = (self.pane()?, self.session()?, self.imp().scale.get());
+        let cell = session.cell_at((x * scale) as f32, (y * scale) as f32);
+        with_ws(|ws| ws.file_link(pane, cell))
+    }
+
+    /// The labels of the items for the file at a cell in the context menu, and with `run` it
+    /// activates the one with this action (debug scripts).
+    pub fn debug_file_menu(&self, col: u16, row: u16, run: Option<&str>) -> Option<Vec<String>> {
+        let pane = self.pane()?;
+        let link = with_ws(|ws| ws.file_link(pane, pytty_core::CellPoint { col, row }))?;
+        let (_, actions) = menus::file_context(pane, &link);
+        if let Some(name) = run {
+            gtk::gio::prelude::ActionGroupExt::activate_action(&actions, name, None);
+        }
+        let mut names: Vec<String> = actions
+            .list_actions()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        names.sort_unstable();
+        Some(names)
+    }
+
     fn popup_context_menu(&self, x: f64, y: f64) {
+        let link = self.file_link_at(x, y);
         if let Some(popover) = self.imp().context_menu.borrow().as_ref() {
+            match self.pane().zip(link) {
+                Some((pane, link)) => {
+                    let (menu, actions) = menus::file_context(pane, &link);
+                    self.insert_action_group(menus::FILE_GROUP, Some(&actions));
+                    popover.set_menu_model(Some(&menu));
+                }
+                None => popover.set_menu_model(Some(&menus::terminal_context())),
+            }
             popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
             popover.popup();
         }

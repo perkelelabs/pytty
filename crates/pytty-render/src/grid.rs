@@ -66,6 +66,8 @@ pub(crate) struct Grid {
     taken: Vec<bool>,
     /// Per row: the previous row it continues, or `None` to build (scratch).
     sources: Vec<Option<u16>>,
+    /// Per row: fingerprint of `frame.rows[r].cells` for dirty rows (scratch).
+    fingerprints: Vec<u64>,
     row_capacity: u32,
     /// Row slot capacity grew: the backend must reallocate before uploads.
     resized: bool,
@@ -102,6 +104,7 @@ impl Grid {
             previous: Vec::new(),
             taken: Vec::new(),
             sources: Vec::new(),
+            fingerprints: Vec::new(),
             row_capacity: 0,
             resized: true,
             split_at: None,
@@ -219,23 +222,23 @@ impl Grid {
             self.sources.push(keep.then_some(r as u16));
             *taken |= keep;
         }
+        self.fingerprints.clear();
+        self.fingerprints.resize(count, 0);
         let mut shift = 0isize;
         for r in 0..count {
             if self.sources[r].is_some() {
                 continue;
             }
             let cells = &frame.rows[r].cells;
-            let same = |j: usize| previous[j].cells == *cells;
+            let print = fingerprint(cells);
+            self.fingerprints[r] = print;
+            let same = |j: usize| previous[j].fingerprint == print && previous[j].cells == *cells;
             let shifted = r.checked_add_signed(shift).filter(|&j| j < previous.len());
-            let mut found = [Some(r), shifted]
+            let found = [Some(r), shifted]
                 .into_iter()
                 .flatten()
-                .find(|&j| !self.taken[j] && same(j));
-            if found.is_none() {
-                let print = fingerprint(cells);
-                found = (0..previous.len())
-                    .find(|&j| !self.taken[j] && previous[j].fingerprint == print && same(j));
-            }
+                .find(|&j| !self.taken[j] && same(j))
+                .or_else(|| (0..previous.len()).find(|&j| !self.taken[j] && same(j)));
             if let Some(j) = found {
                 self.taken[j] = true;
                 self.sources[r] = Some(j as u16);
@@ -253,7 +256,7 @@ impl Grid {
             let mut cache = std::mem::take(&mut previous[j]);
             if self.sources[r].is_none() {
                 cache.cells.clone_from(&frame.rows[r].cells);
-                cache.fingerprint = fingerprint(&cache.cells);
+                cache.fingerprint = self.fingerprints[r];
                 cache.key = None;
             }
             // The backgrounds texture is indexed by row.

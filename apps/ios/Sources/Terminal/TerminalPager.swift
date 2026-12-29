@@ -15,8 +15,18 @@ struct TerminalPager: UIViewRepresentable {
     let space: Core.Space
 
     func makeUIView(context: Context) -> PagerView { PagerView() }
-    // Later: it changes what other views show, which SwiftUI does not allow during an update.
-    func updateUIView(_ view: PagerView, context: Context) { DispatchQueue.main.async { view.show(space) } }
+    func updateUIView(_ view: PagerView, context: Context) {
+        guard space != (view.pendingSpace ?? view.shownSpace) else { return }
+        let needsDispatch = view.pendingSpace == nil
+        view.pendingSpace = space
+        guard needsDispatch else { return }
+        // Later: it changes what other views show, which SwiftUI does not allow during an update.
+        DispatchQueue.main.async {
+            guard let next = view.pendingSpace else { return }
+            view.pendingSpace = nil
+            view.show(next)
+        }
+    }
 }
 
 /// Only the page where it settles has the focus, the keyboard and the size of its session. The
@@ -24,6 +34,8 @@ struct TerminalPager: UIViewRepresentable {
 final class PagerView: UIView, UIScrollViewDelegate {
     private let scroll = UIScrollView()
     private var space: Core.Space?
+    fileprivate var pendingSpace: Core.Space?
+    fileprivate var shownSpace: Core.Space? { space }
     /// The page of the last settling.
     private var current: TerminalView?
     /// Where an animation without a finger goes.
@@ -56,6 +68,11 @@ final class PagerView: UIView, UIScrollViewDelegate {
         super.layoutSubviews()
         var end = bounds.height
         if let window, let top = Keyboard.shared.top(in: window) { end = min(end, convert(CGPoint(x: 0, y: top), from: window).y) }
+        // Guard against iOS 27 keyboard frame notifications omitting or lagging the accessory bar.
+        if let keyBar = KeyBar.current, keyBar.window != nil, !keyBar.isHidden, keyBar.bounds.height > 0 {
+            let barTop = convert(CGPoint(x: 0, y: 0), from: keyBar).y
+            if barTop > 0 { end = min(end, barTop) }
+        }
         let frame = CGRect(x: 0, y: 0, width: bounds.width, height: max(0, end))
         guard frame != scroll.frame else { return }
         let page = scroll.contentOffset.x / width
@@ -110,8 +127,10 @@ final class PagerView: UIView, UIScrollViewDelegate {
         var wanted = Set([Int(at.rounded(.down)), Int(at.rounded(.up))])
         if let middle = current.flatMap({ index(of: $0.pane) }) { wanted.formUnion(middle - 1...middle + 1) }
         for index in wanted where tabs.indices.contains(index) {
-            guard let view = AppModel.shared.view(for: tabs[index].pane), view.superview !== scroll else { continue }
-            view.isPreview = view !== current
+            let pane = tabs[index].pane
+            let isPreview = current?.pane != pane
+            guard let view = AppModel.shared.view(for: pane, preview: isPreview), view.superview !== scroll else { continue }
+            view.isPreview = isPreview
             view.frame = CGRect(x: CGFloat(index) * width, y: 0, width: width, height: scroll.bounds.height)
             scroll.addSubview(view)
         }
@@ -126,7 +145,7 @@ final class PagerView: UIView, UIScrollViewDelegate {
         load()
         let page = max(0, min(Int((scroll.contentOffset.x / width).rounded()), tabs.count - 1))
         update()
-        guard let space, tabs.indices.contains(page), let view = AppModel.shared.view(for: tabs[page].pane) else { return }
+        guard let space, tabs.indices.contains(page), let view = AppModel.shared.view(for: tabs[page].pane, preview: false) else { return }
         guard view !== current || view.superview !== scroll else { return }
         let old = current
         // Without a view before it, or after a tab closed, the keyboard opens.
@@ -134,8 +153,8 @@ final class PagerView: UIView, UIScrollViewDelegate {
         let hadField = old.map { $0.isReading && $0.hasKeyboard } ?? false
         current = view
         load()
-        AppModel.shared.updateReading(view)
         view.isPreview = false
+        AppModel.shared.updateReading(view)
         view.focus()
         if view.isReading ? hadField : hadKeyboard && TerminalView.wantsKeyboard {
             openKeyboard(view)
@@ -195,7 +214,13 @@ private final class Keyboard {
     private var screen = CGSize.zero
 
     private init() {
-        for name in [UIResponder.keyboardWillShowNotification, UIResponder.keyboardWillChangeFrameNotification, UIResponder.keyboardWillHideNotification] {
+        for name in [
+            UIResponder.keyboardWillShowNotification,
+            UIResponder.keyboardDidShowNotification,
+            UIResponder.keyboardWillChangeFrameNotification,
+            UIResponder.keyboardDidChangeFrameNotification,
+            UIResponder.keyboardWillHideNotification,
+        ] {
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { @Sendable [weak self] note in
                 let isHiding = note.name == UIResponder.keyboardWillHideNotification
                 let end = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
@@ -207,12 +232,13 @@ private final class Keyboard {
                 }
             }
         }
+        KeyBar.onFrameChange = { [weak self] in self?.changed() }
     }
 
     /// Nil when it is closed, and for a frame from before the phone turned.
     func top(in window: UIWindow) -> CGFloat? {
         guard let frame, frame.height > 0, window.screen.bounds.size == screen else { return nil }
         let place = window.convert(frame, from: window.screen.coordinateSpace)
-        return place.maxY >= window.bounds.maxY ? place.minY : nil
+        return place.maxY >= window.bounds.maxY - 48 ? place.minY : nil
     }
 }

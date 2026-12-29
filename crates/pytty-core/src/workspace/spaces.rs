@@ -6,6 +6,9 @@
 //! only where the frontend shows spaces ([`Workspace::set_shows_spaces`]), and never in the
 //! hotkey window.
 
+use std::sync::Arc;
+
+use super::ProjectIcon;
 use super::{SpawnOptions, Unavailable, Workspace};
 use crate::config::{AgentsSort, SidebarShow};
 use crate::layout::{PaneId, SpaceId, TabId, TabPlace, TabSnapshot, WindowId};
@@ -35,6 +38,9 @@ pub struct SpaceSnapshot {
     /// The name that the user gave; without it, `name` follows the directory of the first
     /// tab.
     pub custom_name: Option<String>,
+    /// The favicon of its project, when all its tabs are in one repository of this computer
+    /// that has one. It can come later than the first read ([`Workspace::spaces_revision`]).
+    pub icon: Option<Arc<ProjectIcon>>,
     /// The index of its active tab in `tabs`.
     pub active_tab: usize,
     pub tabs: Vec<TabSnapshot>,
@@ -602,6 +608,7 @@ impl Workspace {
                     number: w.layout.place_on_machine(index) + 1,
                     name: self.name_of_space(space, w.layout.place_on_machine(index)),
                     custom_name: space.name.clone(),
+                    icon: self.icon_of_space(space),
                     active_tab: space.active_index(),
                     tabs: self.tab_snapshots(w, index),
                 })

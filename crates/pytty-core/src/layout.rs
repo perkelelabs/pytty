@@ -364,6 +364,8 @@ pub struct TabSnapshot {
     /// Each pane shows its title bar (`window.pane_title_bars`): title, pin, and the
     /// handle to drag the pane by ([`crate::Workspace::move_pane`]).
     pub title_bars: bool,
+    /// The user marked the tab as a favorite.
+    pub favorite: bool,
     pub nodes: Vec<LayoutNode>,
 }
 
@@ -725,17 +727,16 @@ impl Node {
         index
     }
 
-    /// Split the leaf `target`; returns the id of the new split.
-    fn split(&mut self, target: PaneId, dir: Direction, new: PaneId) -> Option<SplitId> {
+    /// Split the leaf `target` and put the tree `new` on its `dir` side; returns the id of
+    /// the new split.
+    fn split(&mut self, target: PaneId, dir: Direction, new: Node) -> Option<SplitId> {
         let axis = Axis::of(dir);
         let new_first = matches!(dir, Direction::Left | Direction::Up);
         let id = SplitId::new();
+        let mut new = Some(new);
         self.replace_leaf(target, &mut |leaf| {
-            let (first, second) = if new_first {
-                (Node::Pane(new), leaf)
-            } else {
-                (leaf, Node::Pane(new))
-            };
+            let new = new.take().expect("a pane is one leaf");
+            let (first, second) = if new_first { (new, leaf) } else { (leaf, new) };
             Node::Split {
                 id,
                 axis,
@@ -1063,6 +1064,8 @@ pub struct Tab {
     zoom: Option<ZoomRoot>,
     /// Title set by the user; `None` follows the focused session's title.
     pub title: Option<String>,
+    /// The user marked it as a favorite.
+    pub favorite: bool,
 }
 
 /// What closing a pane left behind.
@@ -1083,6 +1086,7 @@ impl Tab {
             focused: pane,
             zoom: None,
             title: None,
+            favorite: false,
         }
     }
 
@@ -1119,6 +1123,7 @@ impl Tab {
             zoom: zoom.filter(|&zoom| !root.is_zoom_root(zoom)),
             root,
             title: None,
+            favorite: false,
         }
     }
 
@@ -1221,6 +1226,7 @@ impl Tab {
                 _ => None,
             },
             title_bars: false,
+            favorite: self.favorite,
             nodes,
         }
     }
@@ -1268,11 +1274,21 @@ impl Tab {
     /// Split `target`, putting `new` on the `dir` side with half the space, and focus it.
     /// A split in the zoom root keeps the zoom; a split of a hidden pane shows all panes.
     pub fn split(&mut self, target: PaneId, dir: Direction, new: PaneId) -> bool {
+        self.graft(target, dir, Node::Pane(new), new)
+    }
+
+    /// Split `target` as [`Tab::split`] does, for all panes of `other`: they keep their
+    /// splits, and the focused one gets the focus.
+    fn merge(&mut self, target: PaneId, dir: Direction, other: Tab) -> bool {
+        self.graft(target, dir, other.root, other.focused)
+    }
+
+    fn graft(&mut self, target: PaneId, dir: Direction, new: Node, focus: PaneId) -> bool {
         let in_zoom = self.zoom_holds(target);
         let Some(split) = self.root.split(target, dir, new) else {
             return false;
         };
-        self.focused = new;
+        self.focused = focus;
         self.zoom = match self.zoom {
             Some(ZoomRoot::Pane(pane)) if pane == target => Some(ZoomRoot::Split(split)),
             zoom => zoom.filter(|_| in_zoom),
@@ -2429,6 +2445,7 @@ impl WindowLayout {
             focused: self.focused(),
             zoom: None,
             title: None,
+            favorite: false,
         })
     }
 
@@ -2531,10 +2548,23 @@ impl WindowLayout {
         true
     }
 
+    /// Put all panes of `tab` (from [`WindowLayout::take_tab`], here or in another window) on
+    /// the `dir` side of `target`, and show the tab of `target`.
+    pub(crate) fn merge_tab(&mut self, tab: Tab, target: PaneId, dir: Direction) -> bool {
+        let Some(at) = self.tab_of(target) else {
+            return false;
+        };
+        if !self.tab_at_mut(at).merge(target, dir, tab) {
+            return false;
+        }
+        self.show(at);
+        true
+    }
+
     /// Split in the tree that owns the target. A new pinned member takes the focus.
     pub fn split(&mut self, target: PaneId, dir: Direction, pane: PaneId) -> bool {
         if let Some(group) = &mut self.pinned
-            && group.root.split(target, dir, pane).is_some()
+            && group.root.split(target, dir, Node::Pane(pane)).is_some()
         {
             group.selected = pane;
             group.focused = true;

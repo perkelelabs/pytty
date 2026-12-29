@@ -8,6 +8,7 @@
 
 mod a11y_model;
 mod chrome;
+mod clipboard_image;
 mod dropdown;
 mod find_layout;
 mod geometry;
@@ -19,6 +20,7 @@ mod launch;
 mod pane_bar;
 mod profile_menu;
 mod settings_model;
+mod sidebar;
 mod tab_model;
 #[cfg(windows)]
 mod win;

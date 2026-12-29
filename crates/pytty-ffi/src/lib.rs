@@ -62,7 +62,7 @@ pub use surface::*;
 pub use update::*;
 
 /// Bumped on every breaking change to `pytty.h`; Swift checks it at startup.
-pub const PYTTY_ABI_VERSION: u32 = 17;
+pub const PYTTY_ABI_VERSION: u32 = 18;
 
 /// The ABI version this library was built with, see `PYTTY_ABI_VERSION`.
 #[unsafe(no_mangle)]

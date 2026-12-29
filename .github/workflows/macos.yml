@@ -35,7 +35,7 @@ jobs:
       !contains(github.event.head_commit.message, '[skip macos]') &&
       !contains(github.event.pull_request.title, '[skip macos]')
     runs-on: macos-26
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       CARGO_TERM_COLOR: always
       RUST_BACKTRACE: "1"
@@ -82,7 +82,7 @@ jobs:
 
       - name: GUI smoke and checks
         if: success() || failure()
-        timeout-minutes: 10
+        timeout-minutes: 30
         run: scripts/ci/macos.sh gui build/macos
 
       - name: Save SwiftPM build

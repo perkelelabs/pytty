@@ -135,6 +135,13 @@ import ScreenCaptureKit
 ///                       "(disabled)" after a dimmed one
 ///   sidebarpick:<n>:<title>  choose that item of the menu of row n
 ///   sidebardrag:<from>:<to>  drag row <from> onto row <to> (rows from 1), as sidebarclick
+///   agentmenu:<n>:<path> / agentpick:<n>:<title>  the same on row n of the agents list; an
+///                       item of a submenu is "<submenu> > <title>", and the pick
+///                       takes the start of it
+///   agentdrag:<n>:<space>  drag row <n> of the agents list onto row <space> of the spaces
+///   agenthold:<n>:<space>  the same without the release (a snapshot then shows the drag)
+///   agentdrop:<n>:<space>  the release of agenthold
+///   agentdraginfo:<path>   what the drag shows: its picture, the dimmed rows, the target
 ///   sidebarwidth:<pt>   drag the grip of the sidebar to <pt> from the left edge
 ///   notifications:<path> notifications posted and URLs or files opened so far (smoke runs log
 ///                       instead)
@@ -200,6 +207,8 @@ import ScreenCaptureKit
 ///   problemfix:<n>      press the fix button of row n of the Problems page
 ///   record:<shortcut>   click the shortcut recorder of the Settings page shown and press the
 ///                       keys (record:alt+a; record:escape cancels, record:backspace clears)
+///   recordshortcut:<shortcut>  the same with the first Add Shortcut recorder of the Keyboard
+///                       Shortcuts page, whose first recorder is the one of the prefix
 ///   recordsequence:<shortcut> <shortcut>  the same with the first recorder of a key sequence
 ///                       (Add Sequence on the Keyboard Shortcuts page) and two keys
 ///   pick:<title>        choose the item with that title in the first pop-up button of the
@@ -275,6 +284,9 @@ enum DebugAutomation {
                 }
                 measureScroll(view, points: points, count: count, path: String(parts[2]), done: next)
             default:
+                // The events of the step before reach the main thread through a queue, which can
+                // be behind on a slow machine: a step sees the app after them, as the user does.
+                if windows.core.delegate != nil { windows.core.poll() }
                 run(steps.dropFirst(), after: perform(step))
             }
         }
@@ -1046,22 +1058,35 @@ enum DebugAutomation {
         case "machineclick":
             if let row = Int(arg).flatMap({ focusedGroup?.sidebar.machineRows[safe: $0 - 1] }) { dragRow(from: row, to: row) }
         case "agentclick":
-            if let row = Int(arg).flatMap({ focusedGroup?.sidebar.agentRows[safe: $0 - 1] }) { dragRow(from: row, to: row) }
-        case "sidebarmenu", "sidebarpick":
+            if let row = agentRow(arg) { dragRow(from: row, to: row) }
+        case "agentdrag":
+            let (from, to) = split(arg)
+            if let from = agentRow(from), let to = sidebarRow(to) { dragRow(from: from, to: to) }
+        case "agenthold", "agentdrop":
+            let (from, to) = split(arg)
+            guard let from = agentRow(from), let to = sidebarRow(to) else { break }
+            dragRow(from: from, to: to, only: verb == "agenthold" ? 0..<3 : 3..<4)
+        case "agentdraginfo":
+            try? ((agentRow("1")?.list?.agentDragInfo ?? "-") + "\n").write(toFile: arg, atomically: true, encoding: .utf8)
+        case "sidebarmenu", "sidebarpick", "agentmenu", "agentpick":
             let (n, rest) = split(arg)
-            guard let row = sidebarRow(n), let window = row.window,
+            guard let row = verb.hasPrefix("agent") ? agentRow(n) : sidebarRow(n), let window = row.window,
                   let click = NSEvent.mouseEvent(
                       with: .rightMouseDown, location: row.convert(NSPoint(x: row.bounds.midX, y: row.bounds.midY), to: nil),
                       modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                       context: nil, eventNumber: 0, clickCount: 1, pressure: 1),
                   let menu = row.menu(for: click) else { break }
-            if verb == "sidebarpick" {
-                if let item = menu.items.first(where: { $0.title == rest }), item.isEnabled, let action = item.action {
+            let items = menu.items.flatMap { item in
+                item.submenu.map { sub in sub.items.map { (title: "\(item.title) > \($0.title)", item: $0) } }
+                    ?? [(title: item.title, item: item)]
+            }
+            if verb.hasSuffix("pick") {
+                if let item = items.first(where: { verb == "agentpick" ? $0.title.hasPrefix(rest) : $0.title == rest })?.item, item.isEnabled, let action = item.action {
                     NSApp.sendAction(action, to: item.target, from: item)
                 }
                 break
             }
-            let out = menu.items.map { $0.isSeparatorItem ? "-" : $0.title + ($0.isEnabled ? "" : " (disabled)") }
+            let out = items.map { $0.item.isSeparatorItem ? "-" : $0.title + ($0.item.isEnabled ? "" : " (disabled)") }
             try? (out.joined(separator: "\n") + "\n").write(toFile: rest, atomically: true, encoding: .utf8)
         case "sidebardrag":
             let (from, to) = split(arg)
@@ -1190,12 +1215,14 @@ enum DebugAutomation {
                     + "  note: \(option.note.replacingOccurrences(of: "\n", with: " | "))\n"
             }
             try? out.write(toFile: arg, atomically: true, encoding: .utf8)
-        case "record", "recordsequence":
+        case "record", "recordshortcut", "recordsequence":
             // `recordsequence:ctrl+g a`: the first recorder of a key sequence, and two keys.
             let sequence = verb == "recordsequence"
             guard let window = AppDelegate.shared.settingsWindow.window,
                   let button = subviews(of: ShortcutRecorder.RecorderButton.self, in: window)
-                    .first(where: { $0.sequence == sequence }) else {
+                    .first(where: {
+                        $0.sequence == sequence && (verb != "recordshortcut" || $0.placeholder == "Add Shortcut")
+                    }) else {
                 NSLog("pytty debug: no shortcut recorder")
                 break
             }
@@ -1291,7 +1318,7 @@ enum DebugAutomation {
     private static let observations: Set<String> = [
         "snapshot", "layout", "frames", "screens", "windows", "searches", "notifications", "ax", "findbar",
         "pbdump", "mark", "mem", "stats", "menu", "windowinfo", "options", "problem", "alert", "problems",
-        "chooser", "paletterows", "settingsrows", "pathrows", "focus", "sidebar", "sidebarinfo",
+        "chooser", "paletterows", "settingsrows", "pathrows", "focus", "sidebar", "sidebarinfo", "agentdraginfo",
     ]
 
     /// What the next Open panel of the Settings returns instead of showing (`choose:`,
@@ -1727,15 +1754,20 @@ enum DebugAutomation {
         Int(n).flatMap { focusedGroup?.sidebar.rows[safe: $0 - 1] }
     }
 
+    private static func agentRow(_ n: String) -> SidebarListRow? {
+        Int(n).flatMap { focusedGroup?.sidebar.agentRows[safe: $0 - 1] }
+    }
+
     /// A press on the middle of `from`, a move to the middle of `to` (nothing between for the
     /// same row: a click) and the release there, as events to the window: AppKit hit-tests
     /// the press and gives the rest to the view it hit.
-    private static func dragRow(from: SidebarListRow, to: SidebarListRow) {
+    private static func dragRow(from: SidebarListRow, to: SidebarListRow, only: Range<Int> = 0..<4) {
         let end = to.convert(NSPoint(x: to.bounds.midX, y: to.bounds.midY), to: from)
         let types: [NSEvent.EventType] = from === to ? [.leftMouseDown, .leftMouseUp]
             : [.leftMouseDown, .leftMouseDragged, .leftMouseDragged, .leftMouseUp]
-        for (i, type) in types.enumerated() {
-            let t = CGFloat(i) / CGFloat(types.count - 1)
+        for (i, type) in types.enumerated() where only.contains(i) {
+            // A held drag stops on the target, not on the way to it.
+            let t = only.count < 4 && i >= 2 ? 1 : CGFloat(i) / CGFloat(types.count - 1)
             sendMouse(type, to: from, at: NSPoint(x: from.bounds.midX + (end.x - from.bounds.midX) * t,
                                                   y: from.bounds.midY + (end.y - from.bounds.midY) * t))
         }

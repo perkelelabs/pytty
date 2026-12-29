@@ -1,3 +1,4 @@
+import Speech
 import SwiftUI
 
 struct SettingsView: View {
@@ -9,6 +10,10 @@ struct SettingsView: View {
     @State private var background = Preferences.background
     #endif
     @State private var agent = Preferences.agent
+    @State private var closesKeyboard = Preferences.closesKeyboard
+    @State private var notifyAgentFinished = Preferences.notifyAgentFinished
+    @State private var talkLanguage = Preferences.talkLanguage
+    @State private var talkLanguages: [String] = []
     @State private var deviceName = Preferences.deviceName
     @State private var asksLogout = false
     private let tailnet = Tailnet.shared
@@ -25,6 +30,23 @@ struct SettingsView: View {
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                     }
+                }
+                Section {
+                    Toggle("Close Keyboard After Return", isOn: $closesKeyboard)
+                } footer: {
+                    Text("Tap the terminal to open it again.")
+                }
+                Section {
+                    Picker("Spoken Language", selection: $talkLanguage) {
+                        ForEach(talkLanguages, id: \.self) { Text(Self.name(ofLanguage: $0)).tag($0) }
+                    }
+                } footer: {
+                    Text("For Talk in the conversation of an agent. Your voice stays on this device. iOS has better voices in Settings > Accessibility > Read & Speak.")
+                }
+                Section {
+                    Toggle("Notify When Agent Finishes", isOn: $notifyAgentFinished)
+                } footer: {
+                    Text("Sends a notification when an agent finishes in another tab.")
                 }
                 #if PYTTY_VM
                 Section {
@@ -62,6 +84,18 @@ struct SettingsView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .onChange(of: agent) { _, value in Preferences.agent = value.isEmpty ? "claude" : value }
+            .onChange(of: talkLanguage) { _, value in Preferences.talkLanguage = value }
+            .task {
+                let all = await DictationTranscriber.supportedLocales.map { $0.identifier(.bcp47) }
+                let now = await DictationTranscriber.supportedLocale(equivalentTo: Locale(identifier: talkLanguage))
+                talkLanguages = Array(Set(all)).sorted { Self.name(ofLanguage: $0) < Self.name(ofLanguage: $1) }
+                if let now { talkLanguage = now.identifier(.bcp47) }
+            }
+            .onChange(of: closesKeyboard) { _, value in Preferences.closesKeyboard = value }
+            .onChange(of: notifyAgentFinished) { _, value in
+                Preferences.notifyAgentFinished = value
+                AppModel.shared.setNotifyAgentFinished(value)
+            }
             #if PYTTY_VM
             .onChange(of: memory) { _, value in Preferences.memory = value }
             .onChange(of: cores) { _, value in Preferences.cores = value }
@@ -73,6 +107,8 @@ struct SettingsView: View {
             #endif
         }
     }
+
+    private static func name(ofLanguage id: String) -> String { Locale.current.localizedString(forIdentifier: id) ?? id }
 
     private var tailscale: some View {
         Section {

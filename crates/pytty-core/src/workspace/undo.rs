@@ -359,6 +359,7 @@ impl Workspace {
             self.broadcast_source = None;
         }
         let state = self.panes.remove(&pane)?;
+        self.agent_watcher_dirty = true;
         state.session.focus(false);
         self.activity_revision += 1;
         Some(ClosedPane {
@@ -387,6 +388,7 @@ impl Workspace {
             }
         }
         self.panes.insert(pane, closed.pane);
+        self.agent_watcher_dirty = true;
         if closed.prompt {
             self.prompt_panes.insert(pane);
         }
@@ -425,6 +427,9 @@ impl Workspace {
             state
                 .session
                 .set_command_notifications(long_command, only_unfocused);
+            state
+                .session
+                .set_agent_finished_notifications(self.config.notifications.agent_finished);
         }
         self.refresh_badge(pane);
         self.refresh_background(pane);

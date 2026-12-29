@@ -86,10 +86,21 @@ for (const agent of ["claude", "agy", "codex"]) {
   await check(`${agent}: my message shows`, async () => (await (await view(phone)).locator(".me").last().innerText()).includes("How much for the beans?"));
   await check(`${agent}: the answer`, async () => (await items(phone)).includes("You said: How much for the beans?"));
   await check(`${agent}: my message is there once`, async () => await (await view(phone)).locator(".me", { hasText: "for the beans" }).count() === 1);
+  if (agent === "claude") {
+    await type(phone, "late");
+    await check("a message that is not in the log yet", async () => {
+      const read = await view(phone);
+      return await read.locator(".waiting .me", { hasText: "late" }).isVisible() && await read.locator(".status b").isVisible();
+    });
+    await shot(phone, "claude-late");
+    await check("it does not wait, so there is no Send Now", async () => await (await view(phone)).locator(".send-now").count() === 0, 50);
+    await check("the answer to the late one", async () => (await items(phone)).includes("You said: late"));
+  }
   await type(phone, "work");
   await check(`${agent}: what it does now`, async () => (await view(phone)).locator(".status b").isVisible());
   await check(`${agent}: Stop button shows while working`, async () => await (await view(phone)).locator(".status").getByRole("button", { name: "Stop" }).isVisible());
   await phone.waitForTimeout(1500);
+  await check(`${agent}: a message that the agent reads does not wait`, async () => await (await view(phone)).locator(".waiting .me").count() === 0);
   await shot(phone, `${agent}-work`);
   await check(`${agent}: it follows`, async () => (await items(phone)).includes("You said: work") && (await place(phone)).end < 3, 20000);
   await type(phone, "ask");
@@ -132,6 +143,37 @@ for (const agent of ["claude", "agy", "codex"]) {
   await type(phone, "after the clear");
   await check(`${agent}: and it goes on`, async () => (await items(phone)).includes("You said: after the clear"));
 }
+
+// An agent in a box.
+await run(phone, "new_tab");
+await phone.waitForTimeout(1200);
+await type(phone, "claude --box");
+const inBox = async (what) => (await view(phone)).locator(what);
+await check("box: it asks for access", async () => (await (await inBox(".doors .asks")).innerText()).includes("Connect to seeds.example.org:443"), 15000);
+await check("box: what it sees", async () => (await (await inBox(".box summary")).innerText()).includes("sees only garden and 1 more right"));
+await shot(phone, "box-asks");
+await (await inBox(".doors .choice")).first().tap();
+await check("box: the question goes", async () => await (await inBox(".doors .asks")).count() === 0);
+await (await inBox(".box summary")).tap();
+await check("box: the right is there", async () => /seeds\.example\.org:443\s*Until it ends/.test(await (await inBox(".box .rights")).innerText()));
+await (await inBox(".box input[type=text]")).fill("no address");
+await (await inBox(".box form button")).tap();
+await check("box: it says what is wrong", async () => (await (await inBox(".box .wrong")).innerText()).includes("this is no address"));
+await shot(phone, "box-wrong");
+await (await inBox(".box input[type=text]")).fill("*.example.net");
+await (await inBox(".box label input")).tap();
+await (await inBox(".box form button")).tap();
+await check("box: I give a right", async () => /\*\.example\.net\s*Always/.test(await (await inBox(".box .rights")).innerText()) && !await (await inBox(".box .wrong")).isVisible());
+await phone.emulateMedia({ colorScheme: "light" });
+await shot(phone, "box-light");
+await phone.emulateMedia({ colorScheme: "dark" });
+await (await inBox(".box .stop")).tap();
+await (await inBox(".box .stop")).tap();
+await check("box: it ends", async () => await (await view(phone)).count() === 0 || !await (await inBox(".box")).isVisible());
+// With the shell in front the tab closes without a question.
+await phone.waitForTimeout(2500);
+await run(phone, "close_tab");
+await phone.waitForTimeout(800);
 
 // The terminal and back, remembered for this pane.
 await phone.getByRole("button", { name: "Show the Terminal" }).tap();

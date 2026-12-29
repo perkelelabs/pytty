@@ -32,6 +32,31 @@ enum Preferences {
         get { store.string(forKey: "agent") ?? "claude" }
         set { store.set(newValue, forKey: "agent") }
     }
+    /// After Return, to see more of the answer.
+    static var closesKeyboard: Bool {
+        get { store.bool(forKey: "closesKeyboard") }
+        set { store.set(newValue, forKey: "closesKeyboard") }
+    }
+    /// The tabs that need the user come first in the list of the machines.
+    static var sortsByPriority: Bool {
+        get { store.object(forKey: "sortsByPriority") as? Bool ?? true }
+        set { store.set(newValue, forKey: "sortsByPriority") }
+    }
+    /// The session of the terminal that showed last: the app opens with it.
+    static var lastSession: String? {
+        get { store.string(forKey: "lastSession") }
+        set { store.set(newValue, forKey: "lastSession") }
+    }
+    /// The language that the user speaks to an agent (`Talk`), such as `fi-FI`.
+    static var talkLanguage: String {
+        get { store.string(forKey: "talkLanguage") ?? Locale.preferredLanguages.first ?? "en-US" }
+        set { store.set(newValue, forKey: "talkLanguage") }
+    }
+    /// Notify when an agent reports completion (OSC 7501 `done`).
+    static var notifyAgentFinished: Bool {
+        get { store.bool(forKey: "notifyAgentFinished") }
+        set { store.set(newValue, forKey: "notifyAgentFinished") }
+    }
 
     #if PYTTY_VM
     /// Half of what iOS lets the app use, in whole GiB, from 1 to 4.

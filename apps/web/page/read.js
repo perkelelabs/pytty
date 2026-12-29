@@ -3,6 +3,7 @@
 // web view of an app. The messages are those of crates/pytty-read.
 
 import { el, icon } from "./dom.js";
+import { Box } from "./box.js";
 import { codeBlock, markdown, shortPath } from "./markdown.js";
 
 const NOTES = {
@@ -33,11 +34,14 @@ export class View {
   constructor(host) {
     this.host = host;
     this.list = el("div.items");
+    this.streaming = el("div.agent.streaming", { hidden: true, ariaLive: "off" });
     this.waiting = el("div.waiting");
+    this.thinking = el("div.thinking", { hidden: true, role: "status", ariaLive: "polite" });
     this.live = el("div.live", { role: "status" });
     this.note = el("div.note-top", { hidden: true });
     this.older = el("div.older", { hidden: true }, "Loading older messages…");
-    this.content = el("div.content", {}, this.older, this.note, this.list, this.waiting, this.live);
+    this.box = new Box(host, () => this.settle());
+    this.content = el("div.content", {}, this.older, this.note, this.list, this.streaming, this.waiting, this.thinking, this.live, this.box.questions);
     this.scroller = el("div.scroller", { tabIndex: -1 }, this.content);
     this.prevBtn = el("button.jump", { ariaLabel: "Previous Message of Mine", title: "Previous Message of Mine", onclick: () => this.jump(-1) }, icon("go-up"));
     this.nextBtn = el("button.jump", { hidden: true, ariaLabel: "Next Message of Mine", title: "Next Message of Mine", onclick: () => this.jump(1) }, icon("go-down"));
@@ -47,7 +51,7 @@ export class View {
     this.nav = el("div.nav", {}, this.jumps, this.end);
     this.stage = el("div.stage", {}, this.scroller, this.nav);
     this.status = el("div.status", { hidden: true });
-    this.element = el("section.read", { ariaLabel: "Conversation" }, this.stage, this.status);
+    this.element = el("section.read", { ariaLabel: "Conversation" }, this.box.bar, this.stage, this.status);
     // At the newest: what is new keeps the view there.
     this.sticks = true;
     this.lastScrollTop = 0;
@@ -73,15 +77,28 @@ export class View {
     this.asks = false;
     this.unseen = 0;
     this.lastScrollTop = 0;
+    this.thinkingKey = "";
+    clearTimeout(this.streamHoldTimer);
+    this.streamHoldTimer = null;
+    this.streamText = null;
+    this.streamKey = "";
+    this.drawStream();
     this.drawWaiting();
+    this.drawThinking();
     this.updateNav();
   }
 
-  close() { this.sizes.disconnect(); this.element.remove(); clearTimeout(this.timer); }
+  close() { this.sizes.disconnect(); this.element.remove(); clearTimeout(this.timer); clearTimeout(this.streamHoldTimer); }
 
   message(message) {
-    this[{ read: "news", read_older: "olderNews", read_status: "statusNews", read_text: "textNews" }[message.t]]?.(message);
+    this[{ read: "news", read_older: "olderNews", read_status: "statusNews", read_text: "textNews", read_box: "boxNews", read_box_done: "boxDone" }[message.t]]?.(message);
   }
+
+  boxNews({ box }) {
+    if (this.box.draw(box)) this.toEnd(false);
+  }
+
+  boxDone({ problem }) { this.box.done(problem); }
 
   // What is new
 
@@ -118,7 +135,14 @@ export class View {
       const texts = own.map(plain);
       this.pending = this.pending.filter((each) => !texts.includes(plain(each.text)));
     }
+    if (fresh || items.some((item) => item.is === "agent" || item.is === "me")) {
+      clearTimeout(this.streamHoldTimer);
+      this.streamHoldTimer = null;
+      this.streamText = null;
+      this.drawStream();
+    }
     this.drawWaiting();
+    this.drawThinking();
     this.drawEmpty();
     if (!fresh && !this.sticks) {
       this.unseen += items.filter((item) => item.is === "agent" || item.is === "me").length;
@@ -181,6 +205,9 @@ export class View {
       switch (item.is) {
         case "me":
           own.push(item.text);
+          // The agent has read it, also when its log took something else out of the queue: notices
+          // that waited when Claude Code ended stay in the log without an end.
+          if (!old) this.queue = this.queue.filter((each) => plain(each.text) !== plain(item.text));
           add(this.mine(item.text, known ? time(date) : "", item.pictures));
           if (known) last.time = date;
           break;
@@ -265,8 +292,9 @@ export class View {
   sent(text) {
     // The commands of an agent do not go to its log as they are written, nor do answers.
     if (this.state === null || this.live.childElementCount || /^\s*[/!]/.test(text) || !text.trim()) return;
-    this.pending.push({ text, since: Date.now() });
+    this.pending.push({ text, since: Date.now(), waits: !!this.work });
     this.drawWaiting();
+    this.drawThinking();
     this.toEnd(false);
   }
 
@@ -288,34 +316,93 @@ export class View {
     // An agent that does nothing has read all; an old log can end with some in the queue.
     const queue = this.work ? this.queue.filter((each) => !each.hidden) : [];
     const each = [...queue.map(({ text }) => [text, "Waits"]), ...this.pending.map(({ text }) => [text, "Sent"])];
-    const key = JSON.stringify([each, !!this.work]);
+    // An agent that did nothing took the message at once: only its log is late.
+    const waits = !!this.work && (queue.length > 0 || this.pending.some((one) => one.waits));
+    const key = JSON.stringify([each, waits]);
     if (key === this.waitingKey) return;
     this.waitingKey = key;
     const rows = each.map(([text, state]) => this.mine(text, state));
-    if (each.length && this.work) {
+    if (waits) {
       rows.push(el("button.send-now", {
         title: "Send Now (Ctrl+Enter)",
         onclick: () => this.host.send("read_send_now"),
       }, "Send Now"));
     }
     this.waiting.replaceChildren(...rows);
+    this.drawThinking();
+  }
+
+  /** Shows the live in-progress assistant reply extracted from the terminal screen. */
+  drawStream() {
+    const shows = this.showsLog() && !!this.streamText && !this.live.childElementCount;
+    const key = shows ? this.streamText : "";
+    if (key === this.streamKey) return;
+    this.streamKey = key;
+    if (!shows) {
+      this.streaming.hidden = true;
+      this.streaming.replaceChildren();
+      return;
+    }
+    this.streaming.replaceChildren(
+      ...markdown(this.streamText, this.host),
+      el("div.stream-footer", {}, el("span.typing-dots", { ariaHidden: "true" }, el("i"), el("i"), el("i"))),
+    );
+    this.streaming.hidden = false;
+    this.settle();
+  }
+
+  /** Shows an in-stream typing indicator below the last message while the agent is responding. */
+  drawThinking() {
+    const shows = this.showsLog() && (!!this.work || this.pending.length > 0) && !this.live.childElementCount && !this.streamText;
+    const text = this.work ? this.work.text : "Thinking…";
+    const about = this.work?.about || "";
+    const key = shows ? JSON.stringify([text, about]) : "";
+    if (key === this.thinkingKey) return;
+    const wasHidden = this.thinking.hidden;
+    this.thinkingKey = key;
+    if (!shows) {
+      this.thinking.hidden = true;
+      this.thinking.replaceChildren();
+      return;
+    }
+    this.thinking.replaceChildren(...[
+      el("span.typing-dots", { ariaHidden: "true" }, el("i"), el("i"), el("i")),
+      el("b", {}, text),
+      about ? el("span.about", {}, about) : null,
+    ].filter(Boolean));
+    this.thinking.hidden = false;
+    if (wasHidden) this.settle();
   }
 
   // What the terminal shows
 
-  statusNews({ work, limits, question, tail, waits }) {
+  statusNews({ work, limits, question, tail, waits, stream }) {
     this.work = work;
     if (limits.length) this.limits = limits;
+    clearTimeout(this.streamHoldTimer);
+    this.streamHoldTimer = null;
+    this.streamText = typeof stream === "string" && stream.trim() ? stream : null;
+    if (this.streamText && !work) {
+      this.streamHoldTimer = setTimeout(() => {
+        this.streamHoldTimer = null;
+        this.streamText = null;
+        this.drawStream();
+        this.drawThinking();
+      }, 1800);
+    }
     this.drawStatus();
     this.drawWaiting();
     const key = JSON.stringify([question?.text, question?.choices, tail, waits]);
-    if (key === this.liveKey) return;
-    this.liveKey = key;
-    this.live.replaceChildren(...(question ? this.question(question) : tail && this.showsLog() ? [
-      el("div.asks", {}, el("b", {}, waits ? `${this.host.name} waits for you` : "The terminal shows now"),
-        el("pre.tail.pans", {}, tail), el("button.pill", { onclick: () => this.host.terminal() }, "Show the Terminal")),
-    ] : []));
-    if (question) this.toEnd(false); else this.settle();
+    if (key !== this.liveKey) {
+      this.liveKey = key;
+      this.live.replaceChildren(...(question ? this.question(question) : tail && this.showsLog() ? [
+        el("div.asks", {}, el("b", {}, waits ? `${this.host.name} waits for you` : "The terminal shows now"),
+          el("pre.tail.pans", {}, tail), el("button.pill", { onclick: () => this.host.terminal() }, "Show the Terminal")),
+      ] : []));
+      if (question) this.toEnd(false); else this.settle();
+    }
+    this.drawStream();
+    this.drawThinking();
   }
 
   showsLog() { return this.state === "log" || this.state === "empty"; }
