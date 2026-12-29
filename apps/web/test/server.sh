@@ -16,6 +16,7 @@ port = 9090
 link_ports = "9001-9002"
 agent = "claude"
 dictation = "sleep 1; sed s/comic/commit/"
+speech = "tee /tmp/speech > /dev/null; echo laita se comic"
 [theme]
 appearance = "system"
 [sidebar]

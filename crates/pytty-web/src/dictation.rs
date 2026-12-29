@@ -1,5 +1,5 @@
 //! `[web] dictation`: a command of the user changes dictated text, before the user looks at it and
-//! sends it.
+//! sends it. `[web] speech`: another one makes the text from a recording.
 
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
@@ -9,8 +9,16 @@ use std::time::Duration;
 /// A user with a watch in front of the face does not wait longer.
 pub const PATIENCE: Duration = Duration::from_secs(15);
 
+/// The same for a recording: up to a minute of speech goes to a recognizer.
+pub const SPEECH_PATIENCE: Duration = Duration::from_secs(45);
+
 /// What `command` writes for `text`, which it gets on its standard input.
 pub fn change(command: &str, text: &str, patience: Duration) -> Result<String, String> {
+    run(command, text.as_bytes().to_vec(), patience)
+}
+
+/// What `command` writes for `data`, which it gets on its standard input.
+pub fn run(command: &str, data: Vec<u8>, patience: Duration) -> Result<String, String> {
     let mut shell = if cfg!(windows) {
         let mut shell = Command::new("cmd");
         shell.arg("/C");
@@ -28,11 +36,10 @@ pub fn change(command: &str, text: &str, patience: Duration) -> Result<String, S
         .spawn()
         .map_err(|err| err.to_string())?;
     let (input, output) = (child.stdin.take(), child.stdout.take());
-    let text = text.to_owned();
     let (done, result) = channel();
     std::thread::spawn(move || {
         // A command can end without reading all of it.
-        let _ = input.map(|mut input| input.write_all(text.as_bytes()));
+        let _ = input.map(|mut input| input.write_all(&data));
         let mut changed = String::new();
         let read = output.map(|mut output| output.read_to_string(&mut changed));
         let _ = done.send(read.transpose().map(|_| changed));

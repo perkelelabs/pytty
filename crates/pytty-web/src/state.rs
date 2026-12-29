@@ -180,6 +180,40 @@ pub fn window(ws: &Workspace, window: WindowId) -> Map<String, Value> {
     }))
 }
 
+/// What a watch shows: the agents of all spaces, the most urgent first, and the other terminals.
+/// The commands are for the server and never leave it.
+pub fn wrist(ws: &Workspace, window: WindowId) -> Map<String, Value> {
+    let agents = ws.all_agents(window);
+    let mut terminals = Vec::new();
+    for space in ws.spaces(window).iter().flat_map(|all| &all.spaces) {
+        for pane in space.tabs.iter().flat_map(|tab| panes(ws, tab)) {
+            if !agents.iter().any(|agent| agent.pane == pane) {
+                terminals.push(json!({
+                    "pane": pane.get(), "name": ws.pane_title(pane), "place": space.name,
+                }));
+            }
+        }
+    }
+    let agents: Vec<Value> = agents
+        .into_iter()
+        .map(|a| {
+            let name = a.title.unwrap_or(a.heading);
+            // The small screen has no room for the name of a tab twice.
+            let place = a.place.strip_suffix(&format!(": {name}"));
+            json!({
+                "pane": a.pane.get(), "place": place.unwrap_or(&a.place), "name": name,
+                "program": a.agent.name, "state": a.agent.state.id(),
+                "since": ws.attention_number(a.pane),
+            })
+        })
+        .collect();
+    let web = &ws.config().web;
+    object(json!({
+        "agents": agents, "terminals": terminals,
+        "speech": web.speech.trim(), "dictation": web.dictation.trim(),
+    }))
+}
+
 /// The colours, the font and the settings that the page draws with.
 fn look(ws: &Workspace, window: WindowId) -> Value {
     let look = ws.sidebar_look();

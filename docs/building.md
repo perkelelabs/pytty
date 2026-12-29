@@ -13,6 +13,7 @@ lists each package and tool, so one pass sets up a new host.
 | Windows (from macOS or Linux) | `just windows` (see [Windows](#windows) below) |
 | Linux (Docker) | `scripts/linux.sh build` (see [Linux](#linux-docker) below) |
 | Watch app for Wear OS (Docker) | `just wear build` (see [wear.md](wear.md)) |
+| App for Garmin watches (Docker) | `just garmin build <address>` (see [garmin.md](garmin.md)) |
 | Without a window, with the web page (Docker) | `just web build` (see [web.md](web.md#on-a-server)) |
 | macOS app | see `apps/macos` section below |
 

@@ -73,6 +73,11 @@ mod tests {
         let number = port.port;
         assert!(Port::listen(number, drop).is_err());
         drop(port);
-        assert!(Port::listen(number, drop).is_ok());
+        // Another test can start a program at this moment, which holds the port until its exec.
+        let free = |_| {
+            std::thread::sleep(Duration::from_millis(10));
+            Port::listen(number, drop).is_ok()
+        };
+        assert!((0..100).any(free));
     }
 }

@@ -17,6 +17,7 @@ mod socket;
 mod state;
 mod upload;
 mod wake;
+mod wrist;
 
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};

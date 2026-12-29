@@ -30,6 +30,8 @@ pub type Place = (String, u64);
 pub enum Input {
     /// The last one: the browser has a dark appearance.
     Open(ClientId, Sender<Output>, Option<Place>, bool),
+    /// The watches that ask over HTTP ([`crate::wrist`]).
+    Wrist(ClientId, Sender<Output>),
     Message(ClientId, Value),
     Closed(ClientId),
 }
@@ -55,6 +57,8 @@ const URGE: Duration = Duration::from_secs(4);
 /// An agent takes a pasted text and the Enter after it one after the other.
 const URGE_DELAY: Duration = Duration::from_millis(300);
 const URGE_INTERVAL: Duration = Duration::from_millis(50);
+/// How often the text of a terminal is read for a watch.
+const WRIST_INTERVAL: Duration = Duration::from_millis(400);
 
 /// The user wants the agent to read a waiting message at once.
 struct Urge {
@@ -85,6 +89,8 @@ struct Client {
     room: Option<Room>,
     /// The browser has a dark appearance.
     dark: bool,
+    /// It shows no panes, so it never gives them a size or the workspace an appearance.
+    wrist: bool,
     focused: bool,
     layout: LayoutRects,
     title_bars: bool,
@@ -99,6 +105,25 @@ struct Client {
 }
 
 impl Client {
+    fn new(outputs: Sender<Output>, view: WindowId, dark: bool, wrist: bool) -> Self {
+        Self {
+            outputs,
+            view,
+            room: None,
+            dark,
+            wrist,
+            focused: false,
+            layout: LayoutRects::default(),
+            title_bars: false,
+            sizes: HashMap::new(),
+            panes: HashMap::new(),
+            behind: HashSet::new(),
+            frames: 0,
+            state: Map::new(),
+            readers: HashMap::new(),
+        }
+    }
+
     fn shows(&self) -> impl Iterator<Item = PaneId> {
         let panes = self.layout.panes.iter();
         panes.filter(|p| p.collapsed.is_none()).map(|p| p.pane)
@@ -142,6 +167,7 @@ pub struct App {
     autoscroll: Option<PaneId>,
     urges: HashMap<PaneId, Urge>,
     state_sent: Instant,
+    wrist_read: Instant,
     /// The questions about a close that wait for an answer, with their number for the page.
     asked: Vec<(u64, CloseRequestId)>,
     asks: u64,
@@ -298,6 +324,7 @@ impl App {
             autoscroll: None,
             urges: HashMap::new(),
             state_sent: Instant::now(),
+            wrist_read: Instant::now(),
             asked: Vec::new(),
             asks: 0,
             events: Vec::new(),
@@ -338,22 +365,8 @@ impl App {
                             ws.activate_pane(pane);
                         }
                     }
-                    let client = Client {
-                        outputs,
-                        view,
-                        room: None,
-                        dark,
-                        focused: false,
-                        layout: LayoutRects::default(),
-                        title_bars: false,
-                        sizes: HashMap::new(),
-                        panes: HashMap::new(),
-                        behind: HashSet::new(),
-                        frames: 0,
-                        state: Map::new(),
-                        readers: HashMap::new(),
-                    };
-                    self.clients.insert(id, client);
+                    self.clients
+                        .insert(id, Client::new(outputs, view, dark, false));
                     self.active.get_or_insert(id);
                 }
                 Err(err) => {
@@ -363,13 +376,24 @@ impl App {
                     let _ = outputs.send(Output::End);
                 }
             },
+            Input::Wrist(id, outputs) => match ws.open_view() {
+                Ok(view) => {
+                    self.clients
+                        .insert(id, Client::new(outputs, view, true, true));
+                }
+                Err(err) => {
+                    log::warn!("watch: no terminal: {err}");
+                    let _ = outputs.send(Output::End);
+                }
+            },
             Input::Closed(id) => {
                 if let Some(client) = self.clients.remove(&id) {
                     ws.set_window_focused(client.view, false);
                     ws.close_view(client.view);
                 }
                 if self.active == Some(id) {
-                    self.active = self.clients.keys().next_back().copied();
+                    let mut browsers = self.clients.iter().filter(|(_, client)| !client.wrist);
+                    self.active = browsers.next_back().map(|(id, _)| *id);
                 }
                 self.forget_pictures(ws);
             }
@@ -462,7 +486,7 @@ impl App {
     }
 
     fn message(&mut self, ws: &mut Workspace, client: ClientId, message: &Value) {
-        let Some(view) = self.client(client).map(|c| c.view) else {
+        let Some((view, wrist)) = self.client(client).map(|c| (c.view, c.wrist)) else {
             return;
         };
         let kind = text(message, "t");
@@ -471,7 +495,11 @@ impl App {
         let space = || message["space"].as_u64().map(SpaceId::from_raw);
         let tab = || message["tab"].as_u64().map(TabId::from_raw);
         // What the user does here is for this view, and gives the panes its size.
-        if !matches!(kind, "ack" | "view" | "blur" | "hover" | "answer" | "text") {
+        if wrist {
+            if kind == "new_agent" {
+                ws.use_view(view);
+            }
+        } else if !matches!(kind, "ack" | "view" | "blur" | "hover" | "answer" | "text") {
             self.active = Some(client);
             ws.use_view(view);
         }
@@ -1182,7 +1210,27 @@ impl App {
         self.forget_pictures(ws);
         self.fill(ws);
         self.send_frames();
+        self.read_for_wrist(ws);
         self.send_state(ws);
+    }
+
+    /// The panes that only a watch reads have no picture that tells when their text changes.
+    fn read_for_wrist(&mut self, ws: &mut Workspace) {
+        let clients = self.clients.values().filter(|client| client.wrist);
+        let panes: HashSet<PaneId> = clients.flat_map(|c| c.readers.keys().copied()).collect();
+        if panes.is_empty() {
+            return;
+        }
+        let next = self.wrist_read + WRIST_INTERVAL;
+        if Instant::now() < next {
+            self.wake.at(next);
+            return;
+        }
+        self.wrist_read = Instant::now();
+        self.wake.at(self.wrist_read + WRIST_INTERVAL);
+        for pane in panes {
+            self.read_screen(ws, pane);
+        }
     }
 
     /// The panes that no client shows any more have one reader again.
@@ -1291,11 +1339,16 @@ impl App {
         let new_agent = json!(!ws.config().web.agent.trim().is_empty());
         let dictation = json!(!ws.config().web.dictation.trim().is_empty());
         for client in self.clients.values_mut() {
-            let mut state = state::window(ws, client.view);
-            state.insert("layout".into(), layout_json(ws, client, &self.pictures));
+            let mut state = if client.wrist {
+                state::wrist(ws, client.view)
+            } else {
+                let mut state = state::window(ws, client.view);
+                state.insert("layout".into(), layout_json(ws, client, &self.pictures));
+                state.insert("dictation".into(), dictation.clone());
+                state.insert("server".into(), json!(self.server));
+                state
+            };
             state.insert("new_agent".into(), new_agent.clone());
-            state.insert("dictation".into(), dictation.clone());
-            state.insert("server".into(), json!(self.server));
             let mut changes = Map::new();
             for (key, value) in state {
                 if client.state.get(&key) != Some(&value) {

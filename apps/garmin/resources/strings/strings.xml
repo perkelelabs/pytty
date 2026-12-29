@@ -1,0 +1,47 @@
+<strings>
+    <string id="AppName" scope="glance">PyTTY</string>
+    <string id="Server">Address of pytty</string>
+    <string id="Loading">Connecting…</string>
+    <string id="NoAgents">No agents</string>
+    <string id="NewAgent">New agent</string>
+    <string id="Terminals">Terminals</string>
+    <string id="NoServer" scope="glance">No address</string>
+    <string id="NoServerAbout">START: write it</string>
+    <string id="NoPhone" scope="glance">No phone</string>
+    <string id="NoAnswer" scope="glance">No answer</string>
+    <string id="Refused" scope="glance">Not in the device list</string>
+    <string id="Gone">It is gone</string>
+    <string id="NoSpeech">Set [web] speech</string>
+    <string id="Answer">Answer</string>
+    <string id="Dictate">Dictate</string>
+    <string id="Write">Write</string>
+    <string id="Listening">Listening</string>
+    <string id="ListeningAbout">START: ready</string>
+    <string id="Recognizing">Recognizing…</string>
+    <string id="SendAbout">START: send</string>
+    <string id="Again">DOWN: again</string>
+    <string id="Sent">Sent</string>
+    <string id="Failed">Did not work</string>
+    <string id="Changed">The question changed</string>
+    <string id="Continue">Continue</string>
+    <string id="Yes">Yes</string>
+    <string id="No">No</string>
+    <string id="Commit">Commit and push</string>
+    <string id="ReadNow">Read it now</string>
+    <string id="Stop">Stop (Esc)</string>
+    <string id="Terminal">Terminal</string>
+    <string id="Keys">Keys</string>
+    <string id="Older">More history</string>
+    <string id="Notify">Notifications</string>
+    <string id="On">On</string>
+    <string id="Off">Off</string>
+    <string id="Done" scope="background">is ready</string>
+    <string id="Asks" scope="background">asks</string>
+    <string id="Error" scope="background">has a problem</string>
+    <string id="Reply" scope="background">Reply</string>
+    <string id="Waiting" scope="glance">waiting</string>
+    <string id="Working" scope="glance">working</string>
+    <string id="Quiet" scope="glance">All quiet</string>
+    <string id="Microphone">No microphone</string>
+    <string id="Empty">I heard nothing</string>
+</strings>

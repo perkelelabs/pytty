@@ -765,6 +765,8 @@ section! {
         agent: String = String::new(), "New Agent command";
         /// A command that changes dictated text before you look at it and send it, such as one that corrects names. It runs in `sh` (`cmd` on Windows) on this computer, gets the text on its standard input and writes the new text. The watch app uses it. Empty: the text stays as the watch heard it.
         dictation: String = String::new(), "Dictation command";
+        /// A command that writes the words of a recording, for a watch that cannot recognize speech itself (Garmin). It runs in `sh` (`cmd` on Windows) on this computer and gets the sound on its standard input, as Ogg Opus or WAV. `dictation` gets its words. Empty: that watch has no dictation.
+        speech: String = String::new(), "Speech command";
     }
 }
 

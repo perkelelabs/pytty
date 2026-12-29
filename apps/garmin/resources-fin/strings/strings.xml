@@ -1,0 +1,47 @@
+<strings>
+    <string id="AppName" scope="glance">PyTTY</string>
+    <string id="Server">PyTTYn osoite</string>
+    <string id="Loading">Yhdistetään…</string>
+    <string id="NoAgents">Ei agentteja</string>
+    <string id="NewAgent">Uusi agentti</string>
+    <string id="Terminals">Terminaalit</string>
+    <string id="NoServer" scope="glance">Osoite puuttuu</string>
+    <string id="NoServerAbout">START: kirjoita se</string>
+    <string id="NoPhone" scope="glance">Ei puhelinta</string>
+    <string id="NoAnswer" scope="glance">Ei vastausta</string>
+    <string id="Refused" scope="glance">Laitetta ei ole listalla</string>
+    <string id="Gone">Sitä ei enää ole</string>
+    <string id="NoSpeech">Aseta [web] speech</string>
+    <string id="Answer">Vastaa</string>
+    <string id="Dictate">Sanele</string>
+    <string id="Write">Kirjoita</string>
+    <string id="Listening">Kuuntelen</string>
+    <string id="ListeningAbout">START: valmis</string>
+    <string id="Recognizing">Tunnistan…</string>
+    <string id="SendAbout">START: lähetä</string>
+    <string id="Again">ALAS: uudelleen</string>
+    <string id="Sent">Lähetetty</string>
+    <string id="Failed">Ei onnistunut</string>
+    <string id="Changed">Kysymys vaihtui</string>
+    <string id="Continue">Jatka</string>
+    <string id="Yes">Kyllä</string>
+    <string id="No">Ei</string>
+    <string id="Commit">Tee commit ja puske</string>
+    <string id="ReadNow">Lue heti</string>
+    <string id="Stop">Keskeytä (Esc)</string>
+    <string id="Terminal">Terminaali</string>
+    <string id="Keys">Näppäimet</string>
+    <string id="Older">Lisää historiaa</string>
+    <string id="Notify">Ilmoitukset</string>
+    <string id="On">Päällä</string>
+    <string id="Off">Pois</string>
+    <string id="Done" scope="background">on valmis</string>
+    <string id="Asks" scope="background">kysyy</string>
+    <string id="Error" scope="background">on ongelmissa</string>
+    <string id="Reply" scope="background">Vastaa</string>
+    <string id="Waiting" scope="glance">odottaa</string>
+    <string id="Working" scope="glance">työssä</string>
+    <string id="Quiet" scope="glance">Kaikki rauhassa</string>
+    <string id="Microphone">Ei mikrofonia</string>
+    <string id="Empty">En kuullut mitään</string>
+</strings>

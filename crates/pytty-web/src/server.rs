@@ -14,11 +14,12 @@ use pytty_core::cluster::Tailscale;
 use serde_json::{Value, json};
 
 use crate::access::Machines;
-use crate::app::{Input, Output, Place};
+use crate::app::{ClientId, Input, Output, Place};
 use crate::forward::Links;
 use crate::http::{Request, respond};
 use crate::socket::{self, Kind, Message};
 use crate::wake::Wake;
+use crate::wrist::Wrist;
 use crate::{page, upload};
 
 /// A phone that sleeps says no goodbye. The server asks each browser for a sign of life, and one
@@ -200,6 +201,13 @@ pub struct Server {
     machines: Arc<Machines>,
     inputs: Sender<Input>,
     wake: Arc<Wake>,
+    wrist: Wrist,
+}
+
+/// The number of a new client.
+pub fn next_client() -> ClientId {
+    static CLIENTS: AtomicU64 = AtomicU64::new(1);
+    CLIENTS.fetch_add(1, Ordering::Relaxed)
 }
 
 impl Server {
@@ -216,6 +224,7 @@ impl Server {
             door,
             links,
             machines,
+            wrist: Wrist::new(inputs.clone(), wake.clone()),
             inputs,
             wake,
         }
@@ -243,6 +252,9 @@ impl Server {
             return respond(stream, "403 Forbidden", &[], b"This is not your pytty.\n");
         }
         let _watched = self.door.watch(stream, &request)?;
+        if request.path.starts_with("/wrist/") {
+            return self.wrist.answer(stream, &request, &mut reader);
+        }
         if request.method == "POST" && request.path == "/upload" {
             return upload::receive(stream, &request, &mut reader, &self.machines);
         }
@@ -279,8 +291,7 @@ impl Server {
         place: Option<Place>,
         dark: bool,
     ) -> io::Result<()> {
-        static CLIENTS: AtomicU64 = AtomicU64::new(1);
-        let client = CLIENTS.fetch_add(1, Ordering::Relaxed);
+        let client = next_client();
         let (outputs, to_send) = channel();
         let to_client = stream.try_clone()?;
         let pongs = outputs.clone();

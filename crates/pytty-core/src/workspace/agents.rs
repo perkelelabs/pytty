@@ -720,6 +720,21 @@ impl Workspace {
         list
     }
 
+    /// The agent panes of all windows and spaces, the most urgent first, whatever the settings of
+    /// the agents list say: for a watch, which has no other list.
+    pub fn all_agents(&self, window: WindowId) -> Vec<AgentPaneRow> {
+        let groups = self.agent_groups(window, AgentsScope::All);
+        let mut rows: Vec<AgentPaneRow> = groups.into_iter().flat_map(|group| group.rows).collect();
+        rows.sort_by_key(|row| self.priority_key(row));
+        rows
+    }
+
+    /// Which one `pane` was of those that began to need the user: a higher number is newer, and 0
+    /// is a pane that does not need them.
+    pub fn attention_number(&self, pane: PaneId) -> u64 {
+        self.agent_panes.recency(pane).0
+    }
+
     /// `[sidebar] agents_scope`. A frontend that shows no spaces has no space on screen to
     /// select with: `space` is `all` there.
     fn agents_scope(&self) -> AgentsScope {

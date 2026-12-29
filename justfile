@@ -27,6 +27,9 @@ mod web
 # Watch app (Wear OS)
 mod wear
 
+# App for Garmin watches (Connect IQ)
+mod garmin
+
 [private]
 default:
     @just --list --list-submodules
