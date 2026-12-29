@@ -277,7 +277,7 @@ mod tests {
     #[test]
     fn a_line_has_the_same_words_after_a_round_trip() {
         for words in [
-            vec!["peti"],
+            vec!["koppi"],
             vec!["ssh", "-o", "ProxyCommand=nc %h 22", "u@h"],
             vec!["a", "", "it's", "$HOME", "x;y", "back\\slash", "\"q\""],
         ] {

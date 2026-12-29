@@ -803,7 +803,7 @@ fn skips_each_fault_alone() {
             "links.open.0.kind",
             2,
             format!(
-                "`kind` in rule 1 of Open Links must be one of \"web\", \"folder\", \"image\", \"file_line\", \"file\", not \"page\": {}",
+                "`kind` in rule 1 of Open Links must be one of \"web\", \"folder\", \"image\", \"file_line\", \"executable\", \"file\", not \"page\": {}",
                 ignores_this("rule")
             ),
         ),

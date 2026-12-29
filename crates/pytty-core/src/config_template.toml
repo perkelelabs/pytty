@@ -118,6 +118,7 @@
 
 [notifications]
 # desktop = true              # notifications programs send (OSC 9, OSC 777)
+# agent_finished = false      # notify when an agent finishes (OSC 7501 done)
 # long_command_seconds = 10   # notify when a longer command finishes (shell integration); 0: off
 # only_when_unfocused = true
 # bell = "sound"              # sound, visual, both, none
@@ -142,7 +143,7 @@
 # url = "https://jira.example.com/browse/$0"  # $0 = match, $1... = groups; or action = "select"
 # [[links.open]]              # the first rule that matches a link opens it
 # name = "Rust"
-# kind = "web"                # web, folder, image, file_line (path:12), file (other files)
+# kind = "web"                # web, folder, image, file_line (path:12), executable, file (other files)
 # pattern = "https://github.com/rust-lang/*"  # files: "*.md" or "~/notes/**"; unset: all
 # open = "program"            # program, window or tab (program in a new one), editor, file_manager, system
 # program = "firefox {url}"   # files: {path}, {line}, {column}

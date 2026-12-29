@@ -4,7 +4,7 @@ use std::ffi::{CString, c_char, c_void};
 
 use pytty_core::workspace::AppUi;
 use pytty_core::{
-    ClipboardTarget, Event, NotificationId, PaneId, ProgramState, Progress, WindowId,
+    ClipboardTarget, Event, NotificationId, PaneId, ProgramState, Progress, TabMoveState, WindowId,
     WorkspaceEvent,
 };
 
@@ -123,6 +123,11 @@ pub enum PyTTYEventKind {
     /// A new terminal in `window` could not start, because the machine `text` does not
     /// answer: tell the user.
     MachineUnreachable,
+    /// The move of a tab to another machine (`pytty_app_move_tab_to_machine`) in `window`.
+    /// `title` is the title of the tab. `code` is 0 when it started and 1 when it is done, with
+    /// the name of the machine in `text` and the space in `count` (0: not known yet). `code` is
+    /// 2 when the tab stays, with the reason in `text`.
+    TabMove,
 }
 
 /// The state a tab indicator shows (`StatusChanged`).
@@ -515,8 +520,28 @@ pub unsafe extern "C" fn pytty_app_poll_events(
                     .window(window)
                     .text(&machine)
             }
-            // No call of this ABI moves a tab to another machine.
-            WorkspaceEvent::TabMove { .. } => continue,
+            WorkspaceEvent::TabMove {
+                window,
+                title,
+                machine,
+                state,
+                ..
+            } => {
+                let mut e = Builder::new(PyTTYEventKind::TabMove).window(window);
+                e.title = Some(c_string(&title));
+                match state {
+                    TabMoveState::Started => e.text(&machine),
+                    TabMoveState::Done { space } => {
+                        e.code = 1;
+                        e.count = space.get();
+                        e.text(&machine)
+                    }
+                    TabMoveState::Failed(reason) => {
+                        e.code = 2;
+                        e.text(&reason)
+                    }
+                }
+            }
             WorkspaceEvent::SidebarNavigation(window) => {
                 Builder::new(PyTTYEventKind::SidebarNavigation).window(window)
             }

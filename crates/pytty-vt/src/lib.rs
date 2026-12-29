@@ -30,6 +30,7 @@ mod text;
 mod triggers;
 
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::ops::Range;
 use std::rc::Rc;
 use std::time::Duration;
@@ -282,8 +283,6 @@ struct PromptMark {
     /// Primary screen: virtual row index (`primary_rows.base() + screen_row`).
     /// Alternate screen: active row `y`.
     row: u64,
-    /// Made on the alternate screen: `row` is a position on that screen.
-    alt_screen: bool,
     exit_code: Option<i32>,
 }
 
@@ -361,7 +360,10 @@ pub struct Vt {
     content_counter: u64,
     /// Bumped whenever the screen contents may have changed, so searches know to catch up.
     generation: u64,
-    marks: Vec<PromptMark>,
+    primary_marks: VecDeque<PromptMark>,
+    alt_marks: Vec<PromptMark>,
+    /// Last primary-screen floor seen by `sync_primary_rows`.
+    last_base: u64,
     /// Where the current program started writing on the primary screen (for non-OSC-133
     /// direct commands).
     program_start: Option<TrackedGridRef>,
@@ -491,7 +493,9 @@ impl Vt {
             content_seen: (u64::MAX, 0),
             content_counter: 0,
             generation: 0,
-            marks: Vec::new(),
+            primary_marks: VecDeque::new(),
+            alt_marks: Vec::new(),
+            last_base: 0,
             program_start: None,
             prompt_start: None,
             command_start: None,
@@ -561,7 +565,7 @@ impl Vt {
             scrollback_rows,
             total_rows,
             line_times_runs: self.line_times.run_count(),
-            prompt_marks: self.marks.len(),
+            prompt_marks: self.primary_marks.len() + self.alt_marks.len(),
             trigger_highlights: self.triggers.highlight_count(),
             alt_screen: self.alt_screen(),
         }
@@ -581,12 +585,18 @@ impl Vt {
             .sync_with_scrollback(&mut self.term, scrollback)
         {
             row_tracker::SyncOutcome::EvictedTo(base) => {
-                self.line_times.evict_before(base);
-                self.marks.retain(|m| m.alt_screen || m.row >= base);
+                if base > self.last_base {
+                    self.line_times.evict_before(base);
+                    while self.primary_marks.front().is_some_and(|m| m.row < base) {
+                        self.primary_marks.pop_front();
+                    }
+                    self.last_base = base;
+                }
             }
-            row_tracker::SyncOutcome::LostAll { .. } => {
+            row_tracker::SyncOutcome::LostAll { base } => {
                 self.line_times.clear();
-                self.marks.retain(|m| m.alt_screen);
+                self.primary_marks.clear();
+                self.last_base = base;
             }
         }
         scrollback
@@ -779,14 +789,21 @@ impl Vt {
                 return command_line;
             }
             VtEvent::Semantic(SemanticMark::CommandFinished { exit_code, .. }) => {
-                if let Some(mark) = self.marks.last_mut() {
+                let last = if self.alt_screen() {
+                    self.alt_marks.last_mut()
+                } else {
+                    self.primary_marks.back_mut()
+                };
+                if let Some(mark) = last {
                     mark.exit_code = *exit_code;
                 }
             }
             VtEvent::FullReset => {
                 self.primary_rows.reset();
+                self.last_base = 0;
                 self.line_times.clear();
-                self.marks.clear();
+                self.primary_marks.clear();
+                self.alt_marks.clear();
                 self.program_start = self.track_cursor();
                 self.prompt_start = None;
                 self.command_start = None;
@@ -1176,30 +1193,29 @@ impl Vt {
     }
 
     fn push_mark(&mut self, row: u64, alt_screen: bool) {
-        if self.marks.len() >= MAX_PROMPT_MARKS {
-            self.marks.remove(0);
+        if alt_screen {
+            if self.alt_marks.len() >= MAX_PROMPT_MARKS {
+                self.alt_marks.remove(0);
+            }
+            self.alt_marks.push(PromptMark {
+                row,
+                exit_code: None,
+            });
+        } else {
+            if self.primary_marks.len() >= MAX_PROMPT_MARKS {
+                self.primary_marks.pop_front();
+            }
+            let mark = PromptMark {
+                row,
+                exit_code: None,
+            };
+            if self.primary_marks.back().is_none_or(|m| m.row <= row) {
+                self.primary_marks.push_back(mark);
+            } else {
+                let idx = self.primary_marks.partition_point(|m| m.row <= row);
+                self.primary_marks.insert(idx, mark);
+            }
         }
-        self.marks.push(PromptMark {
-            row,
-            alt_screen,
-            exit_code: None,
-        });
-    }
-
-    /// The marks made on the active screen, each with its screen row.
-    fn active_screen_marks(&self) -> impl Iterator<Item = (u32, &PromptMark)> {
-        let alt_screen = self.alt_screen();
-        self.marks
-            .iter()
-            .filter(move |mark| mark.alt_screen == alt_screen)
-            .filter_map(move |mark| {
-                let row = if alt_screen {
-                    mark.row
-                } else {
-                    self.primary_rows.to_screen(mark.row)?
-                };
-                Some((u32::try_from(row).ok()?, mark))
-            })
     }
 
     /// Bytes the terminal wants written back to the child (query responses, encoded
@@ -1229,9 +1245,19 @@ impl Vt {
         if size == self.size {
             return Ok(());
         }
+        if (size.cols, size.rows, size.cell_width, size.cell_height)
+            == (
+                self.size.cols,
+                self.size.rows,
+                self.size.cell_width,
+                self.size.cell_height,
+            )
+        {
+            self.size = size;
+            return Ok(());
+        }
         let alt = self.alt_screen();
-        let has_primary_meta =
-            self.line_times.run_count() > 0 || self.marks.iter().any(|mark| !mark.alt_screen);
+        let has_primary_meta = self.line_times.run_count() > 0 || !self.primary_marks.is_empty();
         let reflow = if !alt && size.cols != self.size.cols && has_primary_meta {
             self.primary_rows
                 .begin_reflow(&mut self.term, self.size.cols)
@@ -1247,19 +1273,16 @@ impl Vt {
             let map = self
                 .primary_rows
                 .finish_reflow(&self.term, size.cols, before);
+            self.last_base = self.primary_rows.base();
             self.line_times.remap(&map);
-            self.marks.retain_mut(|mark| {
-                if mark.alt_screen {
-                    return true;
-                }
-                match map.map(mark.row, false) {
+            self.primary_marks
+                .retain_mut(|mark| match map.map(mark.row, false) {
                     Some(row) => {
                         mark.row = row;
                         true
                     }
                     None => false,
-                }
-            });
+                });
         } else if !alt {
             self.sync_primary_rows();
         }
@@ -1382,8 +1405,10 @@ impl Vt {
     pub fn reset(&mut self) {
         self.term.reset();
         self.primary_rows.reset();
+        self.last_base = 0;
         self.line_times.clear();
-        self.marks.clear();
+        self.primary_marks.clear();
+        self.alt_marks.clear();
         self.program_start = self.track_cursor();
         self.prompt_start = None;
         self.command_start = None;
@@ -1571,10 +1596,14 @@ impl Vt {
     /// Screen row of the `n`th prompt above (negative) or below (positive) the viewport top.
     fn prompt_row(&self, n: isize) -> Option<usize> {
         let top = self.scrollbar().offset;
-        let mut rows: Vec<u64> = self
-            .active_screen_marks()
-            .map(|(row, _)| u64::from(row))
-            .collect();
+        let mut rows: Vec<u64> = if self.alt_screen() {
+            self.alt_marks.iter().map(|m| m.row).collect()
+        } else {
+            self.primary_marks
+                .iter()
+                .filter_map(|m| self.primary_rows.to_screen(m.row))
+                .collect()
+        };
         rows.sort_unstable();
         rows.dedup();
         let row = if n < 0 {
@@ -1865,6 +1894,48 @@ impl Vt {
         Ok(bytes.map_or_else(String::new, |b| String::from_utf8_lossy(&b).into_owned()))
     }
 
+    /// The tail of the screen and scrollback covering at least `max_bytes` (or the whole
+    /// buffer if shorter), selecting only the bottom rows needed: soft wraps joined,
+    /// trailing spaces trimmed.
+    pub fn text_tail(&self, max_bytes: usize) -> Result<String> {
+        if max_bytes == 0 {
+            return Ok(String::new());
+        }
+        let total = u64::try_from(self.term.total_rows()?).unwrap_or(0);
+        let cols = self.size.cols;
+        if total == 0 || cols == 0 {
+            return Ok(String::new());
+        }
+        let Some(end_pt) = text::point(&self.term, cols - 1, total - 1) else {
+            return Ok(String::new());
+        };
+        let mut span = u64::try_from(max_bytes / usize::from(cols) + 1)
+            .unwrap_or(total)
+            .max(1)
+            .min(total);
+        loop {
+            let start_row = total.saturating_sub(span);
+            let Some(start_pt) = text::point(&self.term, 0, start_row) else {
+                return Ok(String::new());
+            };
+            let start = self.term.grid_ref(start_pt)?;
+            let end = self.term.grid_ref(end_pt)?;
+            let selection = Selection::new(start, end, false);
+            let options = FormatOptions::new()
+                .with_unwrap(true)
+                .with_trim(true)
+                .with_selection(&selection);
+            let bytes = self.term.format_selection_alloc(None, options)?;
+            let len = bytes.as_ref().map_or(0, |b| b.len());
+            if len >= max_bytes || start_row == 0 {
+                return Ok(
+                    bytes.map_or_else(String::new, |b| String::from_utf8_lossy(&b).into_owned())
+                );
+            }
+            span = span.saturating_mul(2).min(total);
+        }
+    }
+
     /// The OSC 8 hyperlink under `at`, if any.
     pub fn hyperlink_at(&self, at: CellPoint) -> Option<String> {
         let grid_ref = viewport_ref(&self.term, self.size, at).ok()?;
@@ -2152,10 +2223,30 @@ impl Vt {
             let y = u64::from(y).checked_sub(scrollbar.offset)?;
             u16::try_from(y).ok().filter(|&y| y < rows)
         };
-        let prompts = self
-            .active_screen_marks()
-            .filter_map(|(row, mark)| Some((to_viewport(row)?, mark.exit_code)))
-            .collect();
+        let prompts = if self.alt_screen() {
+            self.alt_marks
+                .iter()
+                .filter_map(|mark| {
+                    let row = u32::try_from(mark.row).ok()?;
+                    Some((to_viewport(row)?, mark.exit_code))
+                })
+                .collect()
+        } else {
+            let base = self.primary_rows.base();
+            let v_start = base.saturating_add(scrollbar.offset);
+            let v_end = v_start.saturating_add(u64::from(rows));
+            let start_idx = self.primary_marks.partition_point(|m| m.row < v_start);
+            let mut out = Vec::new();
+            for mark in self.primary_marks.range(start_idx..) {
+                if mark.row >= v_end {
+                    break;
+                }
+                if let Ok(vp_row) = u16::try_from(mark.row - v_start) {
+                    out.push((vp_row, mark.exit_code));
+                }
+            }
+            out
+        };
         // Triggers leave highlights on the primary screen only.
         let triggers = if self.alt_screen() {
             Vec::new()
@@ -2365,3 +2456,64 @@ const DEVICE_ATTRIBUTES_SIXEL: DeviceAttributes = DeviceAttributes {
     ),
     ..DEVICE_ATTRIBUTES
 };
+
+#[cfg(test)]
+mod lib_tests {
+    use super::*;
+
+    #[test]
+    fn text_tail_reads_only_bottom_rows_covering_max_bytes() {
+        let mut vt = Vt::new(40, 10).unwrap();
+        for i in 0..200 {
+            vt.feed(format!("line {i:04} payload\r\n").as_bytes());
+        }
+        let tail = vt.text_tail(80).unwrap();
+        assert!(tail.contains("line 0199 payload"));
+        assert!(!tail.contains("line 0000 payload"));
+        assert!(tail.len() >= 80);
+        assert_eq!(vt.text_tail(0).unwrap(), "");
+    }
+
+    #[test]
+    fn padding_only_resize_keeps_grid_and_metadata() {
+        let mut vt = Vt::new(20, 5).unwrap();
+        vt.feed(b"\x1b]133;A\x07hi\r\n");
+        let before = vt.generation;
+        vt.resize(GridSize {
+            cols: 20,
+            rows: 5,
+            cell_width: 0,
+            cell_height: 0,
+            padding_x: 12,
+            padding_y: 8,
+        })
+        .unwrap();
+        assert_eq!(vt.size().padding_x, 12);
+        assert_eq!(vt.size().padding_y, 8);
+        assert_eq!(vt.generation, before);
+        assert_eq!(vt.stats().prompt_marks, 1);
+    }
+
+    #[test]
+    fn primary_marks_evict_from_front_and_slice_viewport_with_partition_point() {
+        let mut vt = Vt::new(20, 4).unwrap();
+        vt.set_scrollback_limit(Some(4096)).unwrap();
+        for i in 0..6 {
+            vt.feed(format!("\x1b]133;A\x07prompt {i}\x1b]133;D;0\x07\r\n").as_bytes());
+        }
+        let sb = vt.scrollbar();
+        let overlays = vt.overlays(sb);
+        assert!(!overlays.prompts.is_empty());
+        assert!(
+            overlays
+                .prompts
+                .iter()
+                .all(|(row, code)| *row < 4 && *code == Some(0))
+        );
+        assert_eq!(vt.primary_marks.len(), 6);
+        // Sorted monotonic invariant.
+        for pair in vt.primary_marks.iter().collect::<Vec<_>>().windows(2) {
+            assert!(pair[0].row <= pair[1].row);
+        }
+    }
+}

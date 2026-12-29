@@ -570,6 +570,13 @@ impl Renderer {
         self.backend.drop_spare();
     }
 
+    /// Lets go of every unheld dmabuf, including the current frame (call `release_dmabuf`
+    /// for what GTK released first). The next frame creates a buffer again. Other targets
+    /// have no dmabufs.
+    pub fn drop_all(&mut self) {
+        self.backend.drop_all();
+    }
+
     /// GPU memory in use, bytes, for diagnostics.
     pub fn gpu_memory(&self) -> GpuMemory {
         let atlas = self

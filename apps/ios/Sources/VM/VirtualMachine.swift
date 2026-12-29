@@ -279,7 +279,7 @@ final class VirtualMachine {
                          "-append", kernel]
             // The order is that of guest/initramfs-init.
             + drive("host", guest.appending(path: "host.img"), "format=raw,readonly=on")
-            + drive("system", Self.directory.appending(path: "peti.qcow2"), writable)
+            + drive("system", Self.directory.appending(path: "koppi.qcow2"), writable)
             + drive("home", Self.directory.appending(path: "home.qcow2"), writable)
             + ["-netdev", "user,id=net", "-device", "virtio-net-pci,netdev=net,romfile=",
                "-device", "virtio-rng-pci", "-device", "virtio-serial-pci",

@@ -69,6 +69,15 @@ pub unsafe extern "C" fn pytty_app_warm_up(app: *mut PyTTYApp, scale: f32) {
     ));
 }
 
+/// Immediately compresses scrollback for every session (e.g. on an OS memory warning).
+///
+/// # Safety
+/// `app` is a live `PyTTYApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pytty_app_memory_pressure(app: *mut PyTTYApp) {
+    unsafe { self::app(app) }.ws.compress_scrollback_now();
+}
+
 /// Creates the app: loads the config file (`config_path`, or the platform default when
 /// NULL) and watches it for changes. Problems arrive as `PYTTY_EVENT_KIND_CONFIG_WARNING`
 /// events. Free with `pytty_app_free`.
@@ -96,12 +105,16 @@ pub unsafe extern "C" fn pytty_app_new(
         }
     });
     let mut helper_warning = install_ctty_helper();
+    #[cfg_attr(target_os = "ios", allow(unused_mut))]
     let (mut ws, startup_warnings) = Workspace::load(path, notifier);
-    // Programs outlive the app in `tyttyy` when installed, falling back to `pytty-ptyd`.
-    if let Some(daemon) = Workspace::find_process_daemon() {
-        ws.enable_process_daemon(daemon);
+    #[cfg(not(target_os = "ios"))]
+    {
+        // Programs outlive the app in `tyttyy` when installed, falling back to `pytty-ptyd`.
+        if let Some(daemon) = Workspace::find_process_daemon() {
+            ws.enable_process_daemon(daemon);
+        }
+        ws.enable_local_tyttyy();
     }
-    ws.enable_local_tyttyy();
     let startup_warnings = helper_warning
         .take()
         .into_iter()
@@ -335,6 +348,26 @@ pub unsafe extern "C" fn pytty_app_select_tab(app: *mut PyTTYApp, window: u64, t
     unsafe { self::app(app) }
         .ws
         .select_tab(WindowId::from_raw(window), TabId::from_raw(tab))
+}
+
+/// Sets the custom title of `tab`. NULL or an empty/whitespace-only string resets the
+/// tab to follow its focused pane's title again. Returns whether anything changed.
+///
+/// # Safety
+/// `app` is a live `PyTTYApp` (main thread); `title` is NULL or a valid string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pytty_app_set_tab_title(
+    app: *mut PyTTYApp,
+    tab: u64,
+    title: *const c_char,
+) -> bool {
+    let title = unsafe { read_str(title) }
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    unsafe { self::app(app) }
+        .ws
+        .set_tab_title(TabId::from_raw(tab), title)
 }
 
 /// Hold automatic tab ordering until the native tab drag ends or is cancelled.

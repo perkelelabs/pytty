@@ -42,6 +42,14 @@ step_gui() {
   # GitHub's own runners only: a self-hosted runner may be someone's Mac.
   if [[ ${CI:-} == true && ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]]; then
     export PYTTY_ALLOW_HOST_GUI=1
+    # The checks are for the VM: its shell is zsh (the bash of the runner prints a note about
+    # zsh first), and it has tmux.
+    sudo chsh -s /bin/zsh "$USER"
+    export SHELL=/bin/zsh
+    # The default prompt has the name of the runner, about 60 characters: the command line then
+    # wraps, and the checks that read it from the screen do not find it.
+    echo "PS1='%1~ %# '" >>~/.zshrc
+    command -v tmux >/dev/null || brew install --quiet tmux
   fi
   mkdir -p "$out"
   local tmp

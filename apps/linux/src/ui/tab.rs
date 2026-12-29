@@ -12,8 +12,8 @@ use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gtk::glib;
 use pytty_core::{
-    Axis, LayoutNode, LayoutNodeKind, LayoutRects, PaneId, Rect, SplitId, TabId, TabSnapshot,
-    WindowId,
+    Axis, Direction, LayoutNode, LayoutNodeKind, LayoutRects, PaneId, Rect, SplitId, TabId,
+    TabSnapshot, WindowId,
 };
 
 use super::app::with_ws;
@@ -39,6 +39,10 @@ mod imp {
         pub rects: RefCell<Option<LayoutRects>>,
         /// The window's find panel and the pane it searches (`set_find_panel`).
         pub find: RefCell<Option<(PaneId, gtk::Widget)>>,
+        pub title_bars: Cell<Option<bool>>,
+        pub last_multi: Cell<bool>,
+        /// Last applied tab indicator mark and attention state.
+        pub status_mark: RefCell<Option<(Option<crate::ui::pane_status::StatusMark>, bool)>>,
     }
 
     #[glib::object_subclass]
@@ -159,6 +163,21 @@ impl TabContent {
         self.imp().focused.get()
     }
 
+    /// The pane and its half that a drop of a tab at `at` takes ([`PaneView::drop_at`]).
+    pub fn drop_at(
+        &self,
+        at: Option<(TabId, f64, f64)>,
+        relative_to: &gtk::Widget,
+    ) -> Option<(PaneId, Direction)> {
+        let panes = self.imp().panes.borrow();
+        // Each pane gets the point: the one that the pointer left hides its light.
+        let hits: Vec<_> = panes
+            .values()
+            .filter_map(|pane| pane.drop_at(at, relative_to))
+            .collect();
+        hits.first().copied()
+    }
+
     pub fn terminals(&self) -> Vec<TerminalWidget> {
         self.imp()
             .panes
@@ -213,6 +232,45 @@ impl TabContent {
             .collect()
     }
 
+    pub fn is_reading(&self, pane: PaneId) -> bool {
+        self.imp()
+            .panes
+            .borrow()
+            .get(&pane)
+            .is_some_and(PaneView::is_reading)
+    }
+
+    pub fn focus_read(&self, pane: PaneId) {
+        if let Some(view) = self.imp().panes.borrow().get(&pane) {
+            view.focus_read();
+        }
+    }
+
+    pub fn notify_read_screen(&self, pane: PaneId) {
+        if let Some(view) = self.imp().panes.borrow().get(&pane) {
+            view.notify_read_screen();
+        }
+    }
+
+    pub fn set_reading(&self, pane: PaneId, agent: Option<pytty_read::Agent>) {
+        if let Some(view) = self.imp().panes.borrow().get(&pane) {
+            view.set_reading(agent);
+        }
+    }
+
+    pub fn all_read_views(&self) -> Vec<Rc<super::read_view::ReadView>> {
+        self.imp()
+            .panes
+            .borrow()
+            .values()
+            .filter_map(PaneView::read_view)
+            .collect()
+    }
+
+    pub fn pane_ids(&self) -> Vec<PaneId> {
+        self.imp().panes.borrow().keys().copied().collect()
+    }
+
     /// Title bar height (logical px) above `pane`'s terminal widget.
     pub fn pane_bar_height(&self, pane: PaneId) -> i32 {
         self.imp()
@@ -229,6 +287,28 @@ impl TabContent {
             .borrow()
             .values()
             .for_each(PaneView::refresh_title);
+    }
+
+    /// Updates a single pane's title bar.
+    pub fn refresh_title(&self, pane: PaneId) {
+        if let Some(view) = self.imp().panes.borrow().get(&pane) {
+            view.refresh_title();
+        }
+    }
+
+    /// Returns `true` and caches the new state when the tab indicator needs updating.
+    pub fn update_status_mark(
+        &self,
+        mark: Option<super::pane_status::StatusMark>,
+        needs_attention: bool,
+    ) -> bool {
+        let next = (mark, needs_attention);
+        let mut slot = self.imp().status_mark.borrow_mut();
+        if slot.as_ref() == Some(&next) {
+            return false;
+        }
+        *slot = Some(next);
+        true
     }
 
     /// Hands over the view of a pane that leaves this tab for the window's pinned place.
@@ -311,10 +391,12 @@ impl TabContent {
             }
         }
 
+        let mut dividers_changed = false;
         imp.dividers.borrow_mut().retain(|d| {
             let keep = splits.iter().any(|(id, _)| *id == d.split());
             if !keep {
                 d.detach();
+                dividers_changed = true;
             }
             keep
         });
@@ -331,6 +413,7 @@ impl TabContent {
                         .copied()
                 });
                 imp.dividers.borrow_mut().push(divider);
+                dividers_changed = true;
             }
         }
         // The find panel stays above new dividers.
@@ -338,9 +421,13 @@ impl TabContent {
             panel.insert_before(self, None::<&gtk::Widget>);
         }
 
-        imp.focused.set(Some(tab.focused));
+        let focus_changed = imp.focused.replace(Some(tab.focused)) != Some(tab.focused);
+        let title_bars_changed =
+            imp.title_bars.replace(Some(tab.title_bars)) != Some(tab.title_bars);
         let multi = multi || ids.len() > 1;
+        let multi_changed = imp.last_multi.replace(multi) != multi;
         let is_pinned = imp.pinned_window.get().is_some();
+        let mut pane_layout_changed = false;
         for (id, pane) in imp.panes.borrow().iter() {
             let collapsed = if is_pinned {
                 None
@@ -348,9 +435,19 @@ impl TabContent {
                 with_ws(|ws| ws.pane_collapsed(*id))
             };
             pane.set_active(!multi || *id == tab.focused);
-            pane.sync(tab.title_bars, collapsed);
+            if pane.sync(tab.title_bars, collapsed) {
+                pane_layout_changed = true;
+            }
         }
-        self.queue_allocate();
+        if changed
+            || dividers_changed
+            || focus_changed
+            || title_bars_changed
+            || multi_changed
+            || pane_layout_changed
+        {
+            self.queue_allocate();
+        }
         changed
     }
 }

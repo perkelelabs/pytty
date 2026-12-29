@@ -10,6 +10,9 @@ final class TerminalView: UIView, UIGestureRecognizerDelegate, UIEditMenuInterac
     private var surface: OpaquePointer?
     private let renderer: PaneRenderer
     private var hasLink = false
+    private var isRegistered = false
+    private var wasReading = false
+    private var surfaceTrimmed = false
     private var blinkTimer: Timer?
     private var blinkOn = true
     /// Control and Option of the key bar, for the next key.
@@ -26,14 +29,10 @@ final class TerminalView: UIView, UIGestureRecognizerDelegate, UIEditMenuInterac
     private var glideSpeed = 0.0
     private var autoscroll: Timer?
     private var pinchStep = 1.0
+    private var sentPreview: Bool?
     /// Shows the terminal and changes nothing for the program: it is next to the page of the user.
     var isPreview = false {
-        didSet {
-            readingShows()
-            guard isPreview != oldValue, let surface else { return }
-            pytty_surface_set_preview(surface, isPreview)
-            renderer.wake()
-        }
+        didSet { readingShows() }
     }
 
     override class var layerClass: AnyClass { CAMetalLayer.self }
@@ -86,11 +85,14 @@ final class TerminalView: UIView, UIGestureRecognizerDelegate, UIEditMenuInterac
     /// The pane closed: frees the renderer.
     func teardown() {
         NotifyRouter.shared.unregister(pane: pane)
+        isRegistered = false
         reading?.close()
         reading = nil
         isClosed = true
         renderer.detach(freeing: surface, layer: layer)
         surface = nil
+        sentPreview = nil
+        surfaceTrimmed = false
         blinkTimer?.invalidate()
         autoscroll?.invalidate()
         scrollGlide?.invalidate()
@@ -151,10 +153,48 @@ final class TerminalView: UIView, UIGestureRecognizerDelegate, UIEditMenuInterac
 
     private func readingShows() {
         reading?.isHidden = reading?.isSure == false
-        reading?.isLive = !isPreview
+        // Also the pages next to that of the user: a swipe shows them at once.
+        reading?.isLive = true
+        reading?.isInFront = !isPreview
         reading?.accessibilityElementsHidden = isPreview
-        isAccessibilityElement = !isPreview && !isReading
+        let nowReading = isReading
+        isAccessibilityElement = !isPreview && !nowReading
         accessibilityElementsHidden = !isAccessibilityElement
+        if nowReading != wasReading {
+            wasReading = nowReading
+            if nowReading {
+                if isRegistered {
+                    NotifyRouter.shared.unregister(pane: pane)
+                    isRegistered = false
+                }
+                if let surface, !surfaceTrimmed {
+                    surfaceTrimmed = true
+                    renderer.setSurface(nil)
+                    pytty_surface_trim(surface)
+                }
+            } else {
+                if hasLink, !isRegistered, !isClosed {
+                    NotifyRouter.shared.register(renderer, pane: pane)
+                    isRegistered = true
+                }
+                setNeedsLayout()
+                if let surface, UIApplication.shared.applicationState != .background {
+                    surfaceTrimmed = false
+                    renderer.setSurface(surface)
+                    redraw()
+                }
+            }
+        }
+        syncPreview()
+    }
+
+    /// Conversation mode covers the terminal, so keep the remote PTY at the desktop size.
+    private func syncPreview() {
+        let preview = isPreview || isReading
+        guard let surface, sentPreview != preview else { return }
+        sentPreview = preview
+        pytty_surface_set_preview(surface, preview)
+        renderer.wake()
     }
 
     // MARK: Surface
@@ -165,7 +205,10 @@ final class TerminalView: UIView, UIGestureRecognizerDelegate, UIEditMenuInterac
         if !hasLink {
             hasLink = true
             renderer.attach(CADisplayLink(target: renderer, selector: #selector(PaneRenderer.tick(_:))))
+        }
+        if !isReading, !isRegistered, !isClosed {
             NotifyRouter.shared.register(renderer, pane: pane)
+            isRegistered = true
         }
         setNeedsLayout()
         redraw()
@@ -174,6 +217,14 @@ final class TerminalView: UIView, UIGestureRecognizerDelegate, UIEditMenuInterac
     override func layoutSubviews() {
         super.layoutSubviews()
         guard window != nil, bounds.width >= 1, bounds.height >= 1 else { return }
+        if isReading {
+            if let surface, !surfaceTrimmed {
+                surfaceTrimmed = true
+                renderer.setSurface(nil)
+                pytty_surface_trim(surface)
+            }
+            return
+        }
         metalLayer.contentsScale = scale
         let width = UInt32((bounds.width * scale).rounded()), height = UInt32((bounds.height * scale).rounded())
         if let surface {
@@ -181,32 +232,64 @@ final class TerminalView: UIView, UIGestureRecognizerDelegate, UIEditMenuInterac
         } else {
             surface = pytty_surface_new(core.handle, pane, Unmanaged.passUnretained(metalLayer).toOpaque(),
                                         width, height, Float(scale))
-            if let surface { pytty_surface_set_preview(surface, isPreview) }
+            sentPreview = nil
+            surfaceTrimmed = false
+            syncPreview()
             if UIApplication.shared.applicationState != .background { renderer.setSurface(surface) }
         }
         renderer.wake()
     }
 
     /// iOS lets no app use the GPU in the background, where the machine runs on.
-    @objc private func stopDrawing() { renderer.setSurface(nil) }
+    @objc private func stopDrawing() {
+        renderer.setSurface(nil)
+        if let surface {
+            surfaceTrimmed = true
+            pytty_surface_trim(surface)
+        }
+    }
 
     @objc private func startDrawing() {
-        guard let surface else { return }
+        guard !isReading, let surface else { return }
+        surfaceTrimmed = false
         renderer.setSurface(surface)
         redraw()
+    }
+
+    /// Frees spare GPU buffers and cached render state under memory pressure.
+    func trimMemory() {
+        renderer.setSurface(nil)
+        if let surface {
+            surfaceTrimmed = true
+            pytty_surface_trim(surface)
+            if !isReading, !isPreview, window != nil, UIApplication.shared.applicationState != .background {
+                surfaceTrimmed = false
+                renderer.setSurface(surface)
+                redraw()
+            }
+        }
     }
 
     func reloadFont() {
         guard let surface else { return }
         pytty_surface_reload_font(surface, core.handle, pane)
-        renderer.wake()
+        if !isReading { renderer.wake() }
     }
 
     /// The view was not on the screen: its last frame can be old.
     func redraw() {
-        guard let surface else { return }
+        guard !isReading, let surface else { return }
         pytty_surface_redraw(surface)
         renderer.wake()
+    }
+
+    /// Refreshes the visible terminal or conversation after returning from background.
+    func resumedFromBackground(reopen: Bool) {
+        if isReading {
+            reading?.resumedFromBackground(reopen: reopen)
+        } else {
+            redraw()
+        }
     }
 
     func outputDidChange() {
@@ -244,7 +327,7 @@ final class TerminalView: UIView, UIGestureRecognizerDelegate, UIEditMenuInterac
 
     /// Not under the settings: the keyboard would cover them.
     override var canBecomeFirstResponder: Bool { window?.rootViewController?.presentedViewController == nil }
-    override var inputAccessoryView: UIView? { KeyBar.shared }
+    override var inputAccessoryView: UIView? { KeyBar.sharedIfReady }
 
     /// The user closed the keyboard: other terminals do not open it.
     private static var isKeyboardClosed = false
@@ -263,9 +346,16 @@ final class TerminalView: UIView, UIGestureRecognizerDelegate, UIEditMenuInterac
 
     func tookKeyboard() {
         Self.isKeyboardClosed = false
+        let created = !KeyBar.isReady
         KeyBar.shared.terminal = self
         KeyBar.shared.show(mods: latched)
-        focus()
+        // iOS gives the keyboard back to this view when a popover closes, also after the choice of
+        // another tab in it.
+        if AppModel.shared.activeTab?.pane == pane { focus() }
+        if created {
+            // Re-attach once after iOS 27's first UIInputView.init re-entry skipped it.
+            DispatchQueue.main.async { [weak self] in self?.reloadInputViews() }
+        }
     }
 
     func focus() { pytty_app_focus_pane(core.handle, pane) }
@@ -337,6 +427,11 @@ final class TerminalView: UIView, UIGestureRecognizerDelegate, UIEditMenuInterac
     /// A key with the modifiers that wait for it.
     func tap(_ code: UInt16, mods: UInt16 = 0, text: String? = nil, unshifted: Character? = nil) {
         let mods = mods | latched
+        // Option Return is a new line in the prompt of an agent, which goes on.
+        if code == Key.enter, mods == 0, Preferences.closesKeyboard {
+            // Later: iOS is in the middle of its own key.
+            DispatchQueue.main.async { [weak self] in _ = self?.resignFirstResponder() }
+        }
         if latched != 0 {
             latched = 0
             showMods()
@@ -440,9 +535,9 @@ final class TerminalView: UIView, UIGestureRecognizerDelegate, UIEditMenuInterac
     }
 
     @discardableResult
-    private func mouse(_ action: PyTTYMouseAction, at location: CGPoint) -> PyTTYMouseOutcome {
+    private func mouse(_ action: PyTTYMouseAction, button: PyTTYMouseButton = PY_TTY_MOUSE_BUTTON_LEFT, at location: CGPoint) -> PyTTYMouseOutcome {
         let p = point(location)
-        var event = PyTTYMouseEvent(action: action, button: PY_TTY_MOUSE_BUTTON_LEFT, mods: 0, x: p.x, y: p.y)
+        var event = PyTTYMouseEvent(action: action, button: button, mods: 0, x: p.x, y: p.y)
         let outcome = pytty_app_mouse(core.handle, pane, &event)
         renderer.wake()
         return outcome
@@ -469,6 +564,7 @@ final class TerminalView: UIView, UIGestureRecognizerDelegate, UIEditMenuInterac
         let location = tap.location(in: self)
         let p = point(location)
         for p in around(p) where pytty_app_open_link(core.handle, pane, p.x, p.y) { return core.poll() }
+        if !isReading { focus() }
         if !isFirstResponder { _ = becomeFirstResponder() }
         mouse(PY_TTY_MOUSE_ACTION_PRESS, at: location)
         mouse(PY_TTY_MOUSE_ACTION_RELEASE, at: location)
@@ -482,7 +578,15 @@ final class TerminalView: UIView, UIGestureRecognizerDelegate, UIEditMenuInterac
     }
 
     @objc private func panned(_ pan: UIPanGestureRecognizer) {
-        if pan.state == .began { stopGlide() }
+        // The finger pulls the keyboard down with it.
+        if hasKeyboard, pan.state == .changed, pan.location(in: self).y > bounds.height + 12, pan.velocity(in: self).y > 0 {
+            hideKeyboard(byUser: true)
+        }
+        if pan.state == .began {
+            stopGlide()
+            // A program that scrolls itself wants to know where.
+            mouse(PY_TTY_MOUSE_ACTION_MOTION, button: PY_TTY_MOUSE_BUTTON_NONE, at: pan.location(in: self))
+        }
         guard let cell = metrics.map({ Double($0.cell_height) / scale }) else { return }
         switch pan.state {
         case .changed:
