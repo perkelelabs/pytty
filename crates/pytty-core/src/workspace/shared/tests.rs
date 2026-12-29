@@ -6,7 +6,7 @@ use std::io;
 use std::net::SocketAddr;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::AtomicUsize;
 
 use super::*;
 use crate::action::{Action, Direction};
@@ -524,6 +524,42 @@ fn each_can_start_again() {
     assert_eq!(x.all(), all);
     let running = |name| world.machine(name).running().len();
     assert_eq!((running("x"), running("main")), (3, 1));
+}
+
+/// The Windows app polls while it destroys its windows, after the save of the quit.
+#[test]
+fn a_poll_after_the_save_of_a_quit_closes_nothing() {
+    let Some(world) = World::new(&["x", "main"]) else {
+        return;
+    };
+    let mut x = world.start("x", &["main"]);
+    let mut main = world.start("main", &[]);
+    settle(&mut [&mut x, &mut main], "the same tabs", 2);
+    let running = [
+        world.machine("x").running(),
+        world.machine("main").running(),
+    ];
+    let before = main.all();
+
+    x.ws.save_to(Some(&x.dir)).unwrap();
+    x.ws.save_to(Some(&x.dir)).unwrap();
+    let until = Instant::now() + SOON;
+    while Instant::now() < until {
+        x.ws.poll_events();
+        main.ws.poll_events();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let window = x.window();
+    x.ws.close_window(window);
+    x.ws.poll_events();
+    drop(x);
+
+    // Also when it starts again: it ends what it has closed itself.
+    let mut x = world.start_waiting("x", &["main"]);
+    settle(&mut [&mut x, &mut main], "the same tabs again", 2);
+    assert_eq!(main.all(), before);
+    assert_eq!(world.machine("x").running(), running[0]);
+    assert_eq!(world.machine("main").running(), running[1]);
 }
 
 /// The lid of x closes. Its tabs stay on main, also after a restart, and what main closes ends

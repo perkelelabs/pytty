@@ -467,6 +467,10 @@ core:new_space
 wait:0.4
 until:prompt
 sidebarinfo:$tmp/ss-after-new.txt
+sidebarnewspace
+wait:0.4
+until:prompt
+sidebar:$tmp/ss-plus.txt
 type:printf '\033]0;claude-a\007'; $tmp/ag/claude 600
 enter
 until:agents:1
@@ -505,6 +509,10 @@ STEPS
     || fail "sidebar-button: toggle_sidebar off did not release button: $(cat "$tmp/ss-off.txt")"
   grep -qx 'showSpaces shown pressed true axLabel Show Spaces toolTip Hide Spaces' "$tmp/ss-after-new.txt" \
     || fail "sidebar-button: New Space did not reopen hidden sidebar: $(cat "$tmp/ss-after-new.txt")"
+  grep -qx 'newSpace axLabel New Space toolTip New Space' "$tmp/ss-after-new.txt" \
+    || fail "sidebar-button: the + of the spaces heading: $(cat "$tmp/ss-after-new.txt")"
+  [[ $(grep -cE '^[0-9]+ \| ' "$tmp/ss-plus.txt") -eq 4 ]] \
+    || fail "sidebar-button: the + of the spaces heading made no space: $(cat "$tmp/ss-plus.txt")"
   grep -qx 'showSpaces none' "$tmp/ss-hotkey.txt" \
     || fail "sidebar-button: hotkey panel has Show Spaces button: $(cat "$tmp/ss-hotkey.txt")"
   grep -qx 'sort grouped axLabel Order of agents axValue grouped toolTip Order of agents: grouped' "$tmp/ss-after-new.txt" \

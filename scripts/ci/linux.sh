@@ -12,7 +12,7 @@
 # On GitHub Actions `image` pulls the image from GHCR, tagged with its Dockerfile's hash (built
 # and pushed when that tag is missing), and binds scripts/linux.sh's volumes to directories
 # the workflow caches. Locally it builds the image, as scripts/linux.sh would (with
-# PYTTY_EXTRA_CA_CERTS too).
+# SSL_CERT_FILE too).
 set -euo pipefail
 # shellcheck source=scripts/ci/lib.sh
 source "$(dirname "$0")/lib.sh"

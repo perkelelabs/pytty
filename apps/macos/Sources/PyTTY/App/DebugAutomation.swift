@@ -983,6 +983,9 @@ enum DebugAutomation {
             var out = "bg \(bgHex) alpha \(alpha)\n"
             out += "font \(fontName) \(fontSize)\n"
             out += "sort \(sort?.label ?? "-") axLabel \(sort?.accessibilityLabel() ?? "-") axValue \((sort?.accessibilityValue() as? String) ?? "-") toolTip \(sort?.toolTip ?? "-")\n"
+            if let btn = sidebar?.newSpaceButton {
+                out += "newSpace axLabel \(btn.accessibilityLabel() ?? "-") toolTip \(btn.toolTip ?? "-")\n"
+            }
             out += "divider y \(Int((sidebar?.dividerY ?? 0).rounded())) share \(share) spaces \(sp.0)/\(sp.1) agents \(ag.0)/\(ag.1)\n"
             if let btn, btn.window != nil {
                 out += "showSpaces shown pressed \(btn.state == .on) axLabel \(btn.accessibilityLabel() ?? "-") toolTip \(btn.toolTip ?? "-")\n"
@@ -1017,6 +1020,11 @@ enum DebugAutomation {
                     + " | symRect \(rect(info.symbolFrame))\n"
             }
             try? out.write(toFile: arg, atomically: true, encoding: .utf8)
+        case "sidebarnewspace":
+            if let btn = focusedGroup?.sidebar.newSpaceButton {
+                sendMouse(.leftMouseDown, to: btn, at: NSPoint(x: btn.bounds.midX, y: btn.bounds.midY))
+                sendMouse(.leftMouseUp, to: btn, at: NSPoint(x: btn.bounds.midX, y: btn.bounds.midY))
+            }
         case "sidebarsort":
             if let btn = focusedGroup?.sidebar.sortButton {
                 sendMouse(.leftMouseDown, to: btn, at: NSPoint(x: btn.bounds.midX, y: btn.bounds.midY))

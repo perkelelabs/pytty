@@ -19,6 +19,8 @@ final class SidebarView: NSView {
     var onMove: ((Int, Int) -> Void)?
     /// The context menu of space row `index`, built at the click.
     var menuOfRow: ((Int) -> NSMenu?)?
+    /// A click on the `+` at the right of the `spaces` heading.
+    var onNewSpace: (() -> Void)?
     /// A click on the sort label at the right of the `agents` heading.
     var onToggleSort: (() -> Void)?
     /// The menu of the row of this pane in the agents list.
@@ -36,6 +38,7 @@ final class SidebarView: NSView {
     private let machinesDoc = SidebarListDocument(label: "Machines")
 
     private let spacesHeading = SidebarView.makeHeading("spaces")
+    let newSpaceButton = SidebarHeadingButton(text: "+", name: "New Space", toolTip: "New Space")
     private let spacesScroll = SidebarView.makeScrollView()
     private let spacesDoc = SidebarListDocument(label: "Spaces")
 
@@ -44,7 +47,8 @@ final class SidebarView: NSView {
 
     let agentsHeader = FlippedView()
     let agentsHeading = SidebarView.makeHeading("agents")
-    let sortButton = SidebarSortButton()
+    let sortButton = SidebarSortButton(
+        text: "grouped", name: "Order of agents", toolTip: "Order of agents: grouped")
     private let agentsScroll = SidebarView.makeScrollView()
     private let agentsDoc = SidebarListDocument(label: "Agents")
     private let tierDivider = NonInteractiveView()
@@ -123,6 +127,7 @@ final class SidebarView: NSView {
         noAgents.setAccessibilityRole(.staticText)
         agentsDoc.addSubview(noAgents)
 
+        newSpaceButton.onPress = { [weak self] in self?.onNewSpace?() }
         sortButton.onPress = { [weak self] in self?.onToggleSort?() }
         agentsHeader.addSubview(agentsHeading)
         agentsHeader.addSubview(sortButton)
@@ -138,7 +143,7 @@ final class SidebarView: NSView {
         }
         dividerGrip.onDoubleClick = { [weak self] in self?.onResetDivider?() }
 
-        for view in [machinesHeading, machinesScroll, spacesHeading, spacesScroll, dividerLine,
+        for view in [machinesHeading, machinesScroll, spacesHeading, newSpaceButton, spacesScroll, dividerLine,
                      agentsHeader, agentsScroll, dividerGrip] {
             addSubview(view)
         }
@@ -177,6 +182,7 @@ final class SidebarView: NSView {
         agentsHeading.textColor = look.dim
         noAgents.font = look.font
         noAgents.textColor = look.dim
+        newSpaceButton.applyLook(look)
         sortButton.applyLook(look)
         dividerLine.layer?.backgroundColor = look.divider.cgColor
         tierDivider.layer?.backgroundColor = look.tierDivider.cgColor
@@ -323,8 +329,13 @@ final class SidebarView: NSView {
         dividerY = divY
 
         let topHeadingH = min(headingH, max(0, divY - machinesH))
-        spacesHeading.frame = NSRect(x: inset, y: machinesH + Self.headingTop, width: max(0, w - inset * 2),
-                                     height: max(0, topHeadingH - Self.headingTop - Self.headingBottom))
+        let spacesTextH = max(0, topHeadingH - Self.headingTop - Self.headingBottom)
+        // Wider than the "+", which stays at the right edge like the sort label.
+        let newSpaceW = min(max(ceil(newSpaceButton.naturalWidth), lineH * 1.5), max(0, w - inset * 2))
+        spacesHeading.frame = NSRect(x: inset, y: machinesH + Self.headingTop,
+                                     width: max(0, w - inset * 2 - newSpaceW), height: spacesTextH)
+        newSpaceButton.frame = NSRect(x: w - inset - newSpaceW, y: machinesH + Self.headingTop,
+                                      width: newSpaceW, height: spacesTextH)
         spacesScroll.frame = NSRect(x: 0, y: machinesH + topHeadingH, width: w,
                                     height: max(0, divY - machinesH - topHeadingH))
         layoutDocument(spacesDoc, rows: rows, width: w, placeholder: nil, isPriority: false, tierDivider: nil)
@@ -1130,29 +1141,23 @@ private final class SidebarDragImage: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
-/// Flat borderless button showing the agents sort order (`grouped` or `priority`) on the
-/// right of the `agents` heading. Fixed accessibility name `"Order of agents"`, value set to
-/// the order label, tooltip `"Order of agents: <label>"`. Never takes keyboard focus.
-final class SidebarSortButton: NSView {
+/// A text at the right of a heading of the sidebar that is a button.
+class SidebarHeadingButton: NSView {
     var onPress: (() -> Void)?
-    var label: String = "grouped" {
-        didSet {
-            textField.stringValue = label
-            toolTip = "Order of agents: \(label)"
-            needsLayout = true
-        }
-    }
+    fileprivate let textField: NSTextField
+    private let name: String
 
-    private let textField = NSTextField(labelWithString: "grouped")
-
-    override init(frame: NSRect) {
-        super.init(frame: frame)
+    /// `name` is the accessibility label.
+    init(text: String, name: String, toolTip: String) {
+        self.name = name
+        textField = NSTextField(labelWithString: text)
+        super.init(frame: .zero)
+        self.toolTip = toolTip
         textField.usesSingleLineMode = true
         textField.lineBreakMode = .byTruncatingTail
         textField.alignment = .right
         textField.setAccessibilityElement(false)
         addSubview(textField)
-        toolTip = "Order of agents: grouped"
     }
 
     @available(*, unavailable)
@@ -1189,14 +1194,29 @@ final class SidebarSortButton: NSView {
 
     override func isAccessibilityElement() -> Bool { true }
     override func accessibilityRole() -> NSAccessibility.Role? { .button }
-    override func accessibilityLabel() -> String? { "Order of agents" }
-    override func accessibilityValue() -> Any? { label }
+    override func accessibilityLabel() -> String? { name }
     override func accessibilityHelp() -> String? { toolTip }
 
     override func accessibilityPerformPress() -> Bool {
         onPress?()
         return true
     }
+}
+
+/// Flat borderless button showing the agents sort order (`grouped` or `priority`) on the
+/// right of the `agents` heading. Fixed accessibility name `"Order of agents"`, value set to
+/// the order label, tooltip `"Order of agents: <label>"`. Never takes keyboard focus.
+final class SidebarSortButton: SidebarHeadingButton {
+    var label: String {
+        get { textField.stringValue }
+        set {
+            textField.stringValue = newValue
+            toolTip = "Order of agents: \(newValue)"
+            needsLayout = true
+        }
+    }
+
+    override func accessibilityValue() -> Any? { label }
 }
 
 /// Grab area over the horizontal divider between the spaces and agents lists (the 1 pt line
