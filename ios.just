@@ -9,7 +9,7 @@ set positional-arguments
 guest:
     apps/ios/guest/build.sh
 
-# Make the system that the app downloads from `peti image export` (docs/ios.md)
+# Make the system that the app downloads from `koppi image export` (docs/ios.md)
 system tar folder=".":
     apps/ios/guest/system-image.sh "$@"
 

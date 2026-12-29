@@ -13,12 +13,14 @@ use super::{Config, ConfigDiagnostic, expand_home};
 use crate::editors::command_program;
 
 choice! {
-    /// The kind of link that a rule is for. Each link has one kind.
+    /// The kind of link that a rule is for. Each link has one kind, but a rule for
+    /// `Executable` is for the links of the kind `File` that this user can run.
     pub enum LinkKind {
         Web => "web", "Web address";
         Folder => "folder", "Folder";
         Image => "image", "Image";
         FileLine => "file_line", "File with a line number";
+        Executable => "executable", "Executable file";
         File => "file", "Other file";
     }
 }
@@ -64,11 +66,12 @@ pub struct LinkOpenConfig {
 }
 
 impl LinkKind {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Web,
         Self::Folder,
         Self::Image,
         Self::FileLine,
+        Self::Executable,
         Self::File,
     ];
 
@@ -103,6 +106,9 @@ pub enum OpenItem<'a> {
         line: Option<u32>,
         column: Option<u32>,
         directory: bool,
+        /// The user can run the file ([`pytty_pty::is_executable`]). Only the rules for
+        /// executable files read it ([`Config::opens_executables`]).
+        executable: bool,
     },
 }
 
@@ -353,7 +359,16 @@ impl OpenRule {
     }
 
     fn matches(&self, kind: LinkKind, item: &OpenItem) -> bool {
-        self.kind == kind
+        let runs = self.kind == LinkKind::Executable
+            && kind == LinkKind::File
+            && matches!(
+                item,
+                OpenItem::File {
+                    executable: true,
+                    ..
+                }
+            );
+        (self.kind == kind || runs)
             && self
                 .pattern
                 .as_ref()
@@ -519,7 +534,7 @@ impl Config {
         let default = match kind {
             LinkKind::Web | LinkKind::Image => Opener::System,
             LinkKind::Folder => Opener::FileManager,
-            LinkKind::FileLine | LinkKind::File => Opener::Editor,
+            LinkKind::FileLine | LinkKind::Executable | LinkKind::File => Opener::Editor,
         };
         let opener = rules
             .iter()
@@ -566,6 +581,12 @@ impl Config {
             // The check of the rules lets no web address go to the editor.
             (Opener::Editor, OpenItem::Address(_)) => OpenWith::System,
         }
+    }
+
+    /// Whether a rule is for executable files: only then a click must find out if a file is one.
+    pub(crate) fn opens_executables(&self) -> bool {
+        let rules = &self.source.open(self).rules;
+        rules.iter().any(|rule| rule.kind == LinkKind::Executable)
     }
 
     pub(crate) fn link_open_diagnostics(&self) -> Vec<ConfigDiagnostic> {

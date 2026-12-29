@@ -57,7 +57,7 @@ Configuration** uses `editor` and no rule.
 | Field | Value |
 |---|---|
 | `name` | A name for the rule (optional) |
-| `kind` | `web` (default), `folder`, `image`, `file_line` or `file`. Each link has one kind |
+| `kind` | `web` (default), `folder`, `image`, `file_line`, `executable` or `file`. Each link has one kind; an executable file is also a `file` |
 | `pattern` | The links of the kind that the rule is for; unset: all |
 | `open` | `program` (default), `window` (the program in a new pytty window), `tab` (the program in a new pytty tab), `split_right` (a split pane to the right), `split_down` (a split pane below), `editor`, `file_manager` or `system` (the default application) |
 | `program` | For `program`, `window`, `tab`, `split_right` and `split_down`: the command |
@@ -69,6 +69,7 @@ Configuration** uses `editor` and no rule.
 | `folder` | Folders | The file manager |
 | `image` | Files with the extension png, jpg, jpeg, gif, webp, svg, bmp, tif, tiff, avif, heic, ico or jxl | The default application |
 | `file_line` | Files with a line (`src/main.rs:12`), also images | `editor`, else the default application |
+| `executable` | Files without a line that you can run, also without an extension. `env {path}` as the command runs the file itself | As `file` |
 | `file` | All other files | `editor`, else the default application |
 
 Patterns are globs: `*`, `?`, `[ab]`, `{a,b}`.
@@ -322,8 +323,8 @@ the sidebar:
 ```toml
 [[hosts]]
 name = \"main\"
-transport = [\"peti\", \"connect\", \"main\"]
-move_command = [\"peti-sync\", \"move\"]
+transport = [\"koppi\", \"connect\", \"main\"]
+move_command = [\"koppi-sync\", \"move\"]
 ```
 
 | Key | Default | Meaning |
@@ -353,6 +354,7 @@ the other machine, and says how each one continues there. It gets one JSON objec
 
 - `from` and `to` are names of `[[hosts]]`, and `null` is this computer. Between two other machines,
   pytty uses the command of `to`.
+- Without a command here, another pytty of the [cluster](cluster.md#moves) that has one does the move.
 - `pid` is the first process of the pane, on the machine of the pane, or `null` when it ended. `session` is its `tyttyy`
   session or `null`. `cwd` can be `null`. `command` is empty when only a shell runs, and always for a
   pane of another machine.

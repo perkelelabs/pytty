@@ -340,6 +340,17 @@ pub fn find_program(command: &Command) -> Result<PathBuf, ProgramError> {
     sys::find_program(command)
 }
 
+/// Whether this user can run the file at `path`, which must be absolute. It waits as
+/// [`path_kind`] does, and is false without an answer.
+pub fn is_executable(path: &Path) -> bool {
+    let command = Command::new(path);
+    #[cfg(target_os = "linux")]
+    if let Some(found) = flatpak::is_executable(&command) {
+        return found;
+    }
+    sys::find_program(&command).is_ok()
+}
+
 /// What is at a path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PathKind {
@@ -389,6 +400,35 @@ pub fn list_dir(path: &Path) -> io::Result<Vec<(OsString, PathKind)>> {
         return list;
     }
     list_dir_local(path)
+}
+
+/// The content of the file at `path` (absolute) as the programs in the terminals see it:
+/// inside a Flatpak sandbox the host agent reads it. Only of a regular file, and an error when
+/// it has more than `max` bytes. It waits for the disk (and the agent) as long as they take:
+/// call it on a worker thread.
+pub fn read_file(path: &Path, max: usize) -> io::Result<Vec<u8>> {
+    #[cfg(target_os = "linux")]
+    if let Some(content) = flatpak::read_file(path, max) {
+        return content;
+    }
+    read_file_local(path, max)
+}
+
+/// [`read_file`] as this process sees the file.
+pub(crate) fn read_file_local(path: &Path, max: usize) -> io::Result<Vec<u8>> {
+    // Before the open: an open of a FIFO waits for a writer.
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(io::Error::other("not a regular file"));
+    }
+    let mut content = Vec::new();
+    let limit = u64::try_from(max).unwrap_or(u64::MAX).saturating_add(1);
+    std::fs::File::open(path)?
+        .take(limit)
+        .read_to_end(&mut content)?;
+    if content.len() > max {
+        return Err(io::ErrorKind::FileTooLarge.into());
+    }
+    Ok(content)
 }
 
 /// [`list_dir`] as this process sees the folder.

@@ -4089,7 +4089,9 @@ impl Window {
                 Some(LRESULT(0))
             }
             WM_GETOBJECT if lp.0 as i32 == UiaRootObjectId => {
-                let provider = self.uia.borrow().clone().unwrap_or_else(|| {
+                // A statement of its own: the borrow must end before the closure stores the provider.
+                let known = self.uia.borrow().clone();
+                let provider = known.unwrap_or_else(|| {
                     let provider = uia::TerminalProvider::create(hwnd, self);
                     *self.uia.borrow_mut() = Some(provider.clone());
                     provider

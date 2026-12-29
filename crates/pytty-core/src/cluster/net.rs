@@ -44,6 +44,39 @@ pub(crate) struct Member {
     pub seen: u64,
 }
 
+/// A member asks another one to move the programs of a tab to `machine`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct MoveAsk {
+    /// The number of the question, for the answer.
+    pub number: u64,
+    /// The shared id of the tab.
+    pub tab: String,
+    /// The shared name of the machine.
+    pub machine: String,
+    /// The shared id of the space there.
+    #[serde(default)]
+    pub space: Option<String>,
+}
+
+/// The move that a member asked for ended.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct MoveAnswer {
+    pub number: u64,
+    /// The shared id of the space that has the tab now.
+    #[serde(default)]
+    pub space: Option<String>,
+    /// Why the tab did not move, for people.
+    #[serde(default)]
+    pub failed: Option<String>,
+}
+
+/// What members say to one other member about moves.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum MoveNote {
+    Ask(MoveAsk),
+    Answer(MoveAnswer),
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 enum Message {
@@ -64,6 +97,12 @@ enum Message {
     Members {
         members: Vec<Member>,
     },
+    /// The machines that this member can move programs to and from.
+    Movers {
+        machines: Vec<String>,
+    },
+    Move(MoveAsk),
+    Moved(MoveAnswer),
     Ping,
     #[serde(other)]
     Unknown,
@@ -88,6 +127,8 @@ pub(crate) struct Settings {
     pub peers: Vec<String>,
     /// The address of this device, when the app knows it.
     pub address: Option<String>,
+    /// The machines with a move command.
+    pub movers: Vec<String>,
 }
 
 pub(crate) struct Inner {
@@ -114,6 +155,8 @@ pub(crate) struct Inner {
     stopped: bool,
     /// Forget the waits after failed attempts.
     dial_now: bool,
+    /// Questions and answers for the workspace, with the member that sent them.
+    notes: Vec<(String, MoveNote)>,
 }
 
 struct Link {
@@ -121,6 +164,8 @@ struct Link {
     dialed: bool,
     out: Arc<Outbox>,
     stream: TcpStream,
+    /// The machines that the member can move programs to and from.
+    movers: Vec<String>,
 }
 
 #[derive(Default)]
@@ -135,12 +180,19 @@ struct Waiting {
     full: bool,
     state: State,
     members: Vec<Member>,
+    movers: Option<Vec<String>>,
+    notes: Vec<MoveNote>,
     closed: bool,
 }
 
 impl Outbox {
     fn put(&self, state: State) {
         self.waiting.lock().state.merge(state);
+        self.changed.notify_all();
+    }
+
+    fn put_movers(&self, movers: Vec<String>) {
+        self.waiting.lock().movers = Some(movers);
         self.changed.notify_all();
     }
 
@@ -221,6 +273,7 @@ impl Node {
                 next_link: 0,
                 stopped: false,
                 dial_now: false,
+                notes: Vec::new(),
                 settings,
             }),
             changed: Condvar::new(),
@@ -247,6 +300,11 @@ impl Node {
         if inner.settings.name != settings.name {
             // The others learn the name from a new `hello`.
             inner.close_links();
+        }
+        if inner.settings.movers != settings.movers {
+            for link in inner.links.values() {
+                link.out.put_movers(settings.movers.clone());
+            }
         }
         inner.settings = settings;
         drop(inner);
@@ -283,6 +341,48 @@ impl Node {
         members
             .map(|member| (member.clone(), inner.links.contains_key(&member.id)))
             .collect()
+    }
+
+    /// The connected member that can move programs from `from` to `to` (shared names), and the
+    /// number of the connection with it.
+    pub fn mover(&self, from: &str, to: &str) -> Option<(String, u64)> {
+        let inner = self.shared.inner.lock();
+        let mut can: Vec<_> = (inner.links.iter())
+            .filter(|(id, link)| {
+                let name = inner.members.get(*id).map(|member| &*member.name);
+                let has = |machine: &str| link.movers.iter().any(|m| m == machine);
+                has(to) || (has(from) && name == Some(to))
+            })
+            .map(|(id, link)| {
+                // The machine of the programs itself knows them best.
+                let name = inner.members.get(id).map(|member| &*member.name);
+                (name != Some(from), id.clone(), link.number)
+            })
+            .collect();
+        can.sort();
+        can.into_iter().next().map(|(_, id, number)| (id, number))
+    }
+
+    /// The number of the connection with `member`.
+    pub fn link(&self, member: &str) -> Option<u64> {
+        let inner = self.shared.inner.lock();
+        inner.links.get(member).map(|link| link.number)
+    }
+
+    /// Send `note` to `member`; `false` when it is not connected.
+    pub fn tell(&self, member: &str, note: MoveNote) -> bool {
+        let inner = self.shared.inner.lock();
+        let Some(link) = inner.links.get(member) else {
+            return false;
+        };
+        link.out.waiting.lock().notes.push(note);
+        link.out.changed.notify_all();
+        true
+    }
+
+    /// The questions and answers that came since the last call.
+    pub fn take_notes(&self) -> Vec<(String, MoveNote)> {
+        std::mem::take(&mut self.shared.inner.lock().notes)
     }
 
     /// Why this member is not connected with others, for people.
@@ -805,12 +905,18 @@ impl Shared {
         inner.learn(vec![member], Some(id));
         inner.next_link += 1;
         let number = inner.next_link;
-        out.waiting.lock().full = true;
+        {
+            let mut waiting = out.waiting.lock();
+            waiting.full = true;
+            let movers = &inner.settings.movers;
+            waiting.movers = (!movers.is_empty()).then(|| movers.clone());
+        }
         let link = Link {
             number,
             dialed,
             out: out.clone(),
             stream: stream.try_clone()?,
+            movers: Vec::new(),
         };
         if let Some(old) = inner.links.insert(id.to_owned(), link) {
             old.close();
@@ -830,6 +936,22 @@ impl Shared {
                     self.inner.lock().learn(members, Some(id));
                     self.changed.notify_all();
                     (self.wake)();
+                    continue;
+                }
+                Message::Movers { machines } => {
+                    let mut inner = self.inner.lock();
+                    let link = inner.links.get_mut(id);
+                    if let Some(link) = link.filter(|link| link.number == number) {
+                        link.movers = machines;
+                    }
+                    continue;
+                }
+                Message::Move(ask) => {
+                    self.note(id, MoveNote::Ask(ask));
+                    continue;
+                }
+                Message::Moved(answer) => {
+                    self.note(id, MoveNote::Answer(answer));
                     continue;
                 }
                 Message::Hello { .. } | Message::Ping | Message::Unknown => continue,
@@ -853,6 +975,11 @@ impl Shared {
         }
     }
 
+    fn note(&self, id: &str, note: MoveNote) {
+        self.inner.lock().notes.push((id.to_owned(), note));
+        (self.wake)();
+    }
+
     fn write(&self, stream: &TcpStream, out: &Outbox) -> io::Result<()> {
         loop {
             let mut waiting = out.waiting.lock();
@@ -861,6 +988,8 @@ impl Shared {
                 && !waiting.full
                 && waiting.state.is_empty()
                 && waiting.members.is_empty()
+                && waiting.movers.is_none()
+                && waiting.notes.is_empty()
             {
                 if out.changed.wait_until(&mut waiting, until).timed_out() {
                     break;
@@ -880,6 +1009,17 @@ impl Shared {
                 let members = std::mem::take(&mut waiting.members);
                 drop(waiting);
                 Message::Members { members }
+            } else if let Some(machines) = waiting.movers.take() {
+                drop(waiting);
+                Message::Movers { machines }
+            } else if waiting.state.is_empty() && !waiting.notes.is_empty() {
+                // After the changes: the tab or the space of a note can be new.
+                let note = waiting.notes.remove(0);
+                drop(waiting);
+                match note {
+                    MoveNote::Ask(ask) => Message::Move(ask),
+                    MoveNote::Answer(answer) => Message::Moved(answer),
+                }
             } else if waiting.state.is_empty() {
                 drop(waiting);
                 Message::Ping

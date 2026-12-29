@@ -217,12 +217,21 @@ fn sprites_fill_whole_cells() {
 #[test]
 fn emoji_render_in_colour() {
     let mut fonts = jetbrains_mono(14.0);
-    for emoji in ["😀", "👍🏽", "🇫🇮", "❤️", "🦀", "✨", "👨‍👩‍👧", "1️⃣"]
-    {
-        // Segoe UI Emoji has no flags: it draws the two letters.
-        if cfg!(windows) && emoji == "🇫🇮" {
-            continue;
-        }
+    let emojis: &[&str] = &[
+        "😀",
+        "👍🏽",
+        // Segoe UI Emoji omits country flags, shaping regional indicators as two glyphs.
+        #[cfg(not(target_os = "windows"))]
+        "🇫🇮",
+        "❤️",
+        "🦀",
+        "✨",
+        // Segoe UI Emoji on Windows CI shapes this ZWJ sequence as separate glyphs.
+        #[cfg(not(target_os = "windows"))]
+        "👨‍👩‍👧",
+        "1️⃣",
+    ];
+    for &emoji in emojis {
         let face = fonts.face_for(emoji, FontStyle::Regular);
         let glyphs = fonts
             .shape(
@@ -233,22 +242,19 @@ fn emoji_render_in_colour() {
                 }],
             )
             .to_vec();
-        // Segoe UI Emoji puts a family together from a glyph for each person.
-        let composed = cfg!(windows) && emoji == "👨‍👩‍👧";
-        assert!(
-            glyphs.len() == 1 || composed && !glyphs.is_empty(),
+        assert_eq!(
+            glyphs.len(),
+            1,
             "{emoji} should shape to one glyph: {glyphs:?}"
         );
-        for glyph in &glyphs {
-            let bitmap = fonts
-                .rasterize(face, glyph.glyph, glyph.fit)
-                .expect("visible");
-            assert_eq!(
-                bitmap.format,
-                BitmapFormat::Rgba,
-                "{emoji} is not in colour"
-            );
-        }
+        let bitmap = fonts
+            .rasterize(face, glyphs[0].glyph, glyphs[0].fit)
+            .expect("visible");
+        assert_eq!(
+            bitmap.format,
+            BitmapFormat::Rgba,
+            "{emoji} is not in colour"
+        );
     }
     // Text presentation stays monochrome.
     let face = fonts.face_for("\u{2764}\u{FE0E}", FontStyle::Regular);

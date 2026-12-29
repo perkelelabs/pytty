@@ -318,6 +318,8 @@ when a window opens or comes back, and at the end of full screen.
 
 To move the window, drag its title, the empty space to the right of the tabs, or one of
 the buttons. To move a tab, drag it: in the row, to another window, or out of the window.
+On Linux, a tab can also become a split of another tab ([Moving and zooming
+panes](#moving-and-zooming-panes)).
 
 Full screen hides the row. The keyboard shortcuts, the command palette (`Ctrl+Shift+P`) and
 the right-click menu of a pane still work. To end full screen and show the row again, press
@@ -549,12 +551,21 @@ another. Remove asks first. A program from the list also sets **Open with**: a p
 terminal such as Glow opens in a new pytty window. (On Linux a tab that you selected stays.)
 
 The kinds of link are: **Web address**, **Folder**, **Image** (by the extension of the file), **File
-with a line number** (such as `main.rs:12`) and **Other file**. **Open with** can also be a pane
+with a line number** (such as `main.rs:12`), **Executable file** (a file that you can run, also without
+an extension) and **Other file**. **Open with** can also be a pane
 to the right or below, the editor (for a file or a folder), the file manager or the default of the
 system. A new window, tab or split pane starts in the folder of the file and closes when the program
 ends by default (**When the program ends**: `close`), or stays open when it ends with an error right
 after it starts (Ctrl+D closes it). Set **When the program ends**
 to `stay` to always keep the output open, or `shell` to start your login shell below the output.
+
+Without a rule, a click never runs a file. To run each executable file in a pane below, add a rule
+with the kind **Executable file** and the program **Run the file**. A rule for `*.sh` does not match a
+script without an extension, but this rule does.
+
+On Linux, right-click a file in a terminal to choose each time: **Run in Split Pane** (for an
+executable file or a shell script; the pane stays open until Ctrl+D) or **Open in Text Editor**. When
+the program in the pane uses the mouse, hold Ctrl and right-click.
 
 In the file the rules are `[[links.open]]`:
 
@@ -583,7 +594,7 @@ open = "window"
 program = "glow -p {path}"
 ```
 
-`kind` is `web`, `folder`, `image`, `file_line` or `file`. `open` is `program`, `window`, `tab`,
+`kind` is `web`, `folder`, `image`, `file_line`, `executable` or `file`. `open` is `program`, `window`, `tab`,
 `split_right` or `split_down` (the program in a new pytty window, tab or split pane), `editor`,
 `file_manager` or `system`. `on_exit` is `close` (default), `stay` or `shell` for `window`, `tab`,
 `split_right` and `split_down`. The patterns and placeholders are in
@@ -725,8 +736,13 @@ heading of the hotkey window is Hotkey Window. Under the heading Pinned, a row s
 title of its pinned pane. The row of the focused agent pane of the window has the same
 highlight as the current space (none when the focused pane is not an agent pane). Click a row
 to go to its pane, also in a space that does not show, in another window or in the hotkey
-window. Click a heading row to show its space. Windows does not show the list yet: use Next
+window. Click a heading row to show its space. On Linux and macOS, right-click a row to move its tab
+with "Move to Space", or drag the row onto a space. On Linux, the menu also has "Move to Machine" when there are
+other machines. Windows does not show the list yet: use Next
 Agent and Previous Agent.
+
+On Linux, each row also has the icon of its agent program (Claude, Codex, Antigravity, Pi,
+OpenCode, Gemini, Cursor or Copilot; a terminal for another program).
 
 The state of an agent pane comes from its reports: Needs you, Failed, Finished, Working,
 Idle, or Unknown when the program reports no state. The symbols are `×` (Needs you, red),
@@ -1027,7 +1043,9 @@ git repository of its first tab, or the name of the directory.
 On Linux and macOS, a window with two or more spaces shows a sidebar at its left edge. Each
 row of the sidebar is a space: the state symbol when a program in the space reports a status
 (the same symbols as in the agents list; see [Agents](#agents)), the number of the space
-(1 to 9) and its name. Click a row to show its space.
+(1 to 9) and its name. On Linux, the favicon of the project shows before the name, when all tabs of the
+space are in one git repository on this computer that has one (`favicon.svg`, `favicon.png` or
+`favicon.ico`, for example in `public` or `static`). Click a row to show its space.
 Right-click a row for Rename Space…, Move Up, Move Down and Close Space. Drag a row to
 change the order of the spaces. With the keyboard, use Move Space Up and Move Space Down
 in the Window menu of the menu bar (on Linux, press Alt to show the bar) or in the command
@@ -1035,7 +1053,8 @@ palette. On Linux, to move a tab to another space, right-click the tab and selec
 space in "Move to Space", drag the tab onto the row of the space (even when the space has
 a single tab, since the tab bar stays visible), or use Move Tab to Space in the Window menu
 of the menu bar or in the command palette. The tab can also come from the tab bar
-of another window. A row highlights only when the tab can go there. A tab that you drop
+of another window. While you drag, the rows that cannot take the tab are dim, and the row under
+the pointer has the accent colour: the tab goes there when you drop it. A tab that you drop
 beside the rows goes back to its place. On macOS, you can also drag a tab from a tab bar onto a space row in the sidebar
 (of the same window or another window), or right-click a space row and choose Move Tab Here,
 in addition to Move Tab to Space in the Window menu and the command palette. On Linux and
@@ -1130,6 +1149,13 @@ Scripts have `pytty new-space`, `pytty rename-space`, `pytty new-tab --space` an
 [scripting.md](scripting.md)). On Windows, these commands tell "not available" until
 pytty shows spaces there.
 
+### Favorite tabs
+
+Mark a tab that you need often: right-click the tab and use "Favorite", or right-click its row in the agents list
+and use "Add to Favorites" (Linux). On the iPhone, hold a tab, or swipe its row in Machines to the right. A favorite has a star, it
+comes first among the tabs of the command palette, and the iPhone shows it at the top of Machines. The mark is
+the same on all your computers that share tabs. macOS and Windows show favorites only in the command palette.
+
 ### Machines
 
 On Linux and macOS, pytty can show the terminals of other computers that run
@@ -1146,7 +1172,10 @@ Each machine has its own spaces, and the spaces list shows those of the selected
 - On Linux, to move a tab to another machine, drag it onto the machine. A row of the agents list moves its
   tab in the same way. The tab goes to the space with the same name, and pytty makes the space when
   the machine has none. A tab of a space that you gave no name goes to the space that you used last
-  there. "Move to Space" in the menu of the tab lists the spaces of all machines, to choose one.
+  there. "Move to Space" in the menu of the tab lists the spaces of all machines, to choose one. For a row of
+  the agents list, right-click it and use "Move to Machine".
+- On the iPhone, hold a tab in the tab bar or in Machines and use "Move to Machine". For a tab with an agent, one of your
+  computers with a move command must be on.
 - A program does not move while it runs. A tab with a shell gets a new shell in the same folder. For a
   tab with a program, the machine needs a
   [move command](config.md#the-move-command) (on the Machines page of the settings): it ends the
@@ -1221,6 +1250,12 @@ onto another pane, in this tab, in another tab or in another window. The half of
 that you drop on lights up, and the dragged pane goes into that half. The pin in the bar
 shows the pane in every tab (below). `window.pane_title_bars` shows the bars always or
 never.
+
+On Linux, to make a tab a split of another tab, right-click the tab and select Move to
+Split > To the Right of or Below, and then the other tab. Or use the mouse: drag the tab
+down onto a pane, or show the other tab and drag the row of an agent from the sidebar onto
+a pane. The half that lights up is the place. A tab with more panes keeps its splits, and
+its programs run on. A tab of tmux or of another machine cannot move this way.
 
 To make one pane large, double-click its title bar, or use Zoom Pane (`⇧⌘↩` on macOS,
 `Ctrl+Shift+Enter` elsewhere). The other panes of the tab stay visible as thin strips:

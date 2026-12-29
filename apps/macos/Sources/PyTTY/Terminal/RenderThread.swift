@@ -108,6 +108,8 @@ nonisolated final class PaneRenderer: NSObject, @unchecked Sendable {
     let name: String
     private var link: CADisplayLink?
     private var surface: OpaquePointer?
+    /// The view is in a window. Render thread only.
+    private var shown = true
     /// A wake is queued on the render thread; further wakes until it runs are free.
     private let wakePending = OSAllocatedUnfairLock(initialState: false)
 
@@ -160,6 +162,19 @@ nonisolated final class PaneRenderer: NSObject, @unchecked Sendable {
         }
     }
 
+    /// Whether the view is in a window. Without one nothing draws: the display link of a view
+    /// that left its window can go on for a while (a pane of a space that does not show).
+    func setShown(_ shown: Bool) {
+        thread.perform { [self] in
+            self.shown = shown
+            if shown {
+                self.resume()
+            } else {
+                self.link?.isPaused = true
+            }
+        }
+    }
+
     /// A/B for input latency (docs/performance.md): with `PYTTY_WAKE_DRAW=1` an idle pane
     /// draws as soon as it wakes instead of on the next refresh. Automation switches it at
     /// run time (`wakedraw:` step), so both settings are measured interleaved.
@@ -182,7 +197,7 @@ nonisolated final class PaneRenderer: NSObject, @unchecked Sendable {
     /// next refresh. The link runs afterwards either way, so a burst of output that follows
     /// is paced by vsync, not drawn on every wake.
     private func resume() {
-        guard let link, surface != nil else { return }
+        guard let link, surface != nil, shown else { return }
         if Self.wakeDraw.withLock({ $0 }), link.isPaused { _ = draw() }
         link.isPaused = false
     }

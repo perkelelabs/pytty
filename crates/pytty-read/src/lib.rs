@@ -31,6 +31,8 @@ const SHORT_WAIT: Duration = Duration::from_millis(700);
 const OFFLINE: Duration = Duration::from_secs(3);
 /// The longest wait for the agent to take one key.
 const KEY_WAIT: Duration = Duration::from_secs(3);
+/// How long a streamed reply stays visible after work ends while waiting for the log flush.
+const STREAM_HOLD: Duration = Duration::from_millis(1500);
 
 /// An agent whose conversations can be read.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -112,8 +114,12 @@ struct Answer {
 #[derive(Default)]
 struct Screen {
     text: String,
+    stream_tail: Option<String>,
+    log_tail: screen::StreamContext,
+    stream_hold_until: Option<Instant>,
     columns: usize,
     blocked: bool,
+    working: bool,
     status: Value,
     shown_text: String,
     answer: Option<Answer>,
@@ -130,6 +136,8 @@ struct Shared {
     screen: Mutex<Screen>,
     /// The page shows the text of the terminal.
     text: AtomicBool,
+    /// A live streaming reply is currently being emitted from the terminal screen.
+    streaming: AtomicBool,
     /// What Claude Code says of itself.
     waits: AtomicBool,
     /// The part of the log before the one that the page has.
@@ -171,6 +179,7 @@ impl Reader {
             ended: AtomicBool::new(false),
             screen: Mutex::default(),
             text: AtomicBool::new(false),
+            streaming: AtomicBool::new(false),
             waits: AtomicBool::new(false),
             older: Mutex::default(),
             asked: Mutex::default(),
@@ -194,28 +203,41 @@ impl Reader {
         self.0.text.load(Ordering::Relaxed)
     }
 
+    /// A live streaming reply is currently shown from the terminal screen.
+    pub fn is_streaming(&self) -> bool {
+        self.0.streaming.load(Ordering::Relaxed)
+    }
+
     /// The text of the terminal changed. `text` is what shows, `all` also what was before it,
-    /// for [`Self::wants_text`]. `blocked`: the agent says that it waits for the user. The answer
-    /// is a key that the terminal gets now.
+    /// for [`Self::wants_text`] or live streaming tail while working. `blocked`: the agent says
+    /// that it waits for the user. `working`: the agent reports that it is currently working. The
+    /// answer is a key that the terminal gets now.
     pub fn screen(
         &self,
         text: &str,
         all: Option<&str>,
         columns: usize,
         blocked: bool,
+        working: bool,
     ) -> Option<Key> {
+        let wants_text = self.wants_text();
+        let stream_tail = (!wants_text).then_some(all).flatten();
         let mut screen = lock(&self.0.screen);
         let same = !screen.status.is_null()
             && screen.text == text
+            && screen.stream_tail.as_deref() == stream_tail
             && screen.columns == columns
-            && screen.blocked == blocked;
+            && screen.blocked == blocked
+            && screen.working == working;
         let key = if same && screen.answer.is_none() {
             None
         } else {
             if !same {
                 text.clone_into(&mut screen.text);
+                screen.stream_tail = stream_tail.map(str::to_owned);
                 screen.columns = columns;
                 screen.blocked = blocked;
+                screen.working = working;
             }
             let question = screen::question(text, columns);
             let key = step(&mut screen.answer, question.as_ref());
@@ -224,7 +246,7 @@ impl Reader {
             }
             key
         };
-        if let Some(all) = all.filter(|_| self.wants_text()) {
+        if let Some(all) = all.filter(|_| wants_text) {
             let text = screen::reflow(last_part(all), columns);
             if text != screen.shown_text {
                 (self.0.send)(json!({ "t": "read_text", "pane": self.0.pane, "text": text }));
@@ -363,21 +385,40 @@ impl Shared {
 
     fn send_status(&self, screen: &mut Screen, question: Option<&Question>) {
         let text = &screen.text;
-        let work = screen::work(self.agent, text);
+        let waits = screen.blocked || self.waits.load(Ordering::Relaxed);
+        let work = screen::work(self.agent, text).or_else(|| {
+            (screen.working && !waits && question.is_none())
+                .then(|| ("Working…".to_owned(), String::new()))
+        });
         // The status line of Codex has what is left of its limits; its log has what is used.
         let limits = match self.agent {
             Agent::Codex => Vec::new(),
             Agent::Claude | Agent::Antigravity => screen::limits(text),
         };
-        let waits = screen.blocked || self.waits.load(Ordering::Relaxed);
         // The user never answers blind: whatever this does not understand shows as it is.
         let unclear = waits || (work.is_none() && !screen::has_prompt(self.agent, text));
         let tail =
             (question.is_none() && unclear && !text.trim().is_empty()).then(|| screen::tail(text));
+        let now = Instant::now();
+        let allow_stream = screen.log_tail.active
+            && question.is_none()
+            && !waits
+            && (work.is_some() || screen.stream_hold_until.is_some_and(|until| now < until));
+        let source = screen.stream_tail.as_deref().unwrap_or(text);
+        let stream = allow_stream
+            .then(|| screen::stream(self.agent, source, screen.columns, &screen.log_tail))
+            .flatten();
+        if work.is_some() && stream.is_some() {
+            screen.stream_hold_until = Some(now + STREAM_HOLD);
+        } else if stream.is_none() {
+            screen.stream_hold_until = None;
+        }
+        self.streaming.store(stream.is_some(), Ordering::Relaxed);
         let status = json!({
             "t": "read_status", "pane": self.pane, "limits": limits, "tail": tail, "waits": waits,
             "question": question.map(Question::json),
             "work": work.map(|(text, about)| json!({ "text": text, "about": about })),
+            "stream": stream,
         });
         if screen.status != status {
             (self.send)(status.clone());
@@ -388,8 +429,14 @@ impl Shared {
     /// The page shows the text of the terminal, and says why.
     fn show_text(&self, why: &str) {
         self.text.store(true, Ordering::Relaxed);
+        self.streaming.store(false, Ordering::Relaxed);
         *lock(&self.older) = None;
-        lock(&self.screen).shown_text.clear();
+        let mut screen = lock(&self.screen);
+        screen.shown_text.clear();
+        screen.log_tail = screen::StreamContext::default();
+        screen.stream_hold_until = None;
+        screen.stream_tail = None;
+        drop(screen);
         (self.send)(json!({
             "t": "read", "pane": self.pane, "state": why, "fresh": true, "items": [], "more": false,
         }));
@@ -397,10 +444,51 @@ impl Shared {
 
     fn show(&self, state: &str, items: Vec<Value>, fresh: bool, more: bool) {
         self.text.store(false, Ordering::Relaxed);
+        {
+            let mut screen = lock(&self.screen);
+            if fresh {
+                screen.log_tail = screen::StreamContext {
+                    active: true,
+                    ..Default::default()
+                };
+                screen.stream_hold_until = None;
+            } else {
+                screen.log_tail.active = true;
+            }
+            for item in &items {
+                match item["is"].as_str() {
+                    Some("me") => {
+                        let text = item["text"].as_str().unwrap_or("");
+                        screen.log_tail.last_me = Some(screen::squash(text));
+                        screen.log_tail.agent_after_me = false;
+                        screen.stream_hold_until = None;
+                    }
+                    Some("agent") => {
+                        let text = item["text"].as_str().unwrap_or("");
+                        if screen.log_tail.recent_agents.len() >= 8 {
+                            screen.log_tail.recent_agents.pop_front();
+                        }
+                        screen
+                            .log_tail
+                            .recent_agents
+                            .push_back((screen::squash(text), screen::squash_markdown(text)));
+                        screen.log_tail.agent_after_me = true;
+                        screen.stream_hold_until = None;
+                    }
+                    Some("note") => {
+                        screen.stream_hold_until = None;
+                    }
+                    _ => {}
+                }
+            }
+        }
         (self.send)(json!({
             "t": "read", "pane": self.pane, "state": state, "fresh": fresh, "items": items,
             "more": more,
         }));
+        let mut screen = lock(&self.screen);
+        let question = screen::question(&screen.text, screen.columns);
+        self.send_status(&mut screen, question.as_ref());
     }
 
     /// The screen shows a text of the conversation.
@@ -610,13 +698,31 @@ mod cache_tests {
                 sent_cb.fetch_add(1, Ordering::Relaxed);
             }
         });
-        assert_eq!(reader.screen("hello", None, 80, false), None);
+        assert_eq!(reader.screen("hello", None, 80, false, false), None);
         assert_eq!(sent.load(Ordering::Relaxed), 1);
         // Repeating the identical screen skips resending/recomputing status.
-        assert_eq!(reader.screen("hello", None, 80, false), None);
+        assert_eq!(reader.screen("hello", None, 80, false, false), None);
         assert_eq!(sent.load(Ordering::Relaxed), 1);
         // Changing blocked triggers status recomputation.
-        assert_eq!(reader.screen("hello", None, 80, true), None);
+        assert_eq!(reader.screen("hello", None, 80, true, false), None);
         assert_eq!(sent.load(Ordering::Relaxed), 2);
+        // Changing working triggers status recomputation.
+        assert_eq!(reader.screen("hello", None, 80, false, true), None);
+        assert_eq!(sent.load(Ordering::Relaxed), 3);
+    }
+
+    #[test]
+    fn screen_keeps_working_status_without_spinner_row() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let reader = Reader::open(2, Agent::Claude, None, move |v| {
+            let _ = tx.send(v);
+        });
+        assert_eq!(reader.screen("plain output", None, 80, false, true), None);
+        let status = rx
+            .try_iter()
+            .find(|v| v["t"] == "read_status")
+            .expect("read_status");
+        assert_eq!(status["work"]["text"], "Working…");
+        assert_eq!(status["work"]["about"], "");
     }
 }

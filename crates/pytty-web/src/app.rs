@@ -419,17 +419,24 @@ impl App {
         if readers.is_empty() {
             return;
         }
-        let blocked = (ws.agent_pane(pane)).is_some_and(|a| a.state == AgentPaneState::Blocked);
+        let state = ws.agent_pane(pane).map(|a| a.state);
+        let blocked = state == Some(AgentPaneState::Blocked);
+        let working = state == Some(AgentPaneState::Working);
         let Some(session) = ws.session(pane) else {
             return;
         };
         let columns = session.size().cols.into();
         let text = session.text(false).unwrap_or_default();
-        let all = readers.iter().any(|reader| reader.wants_text());
-        let all = all.then(|| session.text(true).unwrap_or_default());
+        let all = if readers.iter().any(|reader| reader.wants_text()) {
+            Some(session.text_tail(200_000).unwrap_or_default())
+        } else if working || readers.iter().any(|reader| reader.is_streaming()) {
+            Some(session.text_tail(16_384).unwrap_or_default())
+        } else {
+            None
+        };
         let keys: Vec<Key> = readers
             .iter()
-            .filter_map(|reader| reader.screen(&text, all.as_deref(), columns, blocked))
+            .filter_map(|reader| reader.screen(&text, all.as_deref(), columns, blocked, working))
             .collect();
         for key in keys {
             press(ws, pane, key);

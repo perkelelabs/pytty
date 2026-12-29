@@ -1034,9 +1034,7 @@ fn two_readers_get_every_change() {
     };
     let (mut other, mut reader) = (Frame::default(), pytty_core::FrameReader::default());
     assert!(h.session.fill_watched(&mut other, &mut reader).unwrap());
-    assert!(other.full_redraw);
-    // Not always the first row: cmd.exe prints its banner above the prompt.
-    assert!(lines(&other).iter().any(|l| l.starts_with('$')));
+    assert!(other.full_redraw && lines(&other).iter().any(|l| l.starts_with('$')));
     for (round, text) in ["one", "two", "three"].into_iter().enumerate() {
         h.type_text(&format!("echo {text}\n"));
         // The first reader takes the change out of the terminal.

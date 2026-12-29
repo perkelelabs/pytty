@@ -1,6 +1,4 @@
-//! The `--scope-exec` launcher, run as the built agent binary.
-
-// The agent does its work only on Linux.
+//! The `--scope-exec` launcher, run as the built agent binary. The agent runs only on Linux.
 #![cfg(target_os = "linux")]
 
 use std::process::{Command, Output, Stdio};

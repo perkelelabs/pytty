@@ -1606,6 +1606,11 @@ impl TerminalWidget {
                         return glib::Propagation::Stop;
                     }
                 }
+                // Ctrl and a right click on a file: the menu, also when the program has the mouse.
+                if held && button == Some(MouseButton::Right) && self.file_link_at(x, y).is_some() {
+                    self.popup_context_menu(x, y);
+                    return glib::Propagation::Stop;
+                }
                 imp.button.set(button);
             }
             MouseAction::Release => imp.button.set(None),
@@ -2062,8 +2067,42 @@ impl TerminalWidget {
         self.imp().context_menu.replace(Some(popover));
     }
 
+    /// The file that the link at a point of the widget names.
+    fn file_link_at(&self, x: f64, y: f64) -> Option<pytty_core::FileLink> {
+        let (pane, session, scale) = (self.pane()?, self.session()?, self.imp().scale.get());
+        let cell = session.cell_at((x * scale) as f32, (y * scale) as f32);
+        with_ws(|ws| ws.file_link(pane, cell))
+    }
+
+    /// The labels of the items for the file at a cell in the context menu, and with `run` it
+    /// activates the one with this action (debug scripts).
+    pub fn debug_file_menu(&self, col: u16, row: u16, run: Option<&str>) -> Option<Vec<String>> {
+        let pane = self.pane()?;
+        let link = with_ws(|ws| ws.file_link(pane, pytty_core::CellPoint { col, row }))?;
+        let (_, actions) = menus::file_context(pane, &link);
+        if let Some(name) = run {
+            gtk::gio::prelude::ActionGroupExt::activate_action(&actions, name, None);
+        }
+        let mut names: Vec<String> = actions
+            .list_actions()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        names.sort_unstable();
+        Some(names)
+    }
+
     fn popup_context_menu(&self, x: f64, y: f64) {
+        let link = self.file_link_at(x, y);
         if let Some(popover) = self.imp().context_menu.borrow().as_ref() {
+            match self.pane().zip(link) {
+                Some((pane, link)) => {
+                    let (menu, actions) = menus::file_context(pane, &link);
+                    self.insert_action_group(menus::FILE_GROUP, Some(&actions));
+                    popover.set_menu_model(Some(&menu));
+                }
+                None => popover.set_menu_model(Some(&menus::terminal_context())),
+            }
             popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
             popover.popup();
         }

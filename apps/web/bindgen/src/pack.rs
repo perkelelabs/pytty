@@ -101,8 +101,11 @@ mod tests {
         pack(folder).unwrap();
         let names = files(folder).unwrap().into_iter();
         let names = names.map(|f| {
-            let name = f.strip_prefix(folder).unwrap().to_str().unwrap();
-            name.replace('\\', "/")
+            f.strip_prefix(folder)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .replace('\\', "/")
         });
         names.collect()
     }

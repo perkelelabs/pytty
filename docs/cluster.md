@@ -76,7 +76,8 @@ both sides.
 
 A session has one size, that of the client that sent one last, and nobody hears of the change of another client. So the
 first input after a pause of a second sends the size of its view again: the program follows the pytty that the user
-types in.
+types in. A client whose view gave the session no size (a preview, a pytty without a window, a terminal that was made
+before its machine answered) sends none, and draws the terminal in the size that the session has.
 
 Version 1.3 has streams inside this one connection, for the links of programs on another machine.
 `TyttyyConnection` in `pytty-pty` (`tyttyy/streams.rs`) has them as calls that wait, so they are not for the UI
@@ -162,7 +163,23 @@ then JSON, at most 16 MiB. Unknown keys and message types are ignored.
 - `change`: `{"t":"change","state":{...}}` only what changed. A member passes on what was new to it.
 - `members`: `{"t":"members","members":[...]}`, entries as in `hello`: a member that became known after the
   `hello`.
+- `movers`: `{"t":"movers","machines":["main"]}`, the machines with a move command in the config of the sender. After the
+  `hello`, when there are any, and when they change.
+- `move` and `moved`: see [Moves](#moves).
 - `ping` every 20 s; no message for 60 s ends the connection.
+
+### Moves
+
+A member without a move command, such as a phone, asks another one to move a tab with programs (ADR 0044). It asks the member
+of the machine of the tab, else any other that has a command for the target, or for the machine of the tab when the
+target is that member itself.
+
+- `move`: `{"t":"move","number":1,"tab":"<shared id>","machine":"main","space":"<shared id>"}`. Without `space` the tab goes
+  to the space with the name of its own.
+- `moved`: `{"t":"moved","number":1,"space":"<shared id>"}` when it is done, or `{"t":"moved","number":1,"failed":"<reason>"}`.
+
+The member that is asked runs its command as for its own user, and never asks a third one. The tab itself comes to all with
+`change`. When the connection ends before the answer, the user hears that, and the move can still finish.
 
 `address` of the own member in `hello` is the first IP of the device in Tailscale. When two members connect
 to each other at the same time, both keep the connection that the member with the smaller `id` made. Of
@@ -175,7 +192,7 @@ The state is `{"spaces","tabs","sessions"}`. A session is `"<machine>/<id>"`, an
 | Record | Fields |
 |---|---|
 | space | `place` (`machine`, `order`), `name` |
-| tab | `place` (`space`, `order`), `title`, `nodes`: the split tree, each split before its two parts |
+| tab | `place` (`space`, `order`), `title`, `favorite`, `nodes`: the split tree, each split before its two parts |
 | session | `fate`: `open`, `ended` (its program ended), `closed` (a user closed it), `aside` (it has its own window on one computer, such as the hotkey window); `title`: dynamic reported pane title (`Option<String>`) |
 
 A tab is shown while one of its sessions is not gone. So the `sessions` are the tombstones, and a tab that a
