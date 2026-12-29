@@ -44,4 +44,5 @@
     <string id="Quiet" scope="glance">All quiet</string>
     <string id="Microphone">No microphone</string>
     <string id="Empty">I heard nothing</string>
+    <string id="Sending">Sending…</string>
 </strings>

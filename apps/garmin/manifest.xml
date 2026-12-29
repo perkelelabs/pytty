@@ -1,7 +1,7 @@
 <?xml version="1.0"?>
 <iq:manifest version="3" xmlns:iq="http://www.garmin.com/xml/connectiq">
     <!-- The watches with a microphone for apps (Toybox.Audio.Capture) and notifications of apps. -->
-    <iq:application id="5d0b7f7e-3c52-4b0e-9a63-2a1f60c7d8e4" type="watch-app" name="@Strings.AppName" entry="PyttyApp" launcherIcon="@Drawables.LauncherIcon" minApiLevel="6.0.3" version="0.1.0">
+    <iq:application id="5d0b7f7e-3c52-4b0e-9a63-2a1f60c7d8e4" type="watch-app" name="@Strings.AppName" entry="PyttyApp" launcherIcon="@Drawables.LauncherIcon" minApiLevel="6.0.3" version="0.1.1">
         <iq:products>
             <iq:product id="fenix843mm"/>
             <iq:product id="fenix847mm"/>

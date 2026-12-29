@@ -7,6 +7,9 @@ import Toybox.WatchUi;
 
 //! The conversation of an agent, or the text of a terminal.
 class TalkView extends WatchUi.View {
+    //! The last answers by number of the agent, which show until the new one is here.
+    private static var _kept as Dictionary = {};
+    private static var _order as Array = [];
     private var _pane as Number;
     private var _name as String;
     private var _terminal as Boolean;
@@ -30,6 +33,10 @@ class TalkView extends WatchUi.View {
     //! Until this time of the timer the title says that the message is sent. A toast would take
     //! the next press of a button.
     private var _sent as Number = 0;
+    //! What the user did is on its way.
+    private var _sends as Boolean = false;
+    //! The text is from the last visit.
+    private var _old as Boolean = false;
     private var _timer as Timer.Timer = new Timer.Timer();
 
     function initialize(pane as Number, name as String, terminal as Boolean) {
@@ -38,6 +45,11 @@ class TalkView extends WatchUi.View {
         _name = name;
         _terminal = terminal;
         _poll = new Poll(terminal ? "screen" : "read", { "pane" => pane }, method(:onNews));
+        var kept = terminal ? null : _kept[pane];
+        if (kept != null) {
+            _talk = kept as Array;
+            _old = true;
+        }
     }
 
     function onShow() as Void {
@@ -49,12 +61,19 @@ class TalkView extends WatchUi.View {
     }
 
     function onNews(code as Number, data as Dictionary or String or Null) as Void {
+        if (code == 404) {
+            // The agent ended, or pytty started again and gave it another number.
+            WatchUi.popView(WatchUi.SLIDE_RIGHT);
+            told(code, data);
+            return;
+        }
         if (code != 200) {
             _problem = word(code == 404 ? Rez.Strings.Gone : Net.problem(code));
             WatchUi.requestUpdate();
             return;
         }
         _problem = null;
+        _old = false;
         var news = data as Dictionary;
         var asked = question() == null ? null : (question() as Dictionary)["id"];
         _data = news;
@@ -63,6 +82,7 @@ class TalkView extends WatchUi.View {
         } else {
             if (news["talk"] != null) {
                 _talk = news["talk"] as Array;
+                keep();
             }
             _poll.set("items", news["items"] as Object);
         }
@@ -73,6 +93,24 @@ class TalkView extends WatchUi.View {
         }
         _changed = true;
         WatchUi.requestUpdate();
+    }
+
+    private function keep() as Void {
+        if (_kept[_pane] == null) {
+            _order.add(_pane);
+            if (_order.size() > 8) {
+                _kept.remove(_order[0]);
+                _order = _order.slice(1, null);
+            }
+        }
+        _kept[_pane] = _talk;
+    }
+
+    //! Shows at once that the press worked.
+    private function send(message as Dictionary) as Void {
+        _sends = true;
+        WatchUi.requestUpdate();
+        Net.act(message, method(:onDone));
     }
 
     private function question() as Dictionary? {
@@ -190,7 +228,7 @@ class TalkView extends WatchUi.View {
         var sent = _problem == null && _sent > System.getTimer();
         dc.setColor(sent ? Look.DONE : _problem == null ? Look.DIM : Look.ERROR, Graphics.COLOR_TRANSPARENT);
         var y = (height * 0.095).toNumber();
-        var title = sent ? word(Rez.Strings.Sent) : _problem == null ? _name : _problem as String;
+        var title = _sends ? word(Rez.Strings.Sending) : _old ? word(Rez.Strings.Loading) : sent ? word(Rez.Strings.Sent) : _problem == null ? _name : _problem as String;
         dc.drawText(width / 2, y, Look.small, Look.short(dc, title, Look.small, Look.chord(dc, y - height / 40) * 9 / 10), center);
         if (_lines.size() == 0 && _problem == null) {
             dc.drawText(width / 2, height / 2, Look.text, word(Rez.Strings.Loading), center);
@@ -261,7 +299,7 @@ class TalkView extends WatchUi.View {
     }
 
     function answer(id as String, to as Number) as Void {
-        Net.act({ "do" => "answer", "pane" => _pane, "ask" => id, "to" => to }, method(:onDone));
+        send({ "do" => "answer", "pane" => _pane, "ask" => id, "to" => to });
     }
 
     function listen() as Void {
@@ -280,10 +318,15 @@ class TalkView extends WatchUi.View {
 
     function say(text as String) as Void {
         _follows = true;
-        Net.act({ "do" => "say", "pane" => _pane, "text" => text }, method(:onDone));
+        // The agent has it only later, but the user sees it now.
+        _talk = _talk.slice(0, null);
+        _talk.add(["me", text]);
+        _changed = true;
+        send({ "do" => "say", "pane" => _pane, "text" => text });
     }
 
     function onDone(code as Number, data as Dictionary or String or Null) as Void {
+        _sends = false;
         if (code != 200) {
             told(code, data);
             return;
@@ -325,7 +368,7 @@ class TalkView extends WatchUi.View {
         switch (id) {
             case :listen: listen(); break;
             case :write: write(); break;
-            case :now: Net.act({ "do" => "now", "pane" => _pane }, method(:onDone)); break;
+            case :now: send({ "do" => "now", "pane" => _pane }); break;
             case :stop: press("esc"); break;
             case :terminal:
                 var view = new TalkView(_pane, _name, true);
@@ -351,7 +394,7 @@ class TalkView extends WatchUi.View {
     }
 
     function press(key as String) as Void {
-        Net.act({ "do" => "key", "pane" => _pane, "key" => key }, method(:onDone));
+        send({ "do" => "key", "pane" => _pane, "key" => key });
     }
 }
 

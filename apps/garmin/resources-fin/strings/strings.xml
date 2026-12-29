@@ -44,4 +44,5 @@
     <string id="Quiet" scope="glance">Kaikki rauhassa</string>
     <string id="Microphone">Ei mikrofonia</string>
     <string id="Empty">En kuullut mitään</string>
+    <string id="Sending">Lähetetään…</string>
 </strings>

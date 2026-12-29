@@ -11,12 +11,24 @@ class AgentsView extends RowsView {
     private var _data as Dictionary? = null;
     //! The state of each agent, to feel when one starts to wait.
     private var _states as Dictionary = {};
+    //! The list is from pytty and not from the last visit.
+    private var _fresh as Boolean = false;
+    //! What the user chose in the old list. After a new start of pytty its number can be that of
+    //! another agent, so it opens only when the new list has it with the same name.
+    private var _wanted as Array? = null;
 
     function initialize() {
         RowsView.initialize("PyTTY", [] as Array<Row>);
         _poll = new Poll("agents", {}, method(:onNews));
         say(Net.server().length() == 0 ? word(Rez.Strings.NoServer) : word(Rez.Strings.Loading),
             Net.server().length() == 0 ? word(Rez.Strings.NoServerAbout) : "");
+        // The way through the phone takes a second or more. The last list shows until then.
+        var last = Storage.getValue("list");
+        if (last instanceof Dictionary && Net.server().length() > 0) {
+            _data = last;
+            build();
+            _title = word(Rez.Strings.Loading);
+        }
     }
 
     //! One row that says what is wrong.
@@ -34,6 +46,7 @@ class AgentsView extends RowsView {
 
     function onHide() as Void {
         RowsView.onHide();
+        _fresh = false;
         _poll.stop();
     }
 
@@ -44,6 +57,9 @@ class AgentsView extends RowsView {
             Storage.setValue("after", _data["after"] as Number);
             feel(_data["agents"] as Array);
             build();
+            _fresh = true;
+            open();
+            Storage.setValue("list", _data as Dictionary<Application.PropertyKeyType, Application.PropertyValueType>);
         } else if (_data == null) {
             say(word(Net.problem(code)), code.toString());
         } else {
@@ -51,6 +67,18 @@ class AgentsView extends RowsView {
             _title = word(Net.problem(code));
         }
         WatchUi.requestUpdate();
+    }
+
+    private function open() as Void {
+        var wanted = _wanted;
+        _wanted = null;
+        for (var i = 0; wanted != null && i < _rows.size(); i += 1) {
+            var id = _rows[i].id;
+            if (id instanceof Array && (id[0] as Object).equals(wanted[0]) && (id[1] as Object).equals(wanted[1])) {
+                onRow(_rows[i]);
+                return;
+            }
+        }
     }
 
     private function feel(agents as Array) as Void {
@@ -118,7 +146,9 @@ class AgentsView extends RowsView {
 
     function onRow(row as Row) as Void {
         var id = row.id;
-        if (id instanceof Array) {
+        if (id instanceof Array && !_fresh) {
+            _wanted = id;
+        } else if (id instanceof Array) {
             var view = new TalkView(id[0] as Number, id[1] as String, id[2] as Boolean);
             WatchUi.pushView(view, new TalkDelegate(view), WatchUi.SLIDE_LEFT);
         } else if (id == :new) {

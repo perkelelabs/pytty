@@ -33,6 +33,8 @@ const NEWS_WAIT: u64 = 3;
 const WARM: usize = 3;
 /// How long a conversation or the list has to come the first time.
 const FIRST: Duration = Duration::from_secs(4);
+/// The same for a conversation. Some agents never have one, and show their terminal after this.
+const FIRST_TALK: Duration = Duration::from_millis(1500);
 /// How often a terminal is looked at while a watch waits for a change of it.
 const LOOK: Duration = Duration::from_millis(500);
 /// The items of a conversation that stay here.
@@ -52,6 +54,7 @@ struct Item {
 
 /// The conversation of one agent.
 struct Talk {
+    since: Instant,
     used: Instant,
     /// `log`, `empty`, or why there is only the text of the terminal; nothing yet when empty.
     state: String,
@@ -332,6 +335,7 @@ impl State {
 impl Talk {
     fn new() -> Self {
         Self {
+            since: Instant::now(),
             used: Instant::now(),
             state: String::new(),
             items: VecDeque::new(),
@@ -726,7 +730,9 @@ impl Wrist {
             return state;
         }
         self.open(&mut state, pane);
-        self.shared.wait(state, Instant::now() + FIRST, |state| {
+        let since = state.talks.get(&pane).map(|talk| talk.since);
+        let until = since.unwrap_or_else(Instant::now) + FIRST_TALK;
+        self.shared.wait(state, until, |state| {
             state.talks.get(&pane).is_none_or(Talk::is_ready)
         })
     }
@@ -784,6 +790,18 @@ impl Wrist {
         };
         if talk.revision == seen && seen != 0 {
             return ok(json!({ "seen": seen }));
+        }
+        if !talk.is_ready() {
+            let (seen, items) = (talk.revision, talk.items_revision);
+            drop(state);
+            let (status, screen) = self.screen(pane, "", Duration::ZERO);
+            if let Some(text) = screen["text"].as_str() {
+                let talk = json!([["screen", text]]);
+                return ok(
+                    json!({ "seen": seen, "items": items, "work": null, "ask": null, "talk": talk }),
+                );
+            }
+            return (status, screen);
         }
         let status = &talk.status;
         let mut answer = json!({

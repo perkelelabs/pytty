@@ -46,6 +46,8 @@ drawn() { import -window root -crop 454x454+136+270 +repage -format '%[fx:int(me
 for _ in $(seq 120); do curl -s -o /dev/null http://127.0.0.1:9090/ && break; sleep 1; done
 act '{"do":"new"}'
 until_has agents '[2,' "a new agent"
+# A message from before the agent reads its keys is lost.
+until_has 'read?pane=2' 'Watering' "its conversation"
 act '{"do":"say","pane":2,"text":"ask"}'
 until_has 'read?pane=2' 'Do you want to proceed' "the agent asks"
 
