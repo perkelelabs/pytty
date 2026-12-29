@@ -15,6 +15,7 @@ enabled = true
 port = 9090
 link_ports = "9001-9002"
 agent = "claude"
+dictation = "sleep 1; sed s/comic/commit/"
 [theme]
 appearance = "system"
 [sidebar]

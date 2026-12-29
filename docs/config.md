@@ -406,6 +406,7 @@ on_exit = "shell"
 | `port` | integer, 1 to 65535 | `9090` | The port of the web page. |
 | `link_ports` | string | `""` | Ports for links to servers on this computer and on the other machines, such as `9001-9008`: a link to `http://127.0.0.1:3000` in a terminal then opens in the browser through one of them. `tailscale serve` must bring out each one with the same number. Empty: such links do not open. |
 | `agent` | string | `""` | The command of the New Agent button of the page, such as `claude`. It runs in your shell on the machine that the page shows. Empty: no button. |
+| `dictation` | string | `""` | A command that changes dictated text before you look at it and send it, such as one that corrects names. It runs in `sh` (`cmd` on Windows) on this computer, gets the text on its standard input and writes the new text. The watch app uses it. Empty: the text stays as the watch heard it. |
 
 ## Commands
 

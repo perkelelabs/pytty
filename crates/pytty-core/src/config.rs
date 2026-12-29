@@ -763,6 +763,8 @@ section! {
         link_ports: String = String::new(), "Ports for links";
         /// The command of the New Agent button of the page, such as `claude`. It runs in your shell on the machine that the page shows. Empty: no button.
         agent: String = String::new(), "New Agent command";
+        /// A command that changes dictated text before you look at it and send it, such as one that corrects names. It runs in `sh` (`cmd` on Windows) on this computer, gets the text on its standard input and writes the new text. The watch app uses it. Empty: the text stays as the watch heard it.
+        dictation: String = String::new(), "Dictation command";
     }
 }
 

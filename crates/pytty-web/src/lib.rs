@@ -7,6 +7,7 @@
 
 mod access;
 mod app;
+mod dictation;
 mod forward;
 mod http;
 mod page;

@@ -18,6 +18,7 @@ use pytty_read::{Agent, Key, Reader, SendKey, SendKeyCode, Session, Source};
 use serde_json::{Map, Value, json};
 
 use crate::access::Machines;
+use crate::dictation;
 use crate::state;
 use crate::wake::Wake;
 
@@ -779,6 +780,7 @@ impl App {
                 }
             }
             "new_agent" => self.new_agent(ws, client, pane),
+            "dictated" => self.dictated(ws, client, message),
             "option" => {
                 let result = state::set_option(ws, text(message, "key"), &message["value"]);
                 if let Err(err) = result {
@@ -817,6 +819,26 @@ impl App {
 
     /// A tab with the agent of `[web] agent`, on the machine and in the directory of `pane`. The
     /// shell stays after it.
+    /// The command of `[web] dictation` can take seconds, so it does not run on this thread.
+    fn dictated(&self, ws: &Workspace, client: ClientId, message: &Value) {
+        let command = ws.config().web.dictation.trim().to_owned();
+        let Some(client) = self.clients.get(&client).filter(|_| !command.is_empty()) else {
+            return;
+        };
+        let (outputs, id) = (client.outputs.clone(), message["id"].clone());
+        let heard = text(message, "text").to_owned();
+        std::thread::spawn(move || {
+            let changed = dictation::change(&command, &heard, dictation::PATIENCE);
+            let changed = changed.unwrap_or_else(|err| {
+                log::warn!("web page: [web] dictation: {err}");
+                heard
+            });
+            let _ = outputs.send(Output::Json(
+                json!({ "t": "dictated", "id": id, "text": changed }),
+            ));
+        });
+    }
+
     fn new_agent(&mut self, ws: &mut Workspace, client: ClientId, pane: Option<PaneId>) {
         let command = ws.config().web.agent.trim().to_owned();
         let (Some(pane), Some(view)) = (pane, self.client(client).map(|c| c.view)) else {
@@ -1267,10 +1289,12 @@ impl App {
         self.state_sent = Instant::now();
         self.machines.follow(ws);
         let new_agent = json!(!ws.config().web.agent.trim().is_empty());
+        let dictation = json!(!ws.config().web.dictation.trim().is_empty());
         for client in self.clients.values_mut() {
             let mut state = state::window(ws, client.view);
             state.insert("layout".into(), layout_json(ws, client, &self.pictures));
             state.insert("new_agent".into(), new_agent.clone());
+            state.insert("dictation".into(), dictation.clone());
             state.insert("server".into(), json!(self.server));
             let mut changes = Map::new();
             for (key, value) in state {
