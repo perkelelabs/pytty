@@ -71,7 +71,9 @@ final class Tailnet: NSObject {
         log = URL.cachesDirectory.appending(path: "tailnet.log").path
         #endif
         tailnet_start(directory.path, Preferences.deviceName, control, log, Self.changed)
+        #if PYTTY_VM
         tailnet_listen(TerminalServer.port, pytty_device_allowed, TerminalServer.accept)
+        #endif
         tailnet_listen(9091, pytty_device_allowed, Self.accept)
         network = Task { [weak self] in
             var old: NWPath?
@@ -145,10 +147,10 @@ final class Tailnet: NSObject {
         if isStarted { tailnet_set_name(name) }
     }
 
-    /// iOS ends the sockets of an app that sleeps, and after a minute the other side gave up.
+    /// iOS ends the sockets of an app that sleeps, and the other side can drop them quickly.
     func wake(after sleep: TimeInterval) {
         guard isStarted else { return }
-        tailnet_wake(sleep > 60 ? 1 : 0)
+        tailnet_wake(sleep > 15 ? 1 : 0)
         AppModel.shared.reconnect()
     }
 

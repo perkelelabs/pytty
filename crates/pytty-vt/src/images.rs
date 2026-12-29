@@ -9,7 +9,7 @@
 //! ([`crate::Vt::place_image`]); the cursor then moves the way the original protocol moves
 //! it.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Cursor, Write as _};
 use std::sync::Arc;
 
@@ -650,7 +650,7 @@ impl ImageSync {
         };
         let mut placements = Vec::new();
         // Images placed anywhere, on screen or not.
-        let mut placed = Vec::new();
+        let mut placed = HashSet::new();
         let mut iteration = iterator.update(&graphics)?;
         while let Some(placement) = iteration.next() {
             if placement.is_virtual()? {
@@ -665,11 +665,11 @@ impl ImageSync {
                 // Off screen, or gone with the scrollback: those have no place any more,
                 // and the engine removes them later.
                 if placement.rect(&image, term).is_ok() {
-                    placed.push(key);
+                    placed.insert(key);
                 }
                 continue;
             }
-            placed.push(key);
+            placed.insert(key);
             if !self.sent.contains_key(&key) {
                 // Still arriving.
                 let Some(data) = image.data()? else {

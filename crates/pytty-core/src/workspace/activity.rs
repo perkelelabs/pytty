@@ -3,6 +3,7 @@
 //! ([`Workspace::activity_items`], `show_activity`), and `pytty activity` prints it
 //! ([`Workspace::activity`]).
 
+use std::collections::HashMap;
 use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 
 use pytty_vt::{ProgramState, Progress};
@@ -219,7 +220,7 @@ impl Workspace {
                 )
             })
             .collect();
-        palette::filter_items(items, query)
+        palette::filter_items(items, query, &HashMap::new())
     }
 
     /// A number that changes each time the activity list can change: a pane's program

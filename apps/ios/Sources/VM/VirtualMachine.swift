@@ -279,7 +279,7 @@ final class VirtualMachine {
                          "-append", kernel]
             // The order is that of guest/initramfs-init.
             + drive("host", guest.appending(path: "host.img"), "format=raw,readonly=on")
-            + drive("system", Self.directory.appending(path: "peti.qcow2"), writable)
+            + drive("system", Self.directory.appending(path: "koppi.qcow2"), writable)
             + drive("home", Self.directory.appending(path: "home.qcow2"), writable)
             + ["-netdev", "user,id=net", "-device", "virtio-net-pci,netdev=net,romfile=",
                "-device", "virtio-rng-pci", "-device", "virtio-serial-pci",
@@ -404,46 +404,5 @@ private nonisolated final class Terminals: @unchecked Sendable {
             ended[port] = Date()
             close(fd)
         }
-    }
-}
-
-/// What the settings screen changes. The machine reads it when it starts.
-enum Preferences {
-    private static let store = UserDefaults.standard
-
-    static var memory: Int {
-        get { store.object(forKey: "memory") as? Int ?? defaultMemory }
-        set { store.set(newValue, forKey: "memory") }
-    }
-    static var cores: Int {
-        get { store.object(forKey: "cores") as? Int ?? min(4, ProcessInfo.processInfo.activeProcessorCount) }
-        set { store.set(newValue, forKey: "cores") }
-    }
-    static var jit: Bool {
-        get { store.object(forKey: "jit") as? Bool ?? true }
-        set { store.set(newValue, forKey: "jit") }
-    }
-    /// The name of the phone in the tailnet and for the other pyttys.
-    static var deviceName: String {
-        get { store.string(forKey: "deviceName") ?? "iphone" }
-        set { store.set(newValue, forKey: "deviceName") }
-    }
-    /// The command of New Agent.
-    static var agent: String {
-        get { store.string(forKey: "agent") ?? "claude" }
-        set { store.set(newValue, forKey: "agent") }
-    }
-    static var background: Bool {
-        get { store.object(forKey: "background") as? Bool ?? true }
-        set { store.set(newValue, forKey: "background") }
-    }
-
-    /// Half of what iOS lets the app use, in whole GiB, from 1 to 4.
-    private static var defaultMemory: Int {
-        #if targetEnvironment(simulator)
-        return 2048
-        #else
-        return min(4, max(1, Int(os_proc_available_memory() >> 31))) * 1024
-        #endif
     }
 }

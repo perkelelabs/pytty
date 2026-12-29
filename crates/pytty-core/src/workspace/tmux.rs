@@ -317,6 +317,7 @@ impl Workspace {
         session.focus(false);
         session.set_diagnostics_pane(pane);
         gateway.open_pane(tmux_pane, session.output_sink());
+        self.agent_watcher_dirty = true;
         self.panes.insert(
             pane,
             Pane {

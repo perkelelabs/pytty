@@ -9,7 +9,7 @@ final class ReadView: UIView, WKNavigationDelegate, WKScriptMessageHandler, UITe
     private let pane: UInt64
     private let core: Core
     private unowned let terminal: TerminalView
-    private let web: WKWebView
+    private let web: ReadPage
     let field = MessageField()
     private let bar = UIView()
     private let attach = UIButton(configuration: .gray())
@@ -22,8 +22,22 @@ final class ReadView: UIView, WKNavigationDelegate, WKScriptMessageHandler, UITe
         return UIPasteControl(configuration: look)
     }()
     private let hideKeyboard = UIButton(configuration: .gray())
+    private let talkButton = UIButton(configuration: .gray())
+    private let talkBar = TalkBar()
+    private var talk: Talk?
+    /// The text of the field before the turn of the user, and what the microphone heard.
+    private var beforeHeard: String?
+    private(set) var heardText = ""
+    /// The last time in the conversation: a talk reads only what is newer.
+    private var newest = ""
+    /// What the agent asked before a talk is read at its start.
+    private var lastStatus: String?
+    private let spinner = UIActivityIndicatorView(style: .medium)
     private let send = UIButton(configuration: .filled())
     private var fieldHeight: NSLayoutConstraint!
+    private var lastFieldText: String?
+    private var lastFieldLayoutSize: CGSize = .zero
+    private static let sharedDataStore = WKWebsiteDataStore.nonPersistent()
     /// The page can take messages. Those before that wait.
     private var isReady = false
     private var waiting: [String] = []
@@ -34,7 +48,11 @@ final class ReadView: UIView, WKNavigationDelegate, WKScriptMessageHandler, UITe
 
     /// The reader has the conversation of this terminal: nil until its first answer.
     private(set) var isSure: Bool? {
-        didSet { if isSure != oldValue { terminal.readingChanged() } }
+        didSet {
+            if isSure != oldValue { terminal.readingChanged() }
+            if isSure != nil { spinner.stopAnimating() }
+            if isSure == false { talk?.end() }
+        }
     }
     /// Why the terminal shows.
     private(set) var problem = ""
@@ -44,7 +62,14 @@ final class ReadView: UIView, WKNavigationDelegate, WKScriptMessageHandler, UITe
         "none": "This terminal has no conversation that can be read.",
     ]
     private static let silent = "The machine of this terminal does not answer."
-    /// Only the terminal of the user follows its conversation. The others keep what they show.
+    /// The page of the user, and not one beside it, which is ready for a swipe.
+    var isInFront = false {
+        didSet {
+            guard isInFront != oldValue else { return }
+            isInFront ? screenChanged() : talk?.end()
+        }
+    }
+    /// It follows its conversation.
     var isLive = false {
         didSet {
             guard isLive != oldValue else { return }
@@ -64,14 +89,15 @@ final class ReadView: UIView, WKNavigationDelegate, WKScriptMessageHandler, UITe
         self.core = core
         self.terminal = terminal
         let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = .nonPersistent()
+        configuration.websiteDataStore = Self.sharedDataStore
         configuration.dataDetectorTypes = []
         configuration.setURLSchemeHandler(PageFiles.shared, forURLScheme: PageFiles.scheme)
-        web = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 500), configuration: configuration)
+        web = ReadPage(frame: CGRect(x: 0, y: 0, width: 390, height: 500), configuration: configuration)
         super.init(frame: CGRect(x: 0, y: 0, width: 390, height: 600))
         configuration.userContentController.add(WeakHandler(self), name: "read")
         backgroundColor = .systemBackground
         web.navigationDelegate = self
+        web.view = self
         web.isOpaque = false
         web.backgroundColor = .clear
         web.scrollView.backgroundColor = .clear
@@ -94,6 +120,7 @@ final class ReadView: UIView, WKNavigationDelegate, WKScriptMessageHandler, UITe
     required init?(coder: NSCoder) { fatalError("not supported") }
 
     func close() {
+        talk?.end()
         isLive = false
         web.configuration.userContentController.removeAllScriptMessageHandlers()
         removeFromSuperview()
@@ -145,15 +172,33 @@ final class ReadView: UIView, WKNavigationDelegate, WKScriptMessageHandler, UITe
         send.accessibilityLabel = "Send"
         send.addAction(UIAction { [weak self] _ in self?.submit() }, for: .primaryActionTriggered)
 
+        var talkLook = hideLook
+        talkLook.image = UIImage(systemName: "waveform")
+        talkButton.configuration = talkLook
+        talkButton.maximumContentSizeCategory = .large
+        talkButton.addAction(UIAction { [weak self] _ in self?.toggleTalk() }, for: .primaryActionTriggered)
+        talkBar.skip.addAction(UIAction { [weak self] _ in self?.talk?.skip() }, for: .primaryActionTriggered)
+        talkChanged()
+        spinner.startAnimating()
+
+        web.scrollView.panGestureRecognizer.addTarget(self, action: #selector(scrolled))
+        bar.addGestureRecognizer(PullDownRecognizer { [weak self] in
+            // A long message scrolls first.
+            guard let self, field.isFirstResponder, field.contentOffset.y <= 0 else { return }
+            terminal.hideKeyboard(byUser: true)
+        })
+
         let leadingStack = UIStackView(arrangedSubviews: [attach, paste])
         leadingStack.spacing = 6
-        let trailingStack = UIStackView(arrangedSubviews: [hideKeyboard, send])
+        let trailingStack = UIStackView(arrangedSubviews: [hideKeyboard, talkButton, send])
         trailingStack.spacing = 6
 
         let line = UIView()
         line.backgroundColor = .separator
-        for view in [web, bar, line, leadingStack, field, trailingStack] { view.translatesAutoresizingMaskIntoConstraints = false }
+        for view in [web, talkBar, bar, line, leadingStack, field, trailingStack, spinner] { view.translatesAutoresizingMaskIntoConstraints = false }
         addSubview(web)
+        addSubview(spinner)
+        addSubview(talkBar)
         addSubview(bar)
         for view in [line, leadingStack, field, trailingStack] { bar.addSubview(view) }
         // In a sheet of its own iOS gives the view no size for a moment.
@@ -164,7 +209,12 @@ final class ReadView: UIView, WKNavigationDelegate, WKScriptMessageHandler, UITe
             web.topAnchor.constraint(equalTo: topAnchor),
             web.leadingAnchor.constraint(equalTo: leadingAnchor),
             web.trailingAnchor.constraint(equalTo: trailingAnchor),
-            web.bottomAnchor.constraint(equalTo: bar.topAnchor),
+            web.bottomAnchor.constraint(equalTo: talkBar.topAnchor),
+            spinner.centerXAnchor.constraint(equalTo: web.centerXAnchor),
+            spinner.centerYAnchor.constraint(equalTo: web.centerYAnchor),
+            talkBar.leadingAnchor.constraint(equalTo: leadingAnchor),
+            talkBar.trailingAnchor.constraint(equalTo: trailingAnchor),
+            talkBar.bottomAnchor.constraint(equalTo: bar.topAnchor),
             bar.leadingAnchor.constraint(equalTo: leadingAnchor),
             bar.trailingAnchor.constraint(equalTo: trailingAnchor),
             bottom,
@@ -187,14 +237,101 @@ final class ReadView: UIView, WKNavigationDelegate, WKScriptMessageHandler, UITe
             trailingStack.bottomAnchor.constraint(equalTo: field.bottomAnchor, constant: -1),
             hideKeyboard.widthAnchor.constraint(equalToConstant: 36),
             hideKeyboard.heightAnchor.constraint(equalToConstant: 36),
+            talkButton.widthAnchor.constraint(equalToConstant: 36),
+            talkButton.heightAnchor.constraint(equalToConstant: 36),
             send.widthAnchor.constraint(equalToConstant: 36),
             send.heightAnchor.constraint(equalToConstant: 36),
         ])
     }
 
+    /// The finger comes from the conversation and pulls the keyboard down with it.
+    @objc private func scrolled(_ pan: UIPanGestureRecognizer) {
+        guard field.isFirstResponder, pan.state == .changed, pan.velocity(in: self).y > 0,
+              pan.location(in: self).y > bar.frame.minY + 12 else { return }
+        terminal.hideKeyboard(byUser: true)
+    }
+
     /// Shows the dismiss button while the keyboard is open.
     fileprivate func keyboardChanged() {
         hideKeyboard.isHidden = !field.isFirstResponder
+        // There is room for one of them.
+        talkButton.isHidden = field.isFirstResponder && talk == nil
+    }
+
+    // MARK: Talk
+
+    func toggleTalk() {
+        if let talk { return talk.end() }
+        _ = field.resignFirstResponder()
+        let new = Talk(self)
+        new.begins(at: newest, status: lastStatus)
+        talk = new
+        talkChanged()
+        new.start()
+    }
+
+    func talkChanged() {
+        talkBar.show(talk?.state)
+        talkButton.accessibilityLabel = talk == nil ? "Talk" : "Stop Talking"
+        talkButton.configuration?.baseBackgroundColor = talk == nil ? nil : .tintColor
+        talkButton.configuration?.baseForegroundColor = talk == nil ? nil : .white
+    }
+
+    /// What the user said without an end stays in the field.
+    func talkEnded() {
+        talk = nil
+        beforeHeard = nil
+        heardText = ""
+        talkChanged()
+        keyboardChanged()
+    }
+
+    func heard(_ text: String) {
+        let before = beforeHeard ?? field.text ?? ""
+        beforeHeard = text.isEmpty ? nil : before
+        heardText = text
+        let gap = before.isEmpty || text.isEmpty || before.last?.isWhitespace == true ? "" : " "
+        field.text = before + gap + text
+        fieldChanged()
+    }
+
+    func sendHeard() {
+        beforeHeard = nil
+        heardText = ""
+        submit()
+    }
+
+    func answer(_ choices: [String], to: Int) {
+        guard let data = try? JSONSerialization.data(withJSONObject: ["t": "read_answer", "choices": choices, "to": to] as [String: Any]) else { return }
+        pytty_app_read_message(core.handle, pane, String(decoding: data, as: UTF8.self))
+        core.poll()
+    }
+
+    #if DEBUG
+    /// The simulator has no speech for its microphone.
+    func pretend(_ text: String) { talk?.heard(text) }
+    #endif
+
+    // MARK: Reply
+
+    /// The text that is selected in the conversation goes into the message as a quote.
+    fileprivate func reply() {
+        Task {
+            let code = "const s = getSelection(); const t = String(s); s.removeAllRanges(); return t;"
+            guard let text = try? await web.callAsyncJavaScript(code, contentWorld: .page) as? String else { return }
+            quote(text)
+        }
+    }
+
+    func quote(_ text: String) {
+        let lines = text.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "\n", omittingEmptySubsequences: false)
+        guard lines.contains(where: { !$0.isEmpty }) else { return }
+        let old = (field.text ?? "").trimmingCharacters(in: .newlines)
+        field.text = (old.isEmpty ? "" : old + "\n\n") + lines.map { $0.isEmpty ? ">" : "> \($0)" }.joined(separator: "\n") + "\n\n"
+        fieldChanged()
+        _ = field.becomeFirstResponder()
+        field.selectedRange = NSRange(location: field.text.utf16.count, length: 0)
+        field.scrollRangeToVisible(field.selectedRange)
     }
 
     private func sizeText() {
@@ -203,7 +340,7 @@ final class ReadView: UIView, WKNavigationDelegate, WKScriptMessageHandler, UITe
         let size = min(traitCollection.preferredContentSizeCategory, .accessibilityMedium)
         field.font = .preferredFont(forTextStyle: .body, compatibleWith: UITraitCollection(preferredContentSizeCategory: size))
         field.placeholder.font = field.font
-        fieldChanged()
+        fieldChanged(forceLayout: true)
     }
 
     /// The web view knows no region that differs from the one of the language.
@@ -257,26 +394,180 @@ final class ReadView: UIView, WKNavigationDelegate, WKScriptMessageHandler, UITe
         DispatchQueue.main.async { open[number]?.view?.show(text) }
     }
 
-    private struct State: Decodable {
-        let t: String
-        var state: String?
+    private static func skipWS(_ bytes: String.UTF8View, _ i: inout String.UTF8View.Index) {
+        while i < bytes.endIndex {
+            switch bytes[i] {
+            case 0x20, 0x09, 0x0A, 0x0D: bytes.formIndex(after: &i)
+            default: return
+            }
+        }
+    }
+
+    private struct JSONStringSlice {
+        let start: String.UTF8View.Index
+        let end: String.UTF8View.Index
+        let hasEscape: Bool
+    }
+
+    /// Advances past a JSON string starting at its opening quote.
+    private static func scanJSONString(_ bytes: String.UTF8View, _ i: inout String.UTF8View.Index) -> JSONStringSlice? {
+        guard i < bytes.endIndex, bytes[i] == 0x22 /* " */ else { return nil }
+        bytes.formIndex(after: &i)
+        let start = i
+        var hasEscape = false
+        while i < bytes.endIndex {
+            let b = bytes[i]
+            if b == 0x5C /* \ */ {
+                hasEscape = true
+                bytes.formIndex(after: &i)
+                guard i < bytes.endIndex else { return nil }
+                bytes.formIndex(after: &i)
+            } else if b == 0x22 /* " */ {
+                let end = i
+                bytes.formIndex(after: &i)
+                return JSONStringSlice(start: start, end: end, hasEscape: hasEscape)
+            } else {
+                bytes.formIndex(after: &i)
+            }
+        }
+        return nil
+    }
+
+    private static func decodeJSONString(_ bytes: String.UTF8View, _ slice: JSONStringSlice) -> String? {
+        if !slice.hasEscape { return String(decoding: bytes[slice.start..<slice.end], as: UTF8.self) }
+        let raw = "\"" + String(decoding: bytes[slice.start..<slice.end], as: UTF8.self) + "\""
+        return try? JSONDecoder().decode(String.self, from: Data(raw.utf8))
+    }
+
+    private static func matchesASCII(_ bytes: String.UTF8View, _ slice: JSONStringSlice, _ ascii: StaticString) -> Bool {
+        if !slice.hasEscape {
+            return ascii.withUTF8Buffer { bytes[slice.start..<slice.end].elementsEqual($0) }
+        }
+        return decodeJSONString(bytes, slice).map { decoded in
+            ascii.withUTF8Buffer { decoded.utf8.elementsEqual($0) }
+        } ?? false
+    }
+
+    private static func skipJSONValue(_ bytes: String.UTF8View, _ i: inout String.UTF8View.Index) -> Bool {
+        skipWS(bytes, &i)
+        guard i < bytes.endIndex else { return false }
+        switch bytes[i] {
+        case 0x22 /* " */:
+            return scanJSONString(bytes, &i) != nil
+        case 0x7B /* { */, 0x5B /* [ */:
+            var depth = 0
+            while i < bytes.endIndex {
+                let b = bytes[i]
+                if b == 0x22 /* " */ {
+                    guard scanJSONString(bytes, &i) != nil else { return false }
+                } else if b == 0x7B || b == 0x5B {
+                    depth += 1
+                    bytes.formIndex(after: &i)
+                } else if b == 0x7D || b == 0x5D {
+                    depth -= 1
+                    bytes.formIndex(after: &i)
+                    if depth == 0 { return true }
+                } else {
+                    bytes.formIndex(after: &i)
+                }
+            }
+            return false
+        default:
+            while i < bytes.endIndex {
+                switch bytes[i] {
+                case 0x2C /* , */, 0x7D /* } */, 0x5D /* ] */, 0x20, 0x09, 0x0A, 0x0D: return true
+                default: bytes.formIndex(after: &i)
+                }
+            }
+            return true
+        }
+    }
+
+    /// Reads top-level `"state"` when top-level `"t" == "read"`, without decoding `"items"`.
+    /// Returns `nil` when the message is not a `"read"` payload.
+    private static func readState(from message: String) -> String?? {
+        let bytes = message.utf8
+        var i = bytes.startIndex
+        skipWS(bytes, &i)
+        guard i < bytes.endIndex, bytes[i] == 0x7B /* { */ else { return nil }
+        bytes.formIndex(after: &i)
+        skipWS(bytes, &i)
+        if i < bytes.endIndex, bytes[i] == 0x7D /* } */ { return nil }
+
+        var isRead = false
+        var sawT = false
+        var sawState = false
+        var stateValue: String?
+
+        while i < bytes.endIndex {
+            skipWS(bytes, &i)
+            guard let key = scanJSONString(bytes, &i) else { return nil }
+            skipWS(bytes, &i)
+            guard i < bytes.endIndex, bytes[i] == 0x3A /* : */ else { return nil }
+            bytes.formIndex(after: &i)
+            skipWS(bytes, &i)
+            guard i < bytes.endIndex else { return nil }
+
+            if matchesASCII(bytes, key, "t") {
+                guard let value = scanJSONString(bytes, &i) else { return nil }
+                sawT = true
+                isRead = matchesASCII(bytes, value, "read")
+                if !isRead { return nil }
+            } else if matchesASCII(bytes, key, "state") {
+                if bytes[i] == 0x22 /* " */ {
+                    guard let value = scanJSONString(bytes, &i) else { return nil }
+                    sawState = true
+                    stateValue = decodeJSONString(bytes, value)
+                } else {
+                    guard skipJSONValue(bytes, &i) else { return nil }
+                    sawState = true
+                    stateValue = nil
+                }
+            } else {
+                guard skipJSONValue(bytes, &i) else { return nil }
+            }
+
+            if sawT && sawState { return .some(stateValue) }
+            skipWS(bytes, &i)
+            guard i < bytes.endIndex else { return nil }
+            if bytes[i] == 0x2C /* , */ {
+                bytes.formIndex(after: &i)
+            } else if bytes[i] == 0x7D /* } */ {
+                break
+            } else {
+                return nil
+            }
+        }
+        return isRead ? .some(stateValue) : nil
     }
 
     private func show(_ message: String) {
         // The rest is for the page.
-        if message.contains("\"t\":\"read\""), let news = try? JSONDecoder().decode(State.self, from: Data(message.utf8)), news.t == "read" {
-            switch news.state {
+        if let state = Self.readState(from: message) {
+            switch state {
             case "log", "empty": isSure = true
-            // What was read stays.
-            case "offline" where isSure == true: break
+            // What was read stays, also on the page: after the background the machine answers a moment later.
+            case "offline" where isSure == true: return
             case let state:
                 problem = state.flatMap { Self.problems[$0] } ?? Self.silent
                 // Codex shows its conversation a moment after its start.
                 if isSure != nil || started.duration(to: .now) > Self.grace { isSure = false }
             }
         }
+        // The text of the terminal is only for a page without a conversation.
+        if isSure == true, message.contains(#""t":"read_text""#) { return }
+        if message.hasPrefix("{"), message.contains(#""t":"read_status""#) { lastStatus = message }
+        talk?.came(message)
+        noteTime(message)
         guard isReady else { return waiting.append(message) }
         call("message(JSON.parse(text))", message)
+    }
+
+    /// The last time of the message, without the whole of a long log: the times are in their order.
+    private func noteTime(_ message: String) {
+        guard message.utf8.starts(with: #"{"#.utf8), let key = message.range(of: #""at":""#, options: .backwards),
+              let end = message[key.upperBound...].firstIndex(of: "\"") else { return }
+        newest = max(newest, String(message[key.upperBound..<end]))
     }
 
     private func call(_ code: String, _ text: String = "") {
@@ -317,16 +608,27 @@ final class ReadView: UIView, WKNavigationDelegate, WKScriptMessageHandler, UITe
         if isLive { start() }
     }
 
+    /// Re-syncs the conversation after returning from background without destroying the web view.
+    func resumedFromBackground(reopen: Bool) {
+        guard isLive else { return }
+        if reopen {
+            start()
+        } else {
+            screenChanged()
+        }
+    }
+
     /// The terminal changed. The status and the questions come from its screen.
     func screenChanged() {
         guard isLive else { return }
+        // The pages beside that of the user wait until it is quiet.
         // Output between two frames has one notice. So once more when it is quiet: nothing is missed.
         lastScreen?.cancel()
         lastScreen = Task { [weak self] in
             guard (try? await Task.sleep(for: .milliseconds(500))) != nil, let self, isLive else { return }
             pytty_app_read_screen(core.handle, pane)
         }
-        guard !screenComes else { return }
+        guard isInFront, !screenComes else { return }
         screenComes = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
             guard let self else { return }
@@ -372,23 +674,94 @@ final class ReadView: UIView, WKNavigationDelegate, WKScriptMessageHandler, UITe
 
     func textViewDidChange(_ textView: UITextView) { fieldChanged() }
 
-    private func fieldChanged() {
+    private func fieldChanged(forceLayout: Bool = false) {
         guard fieldHeight != nil else { return }
         let text = field.text ?? ""
-        pytty_app_set_composer_draft(core.handle, pane, text, text.utf8.count)
-        field.placeholder.isHidden = !text.isEmpty
+        let textChanged = text != lastFieldText
+        if textChanged {
+            lastFieldText = text
+            pytty_app_set_composer_draft(core.handle, pane, text, text.utf8.count)
+            field.placeholder.isHidden = !text.isEmpty
+            send.accessibilityLabel = text.isEmpty ? "Enter" : "Send"
+            send.configuration?.image = UIImage(systemName: text.isEmpty ? "return" : "arrow.up")
+        }
         let width = max(100, field.bounds.width > 0 ? field.bounds.width : bounds.width - 64)
-        let needs = field.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
-        let height = min(max(38, needs.rounded(.up)), max(38, min(150, bounds.height * 0.4)))
-        field.isScrollEnabled = needs > height + 1
-        if fieldHeight.constant != height { fieldHeight.constant = height }
-        send.accessibilityLabel = text.isEmpty ? "Enter" : "Send"
-        send.configuration?.image = UIImage(systemName: text.isEmpty ? "return" : "arrow.up")
+        let layoutSize = CGSize(width: width, height: bounds.height)
+        if forceLayout || textChanged || layoutSize != lastFieldLayoutSize {
+            lastFieldLayoutSize = layoutSize
+            let needs = field.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
+            let height = min(max(38, needs.rounded(.up)), max(38, min(150, bounds.height * 0.4)))
+            field.isScrollEnabled = needs > height + 1
+            if fieldHeight.constant != height { fieldHeight.constant = height }
+        }
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         fieldChanged()
+    }
+}
+
+/// The page of the conversation. The menu of its selected text has Reply first.
+private final class ReadPage: WKWebView {
+    weak var view: ReadView?
+
+    override func buildMenu(with builder: any UIMenuBuilder) {
+        super.buildMenu(with: builder)
+        guard builder.system == .context else { return }
+        let reply = UIAction(title: "Reply", image: UIImage(systemName: "arrowshape.turn.up.left")) { [weak self] _ in self?.view?.reply() }
+        builder.insertSibling(UIMenu(options: .displayInline, children: [reply]), beforeMenu: .standardEdit)
+    }
+}
+
+/// What the microphone and the voice do, over the field.
+private final class TalkBar: UIView {
+    let skip = UIButton(configuration: .plain())
+    private let icon = UIImageView()
+    private let label = UILabel()
+    private var height: NSLayoutConstraint!
+
+    init() {
+        super.init(frame: .zero)
+        clipsToBounds = true
+        icon.contentMode = .scaleAspectFit
+        icon.tintColor = .tintColor
+        label.font = .preferredFont(forTextStyle: .subheadline)
+        label.adjustsFontForContentSizeCategory = true
+        label.maximumContentSizeCategory = .accessibilityMedium
+        skip.configuration?.title = "Skip"
+        skip.maximumContentSizeCategory = .accessibilityMedium
+        let stack = UIStackView(arrangedSubviews: [icon, label, UIView(), skip])
+        stack.spacing = 8
+        stack.alignment = .center
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        height = heightAnchor.constraint(equalToConstant: 0)
+        NSLayoutConstraint.activate([
+            height,
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            stack.centerYAnchor.constraint(equalTo: centerYAnchor),
+            icon.widthAnchor.constraint(equalToConstant: 22),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("not supported") }
+
+    func show(_ state: Talk.State?) {
+        height.constant = state == nil ? 0 : 44
+        isHidden = state == nil
+        guard let state else { return }
+        let (text, symbol) = switch state {
+        case .starting: ("Starting…", "ellipsis")
+        case .listening: ("Listening", "mic")
+        case .hearing: ("Listening. A pause sends it.", "mic.fill")
+        case .speaking: ("Speaking", "speaker.wave.2.fill")
+        }
+        label.text = text
+        icon.image = UIImage(systemName: symbol)
+        skip.isHidden = state != .speaking
     }
 }
 
@@ -416,7 +789,7 @@ final class MessageField: UITextView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("not supported") }
 
-    override var inputAccessoryView: UIView? { nil }
+    override var inputAccessoryView: UIView? { get { nil } set {} }
 
     override func layoutSubviews() {
         super.layoutSubviews()

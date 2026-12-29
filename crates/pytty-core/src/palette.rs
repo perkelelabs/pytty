@@ -2,13 +2,14 @@
 //! fuzzy-ranked (frizbee: Smith-Waterman with affine gaps, typo-tolerant for longer
 //! queries) so frontends only draw a native list and run the chosen item.
 
+use std::collections::HashMap;
 use std::fmt;
 
 use frizbee::{Config as MatchConfig, Matcher, Matching, Pattern};
 
 use crate::action::Action;
 use crate::config::{Appearance, ConfigError, color_schemes};
-use crate::layout::{PaneId, TabId, WindowId};
+use crate::layout::{LayoutNodeKind, PaneId, TabId, TabSnapshot, WindowId};
 use crate::workspace::Workspace;
 
 /// What a palette item is.
@@ -29,7 +30,7 @@ pub enum PaletteKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PaletteItem {
     /// Pass to [`Workspace::run_palette_item`]: `action:<id>`, `tab:<id>`,
-    /// `profile:<name>`, `scheme:<name>` or `pane:<id>`.
+    /// `pane:<id>`, `profile:<name>` or `scheme:<name>`.
     pub id: String,
     pub title: String,
     pub subtitle: String,
@@ -72,11 +73,13 @@ impl Workspace {
     /// Palette rows for `query`, best match first; an empty query lists everything (enabled
     /// actions, then tabs, profiles and colour schemes, then disabled actions). Space-separated
     /// words must all match (fzf syntax: `'exact`, `^prefix`, `suffix$`, `!not`). Titles are
-    /// searched; typo-tolerant matches are added below the others only when fewer than three
+    /// searched, and below their matches the tabs whose machine, space or directory have the
+    /// words. Typo-tolerant matches are added below the others only when fewer than three
     /// enabled items match. Disabled actions always come after the enabled items. `matched`
-    /// marks the title's characters (never empty for a non-empty query).
+    /// marks the title's characters (for a non-empty query it is empty only for a tab that
+    /// was not found by its title alone).
     pub fn palette_items(&self, query: &str) -> Vec<PaletteItem> {
-        filter_items(self.all_palette_items(), query)
+        filter_items(self.all_palette_items(), query, &self.tab_places())
     }
 
     /// Run a palette item by its id. Returns whether it did anything; a disabled action
@@ -152,6 +155,30 @@ impl Workspace {
         })
     }
 
+    /// What a tab can be found by besides its title, for each tab row of the palette by its
+    /// id: the names of its machine and its space, and its directory.
+    fn tab_places(&self) -> HashMap<String, String> {
+        let mut places = HashMap::new();
+        for all in self.windows().into_iter().filter_map(|w| self.spaces(w)) {
+            for space in &all.spaces {
+                let machine = self.machine_name(space.machine.as_deref());
+                for tab in &space.tabs {
+                    let cwd = self.session(tab.focused).and_then(|s| s.cwd());
+                    let cwd = cwd.map_or(String::new(), |cwd| cwd.path.display().to_string());
+                    let place = format!("{machine}\n{}\n{cwd}", space.name);
+                    places.insert(format!("tab:{}", tab.id.get()), place);
+                    for pane in other_panes(tab) {
+                        let cwd = self.session(pane).and_then(|s| s.cwd());
+                        let cwd = cwd.map_or(String::new(), |cwd| cwd.path.display().to_string());
+                        let place = format!("{machine}\n{}\n{cwd}", space.name);
+                        places.insert(format!("pane:{}", pane.get()), place);
+                    }
+                }
+            }
+        }
+        places
+    }
+
     fn all_palette_items(&self) -> Vec<PaletteItem> {
         let mut items = Vec::new();
         let item = |id: String, title: String, subtitle: String, kind| PaletteItem {
@@ -190,6 +217,8 @@ impl Workspace {
         }
         let windows = self.windows();
         let count = windows.len();
+        let first_tab = items.len();
+        let mut favorites = 0;
         for (w, window) in windows.into_iter().enumerate() {
             let Some(all) = self.spaces(window) else {
                 continue;
@@ -202,16 +231,33 @@ impl Workspace {
                 let name =
                     (all.spaces.len() > 1 || space.machine.is_some()).then_some(full_name.as_str());
                 for (t, tab) in space.tabs.iter().enumerate() {
-                    let mut subtitle = place(Some(t), name, w, count);
-                    if let Some(cwd) = self.session(tab.focused).and_then(|s| s.cwd()) {
-                        subtitle.push_str(&format!(" - {}", cwd.path.display()));
-                    }
-                    items.push(item(
+                    let row = |id: String, title: String, pane: PaneId| {
+                        let mut subtitle = place(Some(t), name, w, count);
+                        if let Some(cwd) = self.session(pane).and_then(|s| s.cwd()) {
+                            subtitle.push_str(&format!(" - {}", cwd.path.display()));
+                        }
+                        if tab.favorite {
+                            subtitle = format!("Favorite \u{b7} {subtitle}");
+                        }
+                        item(id, title, subtitle, PaletteKind::Tab)
+                    };
+                    let mut rows = vec![row(
                         format!("tab:{}", tab.id.get()),
                         tab.title.clone(),
-                        subtitle,
-                        PaletteKind::Tab,
-                    ));
+                        tab.focused,
+                    )];
+                    // The title of a tab is that of its focused pane: the others have rows too.
+                    for pane in other_panes(tab) {
+                        let title = self.pane_tab_title(pane).unwrap_or_default();
+                        rows.push(row(format!("pane:{}", pane.get()), title, pane));
+                    }
+                    if tab.favorite {
+                        let at = first_tab + favorites;
+                        favorites += rows.len();
+                        items.splice(at..at, rows);
+                    } else {
+                        items.extend(rows);
+                    }
                 }
             }
         }
@@ -277,17 +323,24 @@ const MIN_EXACT_MATCHES: usize = 3;
 pub(crate) const MAX_QUERY_CHARS: usize = 200;
 
 /// The `items` whose titles match `query`, ranked as the palette ranks them, with their
-/// `matched` characters; an empty query keeps all of them in their order. Disabled items come
-/// after the enabled ones.
-pub(crate) fn filter_items(items: Vec<PaletteItem>, query: &str) -> Vec<PaletteItem> {
+/// `matched` characters; an empty query keeps all of them in their order. `places` has more
+/// text of some items by their id: an item with each word in its title or there comes after
+/// the matches of the titles. Disabled items come after the enabled ones.
+pub(crate) fn filter_items(
+    items: Vec<PaletteItem>,
+    query: &str,
+    places: &HashMap<String, String>,
+) -> Vec<PaletteItem> {
     let query = query.trim();
     if query.is_empty() {
         return items;
     }
     let titles: Vec<&str> = items.iter().map(|i| i.title.as_str()).collect();
+    let by_place = match_places(&items, query, places);
     // Disabled matches do not count towards the typo-tolerant fallback, so the enabled
     // results are the same as when the palette did not list disabled actions.
-    let found = rank_titles(&titles, query, |i| items.get(i).is_some_and(|i| i.enabled));
+    let enabled = |i: usize| items.get(i).is_some_and(|i| i.enabled);
+    let found = rank_titles_and(&titles, query, by_place, enabled);
     let mut slots: Vec<Option<PaletteItem>> = items.into_iter().map(Some).collect();
     let mut ranked: Vec<PaletteItem> = found
         .into_iter()
@@ -299,6 +352,24 @@ pub(crate) fn filter_items(items: Vec<PaletteItem>, query: &str) -> Vec<PaletteI
         .collect();
     disabled_last(&mut ranked);
     ranked
+}
+
+/// The `items` with a text in `places` that have each word of `query` in the title or in that
+/// text, in their order. The syntax for titles (`!not`, `^prefix`, ...) finds nothing here.
+fn match_places(
+    items: &[PaletteItem],
+    query: &str,
+    places: &HashMap<String, String>,
+) -> Vec<(usize, Vec<u32>)> {
+    let query = query.to_lowercase();
+    let has_words = |item: &PaletteItem| {
+        places.get(&item.id).is_some_and(|place| {
+            let text = format!("{}\n{place}", item.title).to_lowercase();
+            query.split_whitespace().all(|word| text.contains(word))
+        })
+    };
+    let found = items.iter().enumerate().filter(|(_, item)| has_words(item));
+    found.map(|(index, _)| (index, Vec::new())).collect()
 }
 
 /// Move the disabled items after the enabled ones; each part keeps its order.
@@ -346,8 +417,20 @@ pub(crate) fn rank_titles(
     query: &str,
     counts: impl Fn(usize) -> bool,
 ) -> Vec<(usize, Vec<u32>)> {
+    rank_titles_and(titles, query, Vec::new(), counts)
+}
+
+/// Like [`rank_titles`], with the matches `others` (unique indices) after those of the titles
+/// and before the typo-tolerant ones. They count too.
+fn rank_titles_and(
+    titles: &[&str],
+    query: &str,
+    others: Vec<(usize, Vec<u32>)>,
+    counts: impl Fn(usize) -> bool,
+) -> Vec<(usize, Vec<u32>)> {
     let patterns = Pattern::parse_query(query);
     let mut found = match_titles(titles, patterns.iter().cloned());
+    add_new(&mut found, others);
     if found.iter().filter(|(i, _)| counts(*i)).count() < MIN_EXACT_MATCHES {
         add_new(&mut found, match_titles(titles, typo_tolerant(patterns)));
     }
@@ -539,6 +622,14 @@ fn char_index(text: &str, byte: u32) -> Option<u32> {
     u32::try_from(text[..byte_usize].chars().count()).ok()
 }
 
+/// The panes of a split tab without its focused one, which gives the tab its title.
+fn other_panes(tab: &TabSnapshot) -> impl Iterator<Item = PaneId> {
+    tab.nodes.iter().filter_map(|node| match node.kind {
+        LayoutNodeKind::Pane(pane) if pane != tab.focused => Some(pane),
+        _ => None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -641,6 +732,90 @@ mod tests {
             ws.run_palette_item("profile:nope"),
             Err(PaletteError::Unknown(_))
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn finds_each_pane_of_a_split_tab() {
+        let mut ws = workspace("");
+        let window = ws.open_window(None).unwrap();
+        let first = ws.focused_pane(window).unwrap();
+        assert!(
+            ws.perform(Action::Split(crate::Direction::Right), first)
+                .unwrap()
+        );
+        let second = ws.focused_pane(window).unwrap();
+        let tab = ws.snapshot(window).unwrap().tabs[0].id;
+        let rows = |ws: &Workspace| -> Vec<String> {
+            let items = ws.palette_items("").into_iter();
+            items
+                .filter(|i| i.kind == PaletteKind::Tab)
+                .map(|i| i.id)
+                .collect()
+        };
+        let row = |pane: PaneId| format!("pane:{}", pane.get());
+        assert_eq!(rows(&ws), [format!("tab:{}", tab.get()), row(first)]);
+        assert!(ws.run_palette_item(&row(first)).unwrap());
+        assert_eq!(ws.focused_pane(window), Some(first));
+        assert_eq!(rows(&ws), [format!("tab:{}", tab.get()), row(second)]);
+        // The panes of a tab with a name have it too, and the program title after it.
+        ws.set_tab_title(tab, Some("Zebra".into()));
+        let title = ws.pane_tab_title(second).unwrap();
+        assert!(title.starts_with("Zebra"), "{title}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn finds_tabs_by_machine_space_and_directory() {
+        let mut ws = workspace("");
+        ws.set_shows_spaces(true);
+        let window = ws.open_window(None).unwrap();
+        let space = ws.spaces(window).unwrap().spaces[0].id;
+        assert!(ws.rename_space(space, Some("Billing Zebra".into())));
+        let tab = |ws: &Workspace| ws.spaces(window).unwrap().spaces[0].tabs[0].clone();
+        let id = format!("tab:{}", tab(&ws).id.get());
+        let machine = ws.machine_name(None);
+        for query in ["zebra", "ZEBRA bill", &machine, &format!("{machine} zebra")] {
+            let found = ws.palette_items(query);
+            assert!(found.iter().any(|i| i.id == id), "{query}: {found:?}");
+        }
+        // The only match: no typo-tolerant noise above it.
+        assert_eq!(ws.palette_items("billing zebra")[0].id, id);
+        assert!(!ws.palette_items("zebra horse").iter().any(|i| i.id == id));
+        assert!(!ws.palette_items("!zebra").iter().any(|i| i.id == id));
+    }
+
+    #[test]
+    fn matches_of_the_place_come_after_those_of_the_title() {
+        let row = |id: &str, title: &str| PaletteItem {
+            id: id.into(),
+            title: title.into(),
+            subtitle: String::new(),
+            shortcut_label: None,
+            kind: PaletteKind::Tab,
+            matched: Vec::new(),
+            enabled: true,
+        };
+        let items = vec![
+            row("tab:1", "zsh"),
+            row("tab:2", "pytty"),
+            row("tab:3", "vim"),
+        ];
+        let places = [
+            ("tab:1", "main\npytty\n/home/me/dev/pytty"),
+            ("tab:2", "x\nweb\n/tmp"),
+        ];
+        let places = places
+            .map(|(id, place)| (id.to_owned(), place.to_owned()))
+            .into();
+        let ids = |query: &str| -> Vec<String> {
+            let found = filter_items(items.clone(), query, &places);
+            found.into_iter().map(|i| i.id).collect()
+        };
+        assert_eq!(ids("pytty"), ["tab:2", "tab:1"]);
+        assert_eq!(ids("zsh main"), ["tab:1"], "one word in each");
+        assert_eq!(ids("dev/pytty"), ["tab:1"]);
+        assert_eq!(ids(""), ["tab:1", "tab:2", "tab:3"]);
     }
 
     #[test]

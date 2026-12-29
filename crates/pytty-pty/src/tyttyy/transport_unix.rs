@@ -91,7 +91,8 @@ impl Process {
         match self {
             Self::Command(pid) => {
                 let _ = rustix::process::kill_process(*pid, Signal::TERM);
-                let _ = rustix::process::waitpid(Some(*pid), WaitOptions::NOHANG);
+                // It needs a moment to end, and a caller can be the UI thread.
+                let _ = crate::unix::reap_in_background(*pid, |_| {});
             }
             // The reader thread has a copy: only a shutdown ends the connection.
             Self::Socket(socket) => {
@@ -212,6 +213,24 @@ mod tests {
         assert_eq!(Socket::of(&tcp), Some(Socket::Tcp("box:9092")));
         for command in [&["unix"][..], &["ssh", "main"], &["unix", "a", "b"]] {
             assert_eq!(Socket::of(&transport(command)), None);
+        }
+    }
+
+    /// One that does not end with its input, as an ssh that still connects.
+    #[test]
+    fn a_terminated_command_leaves_no_zombie() {
+        let (mut process, input, _output) = spawn(&transport(&["sleep", "60"])).unwrap();
+        let Process::Command(pid) = process else {
+            panic!("not a command");
+        };
+        drop(input);
+        assert!(!process.ended());
+        process.terminate();
+        // The signal 0 still reaches a zombie.
+        let start = std::time::Instant::now();
+        while rustix::process::test_kill_process(pid).is_ok() {
+            assert!(start.elapsed() < Duration::from_secs(5), "{pid:?} stays");
+            std::thread::sleep(Duration::from_millis(5));
         }
     }
 

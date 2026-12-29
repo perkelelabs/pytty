@@ -216,6 +216,23 @@ pub unsafe extern "C" fn pytty_surface_new(
     }))
 }
 
+/// Frees spare GPU buffers and the session's cached render state while a surface is hidden
+/// or covered, or under memory pressure. Safe to call from any thread.
+///
+/// # Safety
+/// `surface` is live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pytty_surface_trim(surface: *mut PyTTYSurface) {
+    let surface = unsafe { &*surface };
+    let mut guard = surface.lock();
+    if let Some(renderer) = guard.renderer.as_mut() {
+        renderer.trim();
+    }
+    surface.session.trim_render_state();
+    guard.force = true;
+    guard.stale = true;
+}
+
 /// Frees the surface and its renderer. The frontend's render thread must no longer use it.
 ///
 /// # Safety
@@ -224,6 +241,12 @@ pub unsafe extern "C" fn pytty_surface_new(
 pub unsafe extern "C" fn pytty_surface_free(surface: *mut PyTTYSurface) {
     if !surface.is_null() {
         drop(unsafe { Box::from_raw(surface) });
+    }
+}
+
+impl Drop for PyTTYSurface {
+    fn drop(&mut self) {
+        self.session.release_size();
     }
 }
 
@@ -303,6 +326,7 @@ impl Inner {
             };
             if self.preview {
                 self.grid = None;
+                session.release_size();
             } else if self.grid != Some(grid) {
                 self.grid = Some(grid);
                 log_err("resize", session.resize(grid));
@@ -342,7 +366,11 @@ pub unsafe extern "C" fn pytty_surface_resize(
 /// `surface` is live.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pytty_surface_set_preview(surface: *mut PyTTYSurface, preview: bool) {
-    unsafe { &*surface }.wanted().preview = preview;
+    let surface = unsafe { &*surface };
+    surface.wanted().preview = preview;
+    if preview {
+        surface.session.release_size();
+    }
 }
 
 /// The pane's font may have changed (window font size, config reload, profile switch):

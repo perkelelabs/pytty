@@ -38,8 +38,10 @@ use crate::backend::PresentTrace;
 /// its colours are sRGB.
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
 pub(super) const VIEW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8UnormSrgb;
-/// One drawable on screen and one being drawn: a frame latency of one.
-pub(super) const DRAWABLES: usize = 2;
+/// One drawable on screen and one being drawn: a frame latency of one. An iPhone needs a third,
+/// as the fetcher always holds one: with two, a frame about 20 ms after another one did not show
+/// until the next (a PowerShell prompt hides the cursor and then writes the text).
+pub(super) const DRAWABLES: usize = if cfg!(target_os = "ios") { 3 } else { 2 };
 /// How long `render` waits for a drawable before skipping the frame (Core Animation's own
 /// `nextDrawable` timeout).
 const WAIT: Duration = Duration::from_secs(1);

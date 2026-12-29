@@ -161,6 +161,13 @@ impl StatusTracker {
         self.records.len() != before
     }
 
+    /// Whether a `done` record already exists for `id`.
+    pub(crate) fn has_done(&self, id: Option<&str>) -> bool {
+        self.records
+            .iter()
+            .any(|(_, r)| r.id.as_deref() == id && r.state == ProgramState::Done)
+    }
+
     /// The user is back in the pane: finished and failed work has been seen. See
     /// [`Self::end_seen`] for the result.
     pub(crate) fn seen(&mut self) -> Option<ProgramStatusReport> {

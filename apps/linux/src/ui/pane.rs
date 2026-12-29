@@ -12,13 +12,16 @@ use std::rc::Rc;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::{gdk, glib, graphene};
-use pytty_core::{Action, Axis, Direction, PaneId, PaneRect, Rect};
+use pytty_core::{Action, Axis, Direction, PaneId, PaneRect, Rect, TabId};
 
 use super::app::{PyTTYApplication, with_ws};
 use super::composer::ComposerBar;
 use super::menus;
+use super::read_view::ReadView;
+use super::sidebar::{AgentTabDrag, dragged_tab, drop_tab_on_pane};
 use super::split::allocation;
 use super::terminal::TerminalWidget;
+use super::window::SingleTabDrag;
 
 /// Fallback thickness (logical px) for collapsed pane strips when no bar has measured yet.
 pub const DEFAULT_STRIP: f32 = 25.0;
@@ -131,8 +134,12 @@ pub fn drop_pane(source: PaneId, target: PaneId, x: f32, y: f32) -> bool {
     with_ws(|ws| ws.move_pane(source, target, side))
 }
 
-/// Whether the pane being dragged may land on `target`: not on itself, not on the pinned pane.
-fn accepts_drop(target: PaneId) -> bool {
+/// Whether what is dragged may land on `target`: a tab (`value`, see [`dragged_tab`]) of
+/// another tab than that of `target`, or a pane, not on itself and not on the pinned pane.
+fn accepts_drop(target: PaneId, value: Option<&glib::Value>) -> bool {
+    if let Some(tab) = value.and_then(dragged_tab) {
+        return with_ws(|ws| ws.can_merge_tab(tab, target));
+    }
     DRAGGED.get().is_some_and(|source| source != target)
         && with_ws(|ws| !ws.action_info(pytty_core::Action::PinPane, target).checked)
 }
@@ -240,9 +247,22 @@ pub struct PaneView {
     offload: gtk::GraphicsOffload,
     strip: VerticalStrip,
     composer: RefCell<Option<Rc<ComposerBar>>>,
+    read_view: RefCell<Option<Rc<ReadView>>>,
+    reading: Cell<bool>,
     collapsed: Rc<Cell<Option<Axis>>>,
     ignore_double: Rc<Cell<bool>>,
     terminal: TerminalWidget,
+    /// The box over the half that a drop takes, and that half.
+    highlight: gtk::Box,
+    drop_side: Rc<Cell<Option<Direction>>>,
+}
+
+/// Shows `highlight` over the half `to`, or hides it.
+fn show_drop(highlight: &gtk::Box, side: &Cell<Option<Direction>>, to: Option<Direction>) {
+    if side.replace(to) != to {
+        highlight.set_visible(to.is_some());
+        highlight.queue_resize();
+    }
 }
 
 impl PaneView {
@@ -320,14 +340,18 @@ impl PaneView {
             pin,
             offload,
             strip,
+            highlight,
+            drop_side: Rc::default(),
             composer: RefCell::new(None),
+            read_view: RefCell::new(None),
+            reading: Cell::new(false),
             collapsed: Rc::new(Cell::new(None)),
             ignore_double: Rc::new(Cell::new(false)),
             terminal,
         };
         view.setup_bar();
         view.setup_strip();
-        view.setup_drop(&highlight);
+        view.setup_drop();
         view
     }
 
@@ -498,10 +522,14 @@ impl PaneView {
         widget.add_controller(drag);
     }
 
-    /// Panes take other panes: the half nearest the pointer lights up, the drop moves the pane.
-    fn setup_drop(&self, highlight: &gtk::Box) {
+    /// Panes take other panes and tabs: the half nearest the pointer lights up, and the drop
+    /// moves the pane, or all panes of the tab, there. A tab that cannot land here is not
+    /// taken: then it opens a new window, as it does outside the windows. A page of a tab view
+    /// comes through [`PaneView::drop_at`].
+    fn setup_drop(&self) {
         let id = self.id;
-        let side: Rc<Cell<Option<Direction>>> = Rc::default();
+        let highlight = &self.highlight;
+        let side = self.drop_side.clone();
         self.root.connect_get_child_position(glib::clone!(
             #[strong]
             side,
@@ -520,14 +548,16 @@ impl PaneView {
             highlight,
             #[strong]
             side,
-            move |to: Option<Direction>| {
-                if side.replace(to) != to {
-                    highlight.set_visible(to.is_some());
-                    highlight.queue_resize();
-                }
-            }
+            move |to: Option<Direction>| show_drop(&highlight, &side, to)
         );
-        let drop = gtk::DropTarget::new(PaneDrag::static_type(), gdk::DragAction::MOVE);
+        let drop = gtk::DropTarget::new(glib::Type::INVALID, gdk::DragAction::MOVE);
+        drop.set_types(&[
+            PaneDrag::static_type(),
+            SingleTabDrag::static_type(),
+            AgentTabDrag::static_type(),
+        ]);
+        // The value of a local drag is there during the motion, so the pane can ask the core.
+        drop.set_preload(true);
         let hover = glib::clone!(
             #[weak(rename_to = root)]
             self.root,
@@ -535,8 +565,8 @@ impl PaneView {
             show,
             #[upgrade_or]
             gdk::DragAction::empty(),
-            move |_: &gtk::DropTarget, x: f64, y: f64| {
-                if !accepts_drop(id) {
+            move |target: &gtk::DropTarget, x: f64, y: f64| {
+                if !accepts_drop(id, target.value().as_ref()) {
                     show(None);
                     return gdk::DragAction::empty();
                 }
@@ -562,15 +592,17 @@ impl PaneView {
             false,
             move |_, value, x, y| {
                 show(None);
-                let Ok(source) = value.get::<PaneDrag>() else {
-                    return false;
-                };
-                let moved = drop_pane(
-                    PaneId::from_raw(source.0),
-                    id,
+                let (x, y) = (
                     x as f32 / root.width().max(1) as f32,
                     y as f32 / root.height().max(1) as f32,
                 );
+                if let Some(tab) = dragged_tab(value) {
+                    return drop_tab_on_pane(value, tab, id, drop_side(id, x, y));
+                }
+                let Ok(source) = value.get::<PaneDrag>() else {
+                    return false;
+                };
+                let moved = drop_pane(PaneId::from_raw(source.0), id, x, y);
                 // The new layout arrives after the drop has finished.
                 glib::idle_add_local_once(|| {
                     if let Some(app) = PyTTYApplication::get() {
@@ -587,12 +619,101 @@ impl PaneView {
         self.id
     }
 
+    /// The pointer drags a tab at a point of `relative_to` (`at`; `None`: not over it): lights
+    /// up the half of this pane that the tab would take, and returns it.
+    pub fn drop_at(
+        &self,
+        at: Option<(TabId, f64, f64)>,
+        relative_to: &gtk::Widget,
+    ) -> Option<(PaneId, Direction)> {
+        let side = at.and_then(|(tab, x, y)| {
+            let bounds = self.root.compute_bounds(relative_to)?;
+            let point = graphene::Point::new(x as f32, y as f32);
+            let inside = self.root.is_mapped() && bounds.contains_point(&point);
+            (inside && with_ws(|ws| ws.can_merge_tab(tab, self.id))).then(|| {
+                let x = (point.x() - bounds.x()) / bounds.width().max(1.0);
+                let y = (point.y() - bounds.y()) / bounds.height().max(1.0);
+                drop_side(self.id, x, y)
+            })
+        });
+        show_drop(&self.highlight, &self.drop_side, side);
+        side.map(|side| (self.id, side))
+    }
+
     pub fn terminal(&self) -> &TerminalWidget {
         &self.terminal
     }
 
     pub fn composer(&self) -> Option<Rc<ComposerBar>> {
         self.composer.borrow().clone()
+    }
+
+    pub fn is_reading(&self) -> bool {
+        self.reading.get() && self.collapsed.get().is_none()
+    }
+
+    pub fn read_view(&self) -> Option<Rc<ReadView>> {
+        self.read_view.borrow().clone()
+    }
+
+    pub fn focus_read(&self) {
+        if let Some(view) = self.read_view.borrow().as_ref() {
+            view.grab_focus();
+        }
+    }
+
+    pub fn notify_read_screen(&self) {
+        if self.is_reading()
+            && let Some(view) = self.read_view.borrow().clone()
+        {
+            view.screen_changed();
+        }
+    }
+
+    pub fn set_reading(&self, agent: Option<pytty_read::Agent>) {
+        if !self.reading.get() && agent.is_none() && self.read_view.borrow().is_none() {
+            return;
+        }
+        let show = self.collapsed.get().is_none() && agent.is_some();
+        self.reading.set(agent.is_some());
+        if let Some(agent) = agent
+            && show
+        {
+            let mut slot = self.read_view.borrow_mut();
+            let view = if let Some(existing) = slot.as_ref() {
+                existing.set_agent(agent);
+                existing.clone()
+            } else {
+                let pane = self.id;
+                let root_for_term = self.root.clone();
+                let view = ReadView::new(pane, agent, move || {
+                    if let Some(win) = root_for_term
+                        .root()
+                        .and_downcast::<super::window::PyTTYWindow>()
+                    {
+                        win.set_reading_for(pane, false);
+                    }
+                });
+                self.column.append(&view.root);
+                slot.replace(view.clone());
+                view
+            };
+            drop(slot);
+            self.offload.set_visible(false);
+            if let Some(bar) = self.composer.borrow().as_ref() {
+                bar.set_visible(false);
+            }
+            view.root.set_visible(true);
+        } else {
+            if let Some(view) = self.read_view.borrow_mut().take() {
+                view.close();
+                self.column.remove(&view.root);
+            }
+            if self.collapsed.get().is_none() {
+                self.offload.set_visible(true);
+            }
+            self.sync_composer();
+        }
     }
 
     pub fn focus_composer(&self) {
@@ -606,7 +727,9 @@ impl PaneView {
     /// pane's terminal upward without changing sibling splits.
     pub fn sync_composer(&self) {
         let pane = self.id;
-        let open = self.collapsed.get().is_none() && with_ws(|ws| ws.composer_open(pane));
+        let open = self.collapsed.get().is_none()
+            && !self.reading.get()
+            && with_ws(|ws| ws.composer_open(pane));
         if open {
             let mut slot = self.composer.borrow_mut();
             let bar = slot
@@ -662,16 +785,22 @@ impl PaneView {
     }
 
     /// Mirrors the core: whether the pane shows its title bar, whether another pane's zoom
-    /// collapsed it, its title and its pin.
-    pub fn sync(&self, title_bar: bool, collapsed: Option<Axis>) {
-        self.collapsed.set(collapsed);
+    /// collapsed it, its title and its pin. Returns `true` when title-bar or collapse layout
+    /// state changed.
+    pub fn sync(&self, title_bar: bool, collapsed: Option<Axis>) -> bool {
+        let prev_collapsed = self.collapsed.replace(collapsed);
+        let prev_bar = self.bar.is_visible();
         match collapsed {
             None => {
                 self.bar.remove_css_class("collapsed");
                 self.bar.set_vexpand(false);
                 self.bar.set_visible(title_bar);
                 self.bar.set_tooltip_text(None);
-                self.offload.set_visible(true);
+                let reading = self.reading.get() && self.read_view.borrow().is_some();
+                self.offload.set_visible(!reading);
+                if let Some(view) = self.read_view.borrow().as_ref() {
+                    view.root.set_visible(reading);
+                }
                 self.strip.set_visible(false);
             }
             Some(Axis::Vertical) => {
@@ -679,6 +808,9 @@ impl PaneView {
                 self.bar.set_vexpand(true);
                 self.bar.set_visible(true);
                 self.offload.set_visible(false);
+                if let Some(view) = self.read_view.borrow().as_ref() {
+                    view.root.set_visible(false);
+                }
                 self.strip.set_visible(false);
             }
             Some(Axis::Horizontal) => {
@@ -686,9 +818,13 @@ impl PaneView {
                 self.bar.set_vexpand(false);
                 self.bar.set_visible(false);
                 self.offload.set_visible(false);
+                if let Some(view) = self.read_view.borrow().as_ref() {
+                    view.root.set_visible(false);
+                }
                 self.strip.set_visible(true);
             }
         }
+        let layout_changed = prev_collapsed != collapsed || prev_bar != self.bar.is_visible();
         if self.bar.is_visible() || self.strip.is_visible() {
             self.refresh_title();
         }
@@ -696,6 +832,7 @@ impl PaneView {
             refresh_pin(&self.pin, self.id);
         }
         self.sync_composer();
+        layout_changed
     }
 
     /// The pane's program changed its title.
@@ -769,5 +906,13 @@ impl PaneView {
     pub fn measure(&self, orientation: gtk::Orientation, for_size: i32) -> (i32, i32) {
         let (min, nat, ..) = self.root.measure(orientation, for_size);
         (min, nat)
+    }
+}
+
+impl Drop for PaneView {
+    fn drop(&mut self) {
+        if let Some(view) = self.read_view.borrow_mut().take() {
+            view.close();
+        }
     }
 }

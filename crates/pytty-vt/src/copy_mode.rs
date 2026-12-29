@@ -496,10 +496,14 @@ impl Vt {
 
     /// The row of the `count`th prompt above (`older`) or below `row`.
     fn prompt_from(&self, row: u64, older: bool, count: u32) -> Option<u64> {
-        let mut rows: Vec<u64> = self
-            .active_screen_marks()
-            .map(|(row, _)| u64::from(row))
-            .collect();
+        let mut rows: Vec<u64> = if self.alt_screen() {
+            self.alt_marks.iter().map(|m| m.row).collect()
+        } else {
+            self.primary_marks
+                .iter()
+                .filter_map(|m| self.primary_rows.to_screen(m.row))
+                .collect()
+        };
         rows.sort_unstable();
         rows.dedup();
         let count = usize::try_from(count).unwrap_or(usize::MAX);
