@@ -128,8 +128,10 @@ pub struct SendKey {
 /// they can be other ones in the settings of the agent, and Claude Code has others for a terminal
 /// that cannot report Ctrl+Enter. `None` when no message waits.
 pub fn send_now(agent: Agent, screen: &str) -> Option<Vec<SendKey>> {
-    let rows = screen.trim_end().lines().rev().take(WORK_ROWS);
-    let keys = rows.map(str::trim).find_map(|row| match agent {
+    // In a tall window Claude Code leaves most of the rows between the message and its field empty.
+    let rows = screen.lines().rev().map(str::trim);
+    let mut rows = rows.filter(|row| !row.is_empty()).take(WORK_ROWS);
+    let keys = rows.find_map(|row| match agent {
         // `⎿  Queued · ctrl+enter to send now`
         Agent::Claude => {
             let hint = row.strip_prefix('⎿')?.trim().strip_prefix("Queued · ")?;
@@ -1068,6 +1070,14 @@ mod tests {
         assert_eq!(
             send_now(Agent::Codex, codex),
             Some(vec![key(SendKeyCode::Escape, false, false, false)])
+        );
+        let tall = format!(
+            "❯ next\n  ⎿  Queued · ctrl+enter to send now\n{}❯ \n",
+            "\n".repeat(80)
+        );
+        assert_eq!(
+            send_now(Agent::Claude, &tall),
+            send_now(Agent::Claude, claude)
         );
         // A text about it is not a message that waits.
         assert_eq!(

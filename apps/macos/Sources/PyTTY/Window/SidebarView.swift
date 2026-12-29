@@ -21,6 +21,11 @@ final class SidebarView: NSView {
     var menuOfRow: ((Int) -> NSMenu?)?
     /// A click on the sort label at the right of the `agents` heading.
     var onToggleSort: (() -> Void)?
+    /// The menu of the row of this pane in the agents list.
+    var menuOfAgent: ((PaneID) -> NSMenu?)?
+    /// Whether the tab of an agent row can move to a space, and a drop of the row on it.
+    var canMoveAgent: ((PaneID, UInt64) -> Bool)?
+    var onMoveAgent: ((PaneID, UInt64) -> Void)?
     /// The divider grip was dragged to a share in parts of 1000.
     var onDragDivider: ((UInt32) -> Void)?
     /// A double click on the divider grip resets it to the default place.
@@ -83,6 +88,8 @@ final class SidebarView: NSView {
     /// (window coordinates).
     private var press: (row: SidebarListRow, item: SidebarListRow.Item?, at: NSPoint)?
     private var dragging = false
+    /// The picture of a dragged agent row at the pointer, over the lists.
+    private var dragImage: SidebarDragImage?
     /// Under 4 pt of motion a press is a click.
     static let dragDistance: CGFloat = 4
     private static let headingTop: CGFloat = 6
@@ -224,6 +231,7 @@ final class SidebarView: NSView {
         machinesScroll.isHidden = machines.isEmpty
         fill(&rows, in: spacesDoc, spaces)
         fill(&agentRows, in: agentsDoc, agents)
+        dimDraggedAgent()
         noAgents.isHidden = !agents.isEmpty
         needsLayout = true
         layoutSubtreeIfNeeded()
@@ -434,23 +442,41 @@ final class SidebarView: NSView {
         guard let press else { return }
         if !dragging, hypot(point.x - press.at.x, point.y - press.at.y) < Self.dragDistance { return }
         dragging = true
-        // Only a space row moves.
+        if case .agent(let pane)? = press.item {
+            let target = agentDropSpace(pane, at: point)
+            // The space at the pointer stands out, and those that do not take the tab dim.
+            for row in rows {
+                guard case .space(let id)? = row.data?.item else { continue }
+                row.drop = id == target ? .target : canMoveAgent?(pane, id) == true ? .takes : .refuses
+            }
+            showAgentDrag(of: press.row, at: point)
+            // A space that does not take the tab says so, too.
+            (target == nil && space(at: point) != nil ? NSCursor.operationNotAllowed : .closedHand).set()
+            return
+        }
+        // Of the other rows, only a space row moves.
         guard let from = rows.firstIndex(of: press.row) else { return }
         let target = index(at: point)
-        for (index, row) in rows.enumerated() { row.isDropTarget = index == target && index != from }
+        for (index, row) in rows.enumerated() { row.drop = index == target && index != from ? .target : nil }
     }
 
     func released(_ row: SidebarListRow, at point: NSPoint) {
         defer {
             press = nil
             dragging = false
-            rows.forEach { $0.isDropTarget = false }
+            rows.forEach { $0.drop = nil }
+            endAgentDrag()
+        }
+        // By the pane: an agent can change its state, and so the order of the rows, in the drag.
+        if dragging, case .agent(let pane)? = press?.item, let space = agentDropSpace(pane, at: point) {
+            onMoveAgent?(pane, space)
+            return
         }
         // The list can change its order between the press and the release (`agents_sort`):
         // the row then shows another item, which the click does not take.
         guard let press, press.row.data?.item == press.item else { return }
         guard dragging, let from = rows.firstIndex(of: press.row) else {
-            // A click; an agent row, which does not move, also takes a release in it after a slip.
+            // A click; an agent row also takes a release in it after a slip.
             if !dragging || press.row.bounds.contains(press.row.convert(point, from: nil)) { activate(press.row) }
             return
         }
@@ -458,8 +484,50 @@ final class SidebarView: NSView {
         if let target = index(at: point), target != from { onMove?(from, target) }
     }
 
+    /// Shows the picture of the dragged agent row at a point in window coordinates.
+    private func showAgentDrag(of row: SidebarListRow, at point: NSPoint) {
+        if dragImage == nil {
+            // The picture is of the row before it dims.
+            guard let look, let image = SidebarDragImage(of: row, look: look) else { return }
+            addSubview(image)
+            dragImage = image
+            dimDraggedAgent()
+        }
+        guard let dragImage else { return }
+        // Below the pointer: the space row under it, and its highlight, stay in view.
+        let at = convert(point, from: nil)
+        dragImage.setFrameOrigin(NSPoint(x: min(max(0, at.x + 8), bounds.width / 3), y: at.y + 14))
+    }
+
+    private func endAgentDrag() {
+        guard let image = dragImage else { return }
+        image.removeFromSuperview()
+        dragImage = nil
+        dimDraggedAgent()
+        NSCursor.arrow.set()
+    }
+
+    /// Dims the row of the dragged agent, also after the rows changed their order.
+    private func dimDraggedAgent() {
+        let dragged = dragImage == nil ? nil : press?.item
+        for row in agentRows { row.alphaValue = dragged != nil && row.data?.item == dragged ? 0.4 : 1 }
+    }
+
+    /// What a drag of an agent row shows (debug runs).
+    var agentDragInfo: String {
+        let dimmed = agentRows.indices.filter { agentRows[$0].alphaValue < 1 }.map { $0 + 1 }
+        func spaces(_ drop: SidebarListRow.Drop) -> [Int] { rows.indices.filter { rows[$0].drop == drop }.map { $0 + 1 } }
+        return "image \(dragImage != nil) dimmed \(dimmed) target \(spaces(.target)) takes \(spaces(.takes)) refuses \(spaces(.refuses))"
+    }
+
     func rowMenu(of row: SidebarListRow) -> NSMenu? {
-        rows.firstIndex(of: row).flatMap { menuOfRow?($0) }
+        if case .agent(let pane)? = row.data?.item { return menuOfAgent?(pane) }
+        return rows.firstIndex(of: row).flatMap { menuOfRow?($0) }
+    }
+
+    /// The space row under a point in window coordinates that takes the tab of `pane`.
+    private func agentDropSpace(_ pane: PaneID, at point: NSPoint) -> UInt64? {
+        space(at: point).flatMap { canMoveAgent?(pane, $0) == true ? $0 : nil }
     }
 
     /// The space row under a point in window coordinates, counting only rows inside the
@@ -474,16 +542,20 @@ final class SidebarView: NSView {
     /// the scroll view or beside the rows (used while dragging a native tab over the sidebar).
     func space(atScreenPoint point: NSPoint) -> UInt64? {
         guard let window, window.isVisible, !isHiddenOrHasHiddenAncestor else { return nil }
-        let inWindow = window.convertPoint(fromScreen: point)
-        guard let i = index(at: inWindow),
+        return space(at: window.convertPoint(fromScreen: point))
+    }
+
+    /// The same for a point in window coordinates.
+    private func space(at point: NSPoint) -> UInt64? {
+        guard let i = index(at: point),
               case .space(let id) = rows[i].data?.item else { return nil }
         return id
     }
 
-    /// Highlights the space row that accepts a dragged native tab (nil clears the highlight).
+    /// Highlights the space row that accepts a dragged tab or agent row (nil clears the highlight).
     func setTabDropTarget(_ space: UInt64?) {
         let target = space.map(SidebarListRow.Item.space)
-        for row in rows { row.isDropTarget = target != nil && row.data?.item == target }
+        for row in rows { row.drop = target != nil && row.data?.item == target ? .target : nil }
     }
 }
 
@@ -558,10 +630,27 @@ final class SidebarListRow: NSView {
     weak var list: SidebarView?
     private(set) var data: Data?
     private var look: SidebarLook?
-    /// Under the pointer of a space row drag.
-    var isDropTarget = false {
-        didSet { if oldValue != isDropTarget { needsDisplay = true } }
+    /// What a space row is in a drag.
+    enum Drop {
+        /// The drop goes here.
+        case target
+        /// Takes the dragged agent row, which is not over it: looks as always.
+        case takes
+        /// Does not take it: its own space, a space of another machine.
+        case refuses
     }
+
+    var drop: Drop? {
+        didSet {
+            guard oldValue != drop else { return }
+            alphaValue = drop == .refuses ? 0.4 : 1
+            if let data { applyContent(data, old: data) }
+            needsDisplay = true
+        }
+    }
+
+    /// The space on screen does not stand out in a drag that it does not take.
+    private var showsCurrent: Bool { data?.isCurrent == true && (drop == nil || drop == .takes) }
 
     private let symbolLabel = NSTextField(labelWithString: "")
     private let numberLabel = NSTextField(labelWithString: "")
@@ -633,8 +722,10 @@ final class SidebarListRow: NSView {
     }
 
     private func applyContent(_ data: Data, old: Data?) {
-        let fg = data.isCurrent ? (look?.selectedForeground ?? .labelColor) : (look?.foreground ?? .labelColor)
-        let dim = data.isCurrent ? (look?.selectedForeground ?? .secondaryLabelColor) : (look?.dim ?? .secondaryLabelColor)
+        let onFill: NSColor? = drop == .target ? .alternateSelectedControlTextColor
+            : showsCurrent ? look?.selectedForeground : nil
+        let fg = onFill ?? look?.foreground ?? .labelColor
+        let dim = onFill ?? look?.dim ?? .secondaryLabelColor
         let font = look?.font ?? .monospacedSystemFont(ofSize: 13, weight: .regular)
         let boldFont = look?.boldFont ?? .monospacedSystemFont(ofSize: 13, weight: .bold)
         let secFont = look?.secondaryFont
@@ -970,12 +1061,12 @@ final class SidebarListRow: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        if data?.isCurrent == true {
+        if showsCurrent {
             (look?.selected ?? .unemphasizedSelectedContentBackgroundColor).setFill()
             bounds.fill()
         }
-        if isDropTarget {
-            NSColor.controlAccentColor.withAlphaComponent(0.3).setFill()
+        if drop == .target {
+            NSColor.controlAccentColor.setFill()
             bounds.fill()
         }
         if data?.isSelected == true {
@@ -1011,6 +1102,32 @@ final class SidebarListRow: NSView {
         list.activate(self)
         return true
     }
+}
+
+/// The picture of an agent row that follows the pointer in a drag. It takes no events.
+private final class SidebarDragImage: NSView {
+    init?(of row: SidebarListRow, look: SidebarLook) {
+        guard let picture = row.bitmapImageRepForCachingDisplay(in: row.bounds) else { return nil }
+        row.cacheDisplay(in: row.bounds, to: picture)
+        let image = NSImage(size: row.bounds.size)
+        image.addRepresentation(picture)
+        super.init(frame: NSRect(origin: .zero, size: row.bounds.size))
+        wantsLayer = true
+        layer?.backgroundColor = look.background.withAlphaComponent(0.9).cgColor
+        layer?.borderColor = NSColor.controlAccentColor.cgColor
+        layer?.borderWidth = 1
+        layer?.cornerRadius = 4
+        layer?.masksToBounds = true
+        let view = NSImageView(image: image)
+        view.frame = bounds
+        addSubview(view)
+        setAccessibilityElement(false)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("not supported") }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
 /// Flat borderless button showing the agents sort order (`grouped` or `priority`) on the

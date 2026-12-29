@@ -9,6 +9,8 @@ on macOS, Windows and Linux. Tiers drive milestone order (see [roadmap.md](roadm
   rest as thin strips, keyboard navigation, dim inactive pane,
   undo close for panes, tabs and windows within `window.undo_close_seconds`, Last Focused
   Pane goes back to the pane before in any tab or window)
+- A tab as a split of another tab: drag it onto a pane, or use Move to Split in its context
+  menu (Linux)
 - Hotkey window (global shortcut, dropdown/quake style), reliable on every OS
 - Profiles: made, edited, renamed, reset and deleted on the Profiles page of the settings
   or in the text config; automatic reload on file change; per-profile send-to-terminal
@@ -31,6 +33,8 @@ on macOS, Windows and Linux. Tiers drive milestone order (see [roadmap.md](roadm
 - Rules that select the program for each kind of link, such as a browser for some web addresses or
   a viewer for images: Open Links on the Links page of the settings, with the installed programs to
   select from (`[[links.open]]` in the config file); folders open in the file manager
+- Executable files as a kind of link of these rules, to run them in a pane. The context menu
+  of a file link has Run in Split Pane and Open in Text Editor (Linux)
 - Shell integration: OSC 133 A/B/C/D (+ iTerm2 `aid=`, `k=`), jump to previous/next prompt,
   select command output, copy last command and output, exit status marks; OSC 7 and
   OSC 1337 CurrentDir/RemoteHost
@@ -127,16 +131,20 @@ on macOS, Windows and Linux. Tiers drive milestone order (see [roadmap.md](roadm
   directory. On Linux and macOS a sidebar at the left edge of the window shows the spaces, with the
   status of each space, when the window has two or more spaces (or always with
   `[sidebar] show = "always"`, or after Show Sidebar).
+  On Linux, a space whose tabs are all in one git repository shows the favicon of that project,
+  and each row of the agents list the icon of its agent program.
   A drag of its edge changes its width (140 to 960 px; default from `[sidebar] width`,
   200 px); each window keeps its width after a restart.
   A drag of a row or Move Up and Move Down change the order of the spaces. A tab moves to
   another space with Move Tab to Space, by dragging a tab onto a space row (Linux and macOS),
-  with "Move to Space" in a tab's context menu (Linux), or with "Move Tab Here" in a space
+  with "Move to Space" in the context menu of a tab (Linux) or of an agent row (Linux and macOS), by dragging an agent row
+  onto a space row (Linux and macOS), or with "Move Tab Here" in a space
   row's context menu (macOS).
   On Linux and macOS, a machines list above the spaces shows this computer and the other machines of
   `[[hosts]]` that run `tyttyy`. Each machine has its own spaces, and new tabs start on the
-  machine on screen (ADR 0037). On Linux, a tab dropped on a machine moves there, and its agents
-  continue their conversations (ADR 0038).
+  machine on screen (ADR 0037). On Linux, a tab dropped on a machine, or sent with "Move to Machine"
+  in the context menu of an agent row, moves there, and its agents
+  continue their conversations (ADR 0038). The iPhone app has it in the menu of a tab.
   Below the spaces, the sidebar shows the agents list: one row for each agent pane, with
   its state, its place (on Linux the title of the tab has its own line in the priority
   order) and the name of its program, grouped under a heading row for each
@@ -155,7 +163,9 @@ password manager, background image, cursor guide, session archives, OSC 1337 Set
 
 ## Deliberately out
 
-- AI chat / AI orchestration / companion relays: none, not even as an opt-out.
+- AI chat / AI orchestration / companion relays: none, not even as an opt-out. *Talk* of the iPhone app
+  reads the messages of the agent that the user runs aloud, and types what the user says into its message, with the
+  voice and the dictation of iOS on the device. It asks no model and answers nothing itself.
 - Embedded web browser, Touch Bar, Toolbelt bloat, Python runtime
 
 ## Designed-out iTerm2 problems

@@ -69,9 +69,8 @@ struct MainView: View {
                 Text("It can run commands:\n\(paste.text.prefix(300))")
             }
             .modifier(PathMenu(model: model))
-            .alert("PyTTY", isPresented: .constant(model.problem != nil), presenting: model.problem) { _ in
-                Button("OK") { model.problem = nil }
-            } message: { Text($0) }
+            .overlay(alignment: .bottom) { if model.activeTab != nil { MovingNote(model: model).allowsHitTesting(false) } }
+            .modifier(MoveQuestions(model: model, isActive: !model.showsMachines))
     }
 
     @ViewBuilder private var screen: some View {
@@ -210,6 +209,8 @@ private struct TabBar: View {
     @State private var frames: [UInt64: CGRect] = [:]
     @State private var renamingTab: Core.Tab?
     @State private var tabTitle = ""
+    /// The tab with the open list of the tabs.
+    @State private var listing: UInt64?
 
     var body: some View {
         HStack(spacing: 4) {
@@ -270,12 +271,16 @@ private struct TabBar: View {
                 HStack(spacing: 4) {
                     ForEach(Array(space.tabs.enumerated()), id: \.element.id) { index, tab in
                         let isActive = index == PagerPosition.shared.nearest
-                        Button { model.select(tab, in: space) } label: {
-                            // One weight: another width would move the highlight.
-                            Text(tab.title.isEmpty ? "Terminal" : tab.title)
+                        // A tap on the tab that shows lists the tabs.
+                        Button { tab.id == model.activeTab?.id ? listing = tab.id : model.select(tab, in: space) } label: {
+                            HStack(spacing: 4) {
+                                if tab.isFavorite { Image(systemName: "star.fill").imageScale(.small).accessibilityLabel("Favorite") }
+                                // One weight: another width would move the highlight.
+                                Text(tab.title.isEmpty ? "Terminal" : tab.title)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
                                 .font(.subheadline.weight(.medium))
-                                .lineLimit(1)
-                                .truncationMode(.middle)
                                 .frame(maxWidth: 160)
                                 .padding(.horizontal, 12)
                                 .frame(height: 32)
@@ -284,9 +289,13 @@ private struct TabBar: View {
                         .buttonStyle(.plain)
                         .foregroundStyle(isActive ? .primary : .secondary)
                         .accessibilityAddTraits(isActive ? .isSelected : [])
+                        .accessibilityHint(isActive ? "Lists the tabs" : "")
+                        .popover(isPresented: Binding { listing == tab.id } set: { if !$0 { listing = nil } }, arrowEdge: .top) {
+                            TabList(model: model, space: space) { listing = nil }
+                        }
                         .contextMenu {
                             TabMenu(model: model, tab: tab, space: space) {
-                                tabTitle = $0.title
+                                tabTitle = $0.isSplit ? "" : $0.title
                                 renamingTab = $0
                             }
                         }
@@ -299,6 +308,11 @@ private struct TabBar: View {
             }
             .onChange(of: nearestTab, initial: true) { _, id in withAnimation { reader.scrollTo(id) } }
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { _ in reader.scrollTo(nearestTab) }
+            // At the start the tabs come one after the other: once more when they have their places.
+            .task(id: nearestTab) {
+                guard (try? await Task.sleep(for: .milliseconds(400))) != nil else { return }
+                withAnimation { reader.scrollTo(nearestTab) }
+            }
             // A new title can move the tab out of the bar.
             .onChange(of: nearestTab.flatMap { frames[$0] }) { withAnimation { reader.scrollTo(nearestTab) } }
         }
@@ -307,6 +321,105 @@ private struct TabBar: View {
     private var nearestTab: UInt64? {
         let nearest = PagerPosition.shared.nearest
         return space.tabs.indices.contains(nearest) ? space.tabs[nearest].id : nil
+    }
+}
+
+/// The tabs of the space in the order of the tab bar, and a search of all tabs and commands above
+/// them.
+private struct TabList: View {
+    let model: AppModel
+    let space: Core.Space
+    let dismiss: () -> Void
+    @State private var height: CGFloat = 0
+    @State private var query = ""
+    @State private var items: [Core.PaletteItem] = []
+    @FocusState private var hasField: Bool
+    /// The field took the keyboard from the terminal.
+    @State private var tookKeyboard = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary).frame(width: 22)
+                TextField("Search All Tabs", text: $query)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.go)
+                    .focused($hasField)
+                    .onChange(of: hasField) { if hasField { tookKeyboard = true } }
+                    .onSubmit { if let first = items.first { choose(first) } }
+                if !query.isEmpty {
+                    Button("Clear", systemImage: "xmark.circle.fill") { query = "" }
+                        .labelStyle(.iconOnly).foregroundStyle(.secondary)
+                }
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 16)
+            .frame(height: 48)
+            Divider()
+            ScrollViewReader { reader in
+                ScrollView {
+                    Group { if isSearching { results } else { rows } }
+                        .id(isSearching)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .onChange(of: height) { old, _ in if old == 0 { reader.scrollTo(model.activeTab?.id, anchor: .center) } }
+                .onChange(of: query) { reader.scrollTo(isSearching, anchor: .top) }
+            }
+            // A scroll view has no height of its own. Above the keyboard there can be less room.
+            // The results do not move the edge at each letter.
+            .frame(idealHeight: isSearching ? 420 : min(max(height, 44), 420), maxHeight: isSearching ? 420 : min(max(height, 44), 420))
+        }
+        .frame(width: 320)
+        .presentationBackground(Color(uiColor: .secondarySystemGroupedBackground))
+        // A popover on a phone too, not a sheet.
+        .presentationCompactAdaptation(.popover)
+        .onDisappear { if tookKeyboard { model.setKeyboard(true) } }
+        .onChange(of: query) { items = isSearching ? model.find(query) : [] }
+        // Tabs open, close and get new titles meanwhile.
+        .onChange(of: model.spaces) { if isSearching { items = model.find(query) } }
+    }
+
+    private var isSearching: Bool { !query.allSatisfy(\.isWhitespace) }
+
+    private func choose(_ item: Core.PaletteItem) {
+        model.run(item)
+        dismiss()
+    }
+
+    private var results: some View {
+        LazyVStack(alignment: .leading, spacing: 0) {
+            if items.isEmpty {
+                ContentUnavailableView.search(text: query)
+            } else {
+                SearchResults(model: model, items: items, rowHeight: 48, choose: choose)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+            }
+        }
+    }
+
+    private var rows: some View {
+        VStack(spacing: 0) {
+            ForEach(space.tabs) { tab in
+                Button {
+                    model.select(tab, in: space)
+                    dismiss()
+                } label: {
+                    TabLabel(model: model, tab: tab, space: space)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 8)
+                        .frame(minHeight: 44)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(tab.id == model.activeTab?.id ? .isSelected : [])
+                .id(tab.id)
+                if tab.id != space.tabs.last?.id { Divider().padding(.leading, 50) }
+            }
+        }
+        .padding(.bottom, 6)
     }
 }
 

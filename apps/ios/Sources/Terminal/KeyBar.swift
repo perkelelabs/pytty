@@ -81,6 +81,7 @@ final class KeyBar: UIInputView {
         let hide = key(image: "keyboard.chevron.compact.down", name: "Hide Keyboard") { [weak self] in
             self?.terminal?.hideKeyboard(byUser: true)
         }
+        addGestureRecognizer(PullDownRecognizer { [weak self] in self?.terminal?.hideKeyboard(byUser: true) })
         for view in [row, scroll, attach, paste, hide] { view.translatesAutoresizingMaskIntoConstraints = false }
         scroll.addSubview(row)
         addSubview(scroll)
@@ -182,6 +183,35 @@ final class KeyBar: UIInputView {
 
 extension KeyBar: UIInputViewAudioFeedback {
     nonisolated var enableInputClicksWhenVisible: Bool { true }
+}
+
+/// A finger pulls the row above the keyboard down, to close the keyboard.
+final class PullDownRecognizer: UIPanGestureRecognizer, UIGestureRecognizerDelegate {
+    private let action: () -> Void
+
+    init(_ action: @escaping () -> Void) {
+        self.action = action
+        super.init(target: nil, action: nil)
+        maximumNumberOfTouches = 1
+        delegate = self
+        addTarget(self, action: #selector(changed))
+    }
+
+    @objc private func changed() {
+        guard state == .changed, translation(in: view).y > 16 else { return }
+        // One time: this ends the gesture.
+        isEnabled = false
+        isEnabled = true
+        action()
+    }
+
+    /// Sideways is for the keys.
+    func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
+        let speed = velocity(in: view)
+        return speed.y > abs(speed.x)
+    }
+
+    func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
 }
 
 /// Repeats while a finger stays on an arrow key.

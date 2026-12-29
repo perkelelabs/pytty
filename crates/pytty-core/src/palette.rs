@@ -9,7 +9,7 @@ use frizbee::{Config as MatchConfig, Matcher, Matching, Pattern};
 
 use crate::action::Action;
 use crate::config::{Appearance, ConfigError, color_schemes};
-use crate::layout::{PaneId, TabId, WindowId};
+use crate::layout::{LayoutNodeKind, PaneId, TabId, TabSnapshot, WindowId};
 use crate::workspace::Workspace;
 
 /// What a palette item is.
@@ -30,7 +30,7 @@ pub enum PaletteKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PaletteItem {
     /// Pass to [`Workspace::run_palette_item`]: `action:<id>`, `tab:<id>`,
-    /// `profile:<name>`, `scheme:<name>` or `pane:<id>`.
+    /// `pane:<id>`, `profile:<name>` or `scheme:<name>`.
     pub id: String,
     pub title: String,
     pub subtitle: String,
@@ -167,6 +167,12 @@ impl Workspace {
                     let cwd = cwd.map_or(String::new(), |cwd| cwd.path.display().to_string());
                     let place = format!("{machine}\n{}\n{cwd}", space.name);
                     places.insert(format!("tab:{}", tab.id.get()), place);
+                    for pane in other_panes(tab) {
+                        let cwd = self.session(pane).and_then(|s| s.cwd());
+                        let cwd = cwd.map_or(String::new(), |cwd| cwd.path.display().to_string());
+                        let place = format!("{machine}\n{}\n{cwd}", space.name);
+                        places.insert(format!("pane:{}", pane.get()), place);
+                    }
                 }
             }
         }
@@ -211,6 +217,8 @@ impl Workspace {
         }
         let windows = self.windows();
         let count = windows.len();
+        let first_tab = items.len();
+        let mut favorites = 0;
         for (w, window) in windows.into_iter().enumerate() {
             let Some(all) = self.spaces(window) else {
                 continue;
@@ -223,16 +231,33 @@ impl Workspace {
                 let name =
                     (all.spaces.len() > 1 || space.machine.is_some()).then_some(full_name.as_str());
                 for (t, tab) in space.tabs.iter().enumerate() {
-                    let mut subtitle = place(Some(t), name, w, count);
-                    if let Some(cwd) = self.session(tab.focused).and_then(|s| s.cwd()) {
-                        subtitle.push_str(&format!(" - {}", cwd.path.display()));
-                    }
-                    items.push(item(
+                    let row = |id: String, title: String, pane: PaneId| {
+                        let mut subtitle = place(Some(t), name, w, count);
+                        if let Some(cwd) = self.session(pane).and_then(|s| s.cwd()) {
+                            subtitle.push_str(&format!(" - {}", cwd.path.display()));
+                        }
+                        if tab.favorite {
+                            subtitle = format!("Favorite \u{b7} {subtitle}");
+                        }
+                        item(id, title, subtitle, PaletteKind::Tab)
+                    };
+                    let mut rows = vec![row(
                         format!("tab:{}", tab.id.get()),
                         tab.title.clone(),
-                        subtitle,
-                        PaletteKind::Tab,
-                    ));
+                        tab.focused,
+                    )];
+                    // The title of a tab is that of its focused pane: the others have rows too.
+                    for pane in other_panes(tab) {
+                        let title = self.pane_tab_title(pane).unwrap_or_default();
+                        rows.push(row(format!("pane:{}", pane.get()), title, pane));
+                    }
+                    if tab.favorite {
+                        let at = first_tab + favorites;
+                        favorites += rows.len();
+                        items.splice(at..at, rows);
+                    } else {
+                        items.extend(rows);
+                    }
                 }
             }
         }
@@ -597,6 +622,14 @@ fn char_index(text: &str, byte: u32) -> Option<u32> {
     u32::try_from(text[..byte_usize].chars().count()).ok()
 }
 
+/// The panes of a split tab without its focused one, which gives the tab its title.
+fn other_panes(tab: &TabSnapshot) -> impl Iterator<Item = PaneId> {
+    tab.nodes.iter().filter_map(|node| match node.kind {
+        LayoutNodeKind::Pane(pane) if pane != tab.focused => Some(pane),
+        _ => None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -699,6 +732,36 @@ mod tests {
             ws.run_palette_item("profile:nope"),
             Err(PaletteError::Unknown(_))
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn finds_each_pane_of_a_split_tab() {
+        let mut ws = workspace("");
+        let window = ws.open_window(None).unwrap();
+        let first = ws.focused_pane(window).unwrap();
+        assert!(
+            ws.perform(Action::Split(crate::Direction::Right), first)
+                .unwrap()
+        );
+        let second = ws.focused_pane(window).unwrap();
+        let tab = ws.snapshot(window).unwrap().tabs[0].id;
+        let rows = |ws: &Workspace| -> Vec<String> {
+            let items = ws.palette_items("").into_iter();
+            items
+                .filter(|i| i.kind == PaletteKind::Tab)
+                .map(|i| i.id)
+                .collect()
+        };
+        let row = |pane: PaneId| format!("pane:{}", pane.get());
+        assert_eq!(rows(&ws), [format!("tab:{}", tab.get()), row(first)]);
+        assert!(ws.run_palette_item(&row(first)).unwrap());
+        assert_eq!(ws.focused_pane(window), Some(first));
+        assert_eq!(rows(&ws), [format!("tab:{}", tab.get()), row(second)]);
+        // The panes of a tab with a name have it too, and the program title after it.
+        ws.set_tab_title(tab, Some("Zebra".into()));
+        let title = ws.pane_tab_title(second).unwrap();
+        assert!(title.starts_with("Zebra"), "{title}");
     }
 
     #[cfg(unix)]
