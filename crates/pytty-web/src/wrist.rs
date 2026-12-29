@@ -24,8 +24,13 @@ use crate::wake::Wake;
 const IDLE: Duration = Duration::from_secs(90);
 /// The same for the conversation of one agent.
 const TALK_IDLE: Duration = Duration::from_secs(60);
-/// The longest wait for news. A phone gives up on a request after some time.
+/// The longest wait for the words of a recording. A phone gives up on a request after some time.
 const MOST_WAIT: u64 = 25;
+/// The longest wait for news. A phone can take the requests of a watch one after the other, and
+/// then what the user does next waits for the end of this one.
+const NEWS_WAIT: u64 = 3;
+/// The agents whose conversation is ready before the watch opens it.
+const WARM: usize = 3;
 /// How long a conversation or the list has to come the first time.
 const FIRST: Duration = Duration::from_secs(4);
 /// How often a terminal is looked at while a watch waits for a change of it.
@@ -592,6 +597,7 @@ impl Wrist {
         request: &Request,
         reader: &mut impl BufRead,
     ) -> io::Result<()> {
+        let since = Instant::now();
         // Another site in a browser of the user cannot send this header without asking first,
         // and nobody answers that question.
         let (status, value) = if request.header("x-pytty") == Some("wrist") {
@@ -608,12 +614,26 @@ impl Wrist {
             "/wrist/heard" => value,
             _ => readable(value),
         };
-        respond(stream, status, &kind, value.to_string().as_bytes())
+        let body = value.to_string();
+        let sent = respond(stream, status, &kind, body.as_bytes());
+        // To see where the time goes: the way through the phone is much slower than all else.
+        if std::env::var_os("PYTTY_WRIST_LOG").is_some() {
+            let (path, took, size) = (&request.path, since.elapsed().as_millis(), body.len());
+            eprintln!(
+                "{path} {status}: {took} ms, {size} bytes, sent {}",
+                sent.is_ok()
+            );
+        }
+        sent
     }
 
     fn reply(&self, request: &Request, reader: &mut impl BufRead) -> io::Result<Answer> {
         let number = |key: &str| request.query(key).parse::<u64>().unwrap_or(0);
-        let wait = Duration::from_secs(number("wait").min(MOST_WAIT));
+        let most = match request.path.as_str() {
+            "/wrist/heard" => MOST_WAIT,
+            _ => NEWS_WAIT,
+        };
+        let wait = Duration::from_secs(number("wait").min(most));
         let pane = number("pane");
         Ok(match (request.method.as_str(), request.path.as_str()) {
             ("GET", "/wrist/agents") => self.agents(number("seen"), wait),
@@ -686,21 +706,26 @@ impl Wrist {
         self.shared.wait(state, until, |s| s.list_revision > 0)
     }
 
+    /// Keeps the conversation of `pane` here, or begins to.
+    fn open(&self, state: &mut State, pane: u64) {
+        if let Some(talk) = state.talks.get_mut(&pane) {
+            talk.used = Instant::now();
+            return;
+        }
+        state.talks.insert(pane, Talk::new());
+        if let Some(client) = state.client {
+            let open = json!({ "t": "read", "pane": pane, "open": true });
+            self.send(Input::Message(client, open));
+        }
+    }
+
     /// The state with the conversation of `pane`, when its agent has one.
     fn talk(&self, pane: u64) -> MutexGuard<'_, State> {
         let mut state = self.listed();
         if !state.agents.iter().any(|agent| agent["pane"] == pane) {
             return state;
         }
-        if let Some(talk) = state.talks.get_mut(&pane) {
-            talk.used = Instant::now();
-        } else {
-            state.talks.insert(pane, Talk::new());
-            if let Some(client) = state.client {
-                let open = json!({ "t": "read", "pane": pane, "open": true });
-                self.send(Input::Message(client, open));
-            }
-        }
+        self.open(&mut state, pane);
         self.shared.wait(state, Instant::now() + FIRST, |state| {
             state.talks.get(&pane).is_none_or(Talk::is_ready)
         })
@@ -708,7 +733,16 @@ impl Wrist {
 
     /// `GET agents`: the list. After `wait` without news the answer has only the number.
     fn agents(&self, seen: u64, wait: Duration) -> Answer {
-        let state = self.listed();
+        let mut state = self.listed();
+        let first: Vec<u64> = state
+            .agents
+            .iter()
+            .take(WARM)
+            .filter_map(|a| a["pane"].as_u64())
+            .collect();
+        for pane in first {
+            self.open(&mut state, pane);
+        }
         let until = Instant::now() + wait;
         let state = self
             .shared
