@@ -58,6 +58,8 @@ export class View {
     this.state = null;
     this.work = null;
     this.limits = [];
+    /** The machine of the agent does not answer. */
+    this.away = false;
     this.clear();
     this.scroller.addEventListener("scroll", () => this.scrolled(), { passive: true });
     this.sizes = new ResizeObserver(() => this.settle());
@@ -91,7 +93,7 @@ export class View {
   close() { this.sizes.disconnect(); this.element.remove(); clearTimeout(this.timer); clearTimeout(this.streamHoldTimer); }
 
   message(message) {
-    this[{ read: "news", read_older: "olderNews", read_status: "statusNews", read_text: "textNews", read_box: "boxNews", read_box_done: "boxDone" }[message.t]]?.(message);
+    this[{ read: "news", read_older: "olderNews", read_status: "statusNews", read_text: "textNews", read_link: "linkNews", read_box: "boxNews", read_box_done: "boxDone" }[message.t]]?.(message);
   }
 
   boxNews({ box }) {
@@ -99,6 +101,13 @@ export class View {
   }
 
   boxDone({ problem }) { this.box.done(problem); }
+
+  /** What I sent stays while its machine is away, and its time begins when that is back. */
+  linkNews({ away }) {
+    this.away = away;
+    if (!away) this.pending.forEach((each) => { each.since = Date.now(); });
+    this.drawWaiting();
+  }
 
   // What is new
 
@@ -310,12 +319,12 @@ export class View {
   }
 
   drawWaiting() {
-    this.pending = this.pending.filter((each) => Date.now() - each.since < PENDING_TIME);
+    this.pending = this.pending.filter((each) => this.away || Date.now() - each.since < PENDING_TIME);
     clearTimeout(this.timer);
-    if (this.pending.length) this.timer = setTimeout(() => this.drawWaiting(), PENDING_TIME);
+    if (this.pending.length && !this.away) this.timer = setTimeout(() => this.drawWaiting(), PENDING_TIME);
     // An agent that does nothing has read all; an old log can end with some in the queue.
     const queue = this.work ? this.queue.filter((each) => !each.hidden) : [];
-    const each = [...queue.map(({ text }) => [text, "Waits"]), ...this.pending.map(({ text }) => [text, "Sent"])];
+    const each = [...queue.map(({ text }) => [text, "Waits"]), ...this.pending.map(({ text }) => [text, this.away ? "Waits for the connection" : "Sent"])];
     // An agent that did nothing took the message at once: only its log is late.
     const waits = !!this.work && (queue.length > 0 || this.pending.some((one) => one.waits));
     const key = JSON.stringify([each, waits]);

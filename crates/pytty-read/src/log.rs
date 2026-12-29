@@ -10,7 +10,8 @@ use crate::items::{Items, agy, claude, codex};
 use crate::{Agent, Source};
 
 /// The first look at the end. Most of a log is not for people, so it can take several.
-const STEP: u64 = if cfg!(test) { 64 << 10 } else { 512 << 10 };
+/// A slow network brings the newest messages soon only when it is small.
+const STEP: u64 = if cfg!(test) { 64 << 10 } else { 128 << 10 };
 /// The most that one look reads: one line can have a picture of some megabytes.
 const MOST: u64 = if cfg!(test) { 1 << 20 } else { 24 << 20 };
 /// Enough to fill a screen, with room to scroll.
@@ -151,7 +152,13 @@ impl Log {
         }
     }
 
-    /// What `now` has that the last call had not.
+    /// `now` has more than what [`Self::news`] read: it takes a long part in steps, so a
+    /// connection that breaks loses only the last one.
+    pub fn is_behind(&self, now: &AgentLog) -> bool {
+        now.file == self.file && self.at < now.size
+    }
+
+    /// What `now` has that the last call had not, or the next step of it ([`Self::is_behind`]).
     pub fn news(&mut self, source: &dyn Source, now: &AgentLog) -> io::Result<Option<News>> {
         if now.file != self.file || now.size < self.at {
             return self.fresh(source, now).map(Some);
@@ -160,7 +167,7 @@ impl Log {
             return Ok(None);
         }
         let overlap = self.last.len() as u64;
-        let to = now.size.min(self.at + MOST);
+        let to = now.size.min(self.at + STEP);
         let mut data = read(source, &self.file, self.at - overlap, to)?;
         if !data.starts_with(&self.last) {
             // It was written again, and is longer than before.
@@ -203,8 +210,10 @@ impl Log {
         let mut rest = Vec::new();
         let mut last_overlap = Vec::new();
         let mut prefetched = None;
+        let mut step = STEP;
         while end > 0 {
-            let from = end.saturating_sub(STEP);
+            let from = end.saturating_sub(step);
+            step = (step * 2).min(MOST / 4);
             let mut data = read(source, &now.file, from, end)?;
             if end == now.size {
                 let keep = data.len().saturating_sub(OVERLAP);

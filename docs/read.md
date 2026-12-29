@@ -21,6 +21,11 @@ log are on the screen. When it is not certain, the view shows the text of the te
 The end of the log comes first, at least 60 items when there are so many. A log that shrinks, is written again
 or gives way to another file starts the view again.
 
+A connection that breaks loses little: the reader goes on where it was when the machine answers again, so a
+frontend does not open it again after a sleep. It reads in steps of 128 KB, and a step that broke goes on from
+what came. When an answer does not come, or the network of a phone changes, `TyttyyConnection::check_soon` asks
+the machine for a sign of life and connects again after 5 seconds of silence.
+
 ## `pytty-read`
 
 `Reader::open(pane, agent, source, send)` follows the log until the reader is dropped, and gives each message to
@@ -44,6 +49,7 @@ Messages to the page, each with `pane`:
 | `read` | `state` (`log`, `empty`, `unknown`, `old`, `none`, `offline`), `fresh` (all that was there goes), `items`, `more` |
 | `read_older` | `items`, `more`, `failed` |
 | `read_status` | `work`, `limits`, `question`, `tail` (the last rows, when nothing else explains the screen), `waits`, `stream` (live in-progress assistant reply extracted from the terminal screen while streaming) |
+| `read_link` | `away`: the machine does not answer. What the page has stays, also what the user sent |
 | `read_text` | The text of the terminal, for the states without a log |
 | `read_box` | `box`: the state of the box of the agent, or null |
 | `read_box_done` | `problem`: why the last change of the box did not work, or null |

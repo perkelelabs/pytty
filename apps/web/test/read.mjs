@@ -69,6 +69,28 @@ await phone.locator(".machines .row", { hasText: "main" }).tap();
 await check("the phone goes there", () => state(phone, "S.machines.find((m) => m.active).name === 'main'"));
 await phone.evaluate(async () => { (await use("./main.js")).closeDrawer(); });
 
+await check("what I sent stays while the machine is away", () => phone.evaluate(async () => {
+  const { View } = await use("./read.js");
+  const view = new View({ name: "Claude", send() {}, terminal() {} });
+  const now = Date.now;
+  const seen = [];
+  const see = () => { view.drawWaiting(); seen.push(view.waiting.textContent); };
+  try {
+    view.message({ t: "read", state: "log", fresh: true, items: [], more: false });
+    view.sent("on the train");
+    see();
+    view.message({ t: "read_link", away: true });
+    Date.now = () => now() + 10 * 60000;
+    see();
+    view.message({ t: "read_link", away: false });
+    see();
+    view.message({ t: "read", state: "log", fresh: false, items: [{ is: "me", text: "on the train" }], more: false });
+    see();
+  } finally { Date.now = now; view.close(); }
+  return JSON.stringify(seen) === JSON.stringify(
+    ["on the trainSent", "on the trainWaits for the connection", "on the trainSent", ""]);
+}));
+
 let first = true;
 for (const agent of ["claude", "agy", "codex"]) {
   if (!first) await run(phone, "new_tab");
@@ -118,6 +140,9 @@ for (const agent of ["claude", "agy", "codex"]) {
     await check("menu: a part opens", async () => await (await choices()).count() === 4);
     await (await choices()).nth(3).tap();
     await check("menu: the choice arrives", async () => (await items(phone)).includes("Your model: Old"));
+    // The menu would take what comes before it is gone.
+    await check("menu: it goes", async () => await (await choices()).count() === 0);
+    await phone.waitForTimeout(500);
     await type(phone, "menu");
     await (await view(phone)).locator(".asks").getByRole("button", { name: "Cancel" }).tap();
     await check("menu: Cancel ends it", async () => (await items(phone)).includes("Your model: as before") && await (await choices()).count() === 0);

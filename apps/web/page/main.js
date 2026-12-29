@@ -498,6 +498,7 @@ const messages = {
   read_older: readNews,
   read_status: readNews,
   read_text: readNews,
+  read_link: readNews,
   read_box: readNews,
   read_box_done: readNews,
   show_find: ({ pane }) => find(pane),

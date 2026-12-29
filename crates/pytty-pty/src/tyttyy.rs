@@ -116,6 +116,11 @@ pub struct EchoState {
     pub echo_enabled: bool,
     pub last_input_ack: u64,
     pub role: Role,
+    /// How many of the bytes that were written here the program has. Unlike the number of the
+    /// last acknowledged input it starts at 0 for each attach.
+    pub acked_bytes: u64,
+    /// There is a network between.
+    pub is_remote: bool,
 }
 
 // ---- Wire framing -----------------------------------------------------------------------
@@ -600,6 +605,8 @@ struct SessionStreamState {
     last_input_ack: u64,
     role: Role,
     unacked_inputs: VecDeque<UnackedInput>,
+    /// The number of all bytes that were written, for [`EchoState::acked_bytes`].
+    written_bytes: u64,
     exit_status: Option<ExitStatus>,
     foreground: Option<String>,
     foreground_pid: u32,
@@ -732,6 +739,9 @@ type LinkCallback = Arc<dyn Fn() + Send + Sync>;
 /// The wait between attempts when no session waits for the connection.
 const IDLE_WAIT: Duration = Duration::from_secs(60);
 
+/// How long a host can be silent after [`TyttyyConnection::check_soon`] asked it.
+const CHECK_WAIT: Duration = Duration::from_secs(5);
+
 /// The `$0` of the short-lived session that receives a pasted file for a pane
 /// (`sh -c <script> pytty-receive ...`). It is no terminal to show.
 const RECEIVER: &str = "pytty-receive";
@@ -745,6 +755,10 @@ pub struct TyttyyConnection {
     link: AtomicU8,
     /// Counts the transports: a reader thread of an old one changes nothing.
     generation: AtomicU64,
+    /// Counts what came from the host, for [`Self::check_soon`].
+    heard: AtomicU64,
+    /// The thread of [`Self::check_soon`] runs.
+    checking: AtomicBool,
     /// The thread of [`Self::keep_connected`] runs.
     reconnecting: AtomicBool,
     /// That thread, while it runs: [`Self::reconnect_soon`] ends its wait.
@@ -838,6 +852,8 @@ impl TyttyyConnection {
             next_req: AtomicU64::new(1),
             link: AtomicU8::new(DOWN),
             generation: AtomicU64::new(0),
+            heard: AtomicU64::new(0),
+            checking: AtomicBool::new(false),
             reconnecting: AtomicBool::new(false),
             reconnect_thread: Mutex::new(None),
             always: AtomicBool::new(false),
@@ -915,6 +931,40 @@ impl TyttyyConnection {
             if let Some(thread) = &*self.reconnect_thread.lock() {
                 thread.unpark();
             }
+        }
+    }
+
+    /// The network can be another one now, or the device slept: a connection that looks good can
+    /// be dead, and only a long silence would tell. Asks the host, and connects again when
+    /// nothing comes from it. Without a connection it tries to connect now. It does not wait.
+    pub fn check_soon(self: &Arc<Self>) {
+        if !self.reconnects() {
+            return;
+        }
+        if !self.is_connected() {
+            self.reconnect_soon();
+            return;
+        }
+        if self.checking.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let conn = self.clone();
+        let run = move || {
+            let (generation, heard) = (conn.generation(), conn.heard.load(Ordering::Relaxed));
+            let answer = conn.call_within(3, &[], CHECK_WAIT);
+            // A slow network can bring other data before the answer, and that is a sign of life.
+            let silent = answer.is_err() && conn.heard.load(Ordering::Relaxed) == heard;
+            conn.checking.store(false, Ordering::Release);
+            if silent && conn.is_connected() && conn.generation() == generation {
+                log::info!("tyttyy host {}: silent, connecting again", conn.host);
+                conn.lost();
+            }
+        };
+        let spawned = thread::Builder::new()
+            .name("tyttyy-check".into())
+            .spawn(run);
+        if spawned.is_err() {
+            self.checking.store(false, Ordering::Release);
         }
     }
 
@@ -1133,6 +1183,7 @@ impl TyttyyConnection {
             let mut r = BufReader::new(output);
             let mut buf = Vec::new();
             while let Ok(Some((tag, req_id))) = read_frame(&mut r, &mut buf) {
+                shared.heard.fetch_add(1, Ordering::Relaxed);
                 let decoded = decode_reply(tag, &buf[9..]);
                 if buf.capacity() > 256 * 1024 && buf.len() <= 256 * 1024 {
                     buf.shrink_to(256 * 1024);
@@ -1753,6 +1804,7 @@ impl TyttyyConnection {
                 last_input_ack,
                 role: eff_role,
                 unacked_inputs: VecDeque::new(),
+                written_bytes: 0,
                 exit_status: None,
                 foreground: None,
                 foreground_pid: 0,
@@ -1830,6 +1882,7 @@ impl TyttyyConnection {
                 last_input_ack: 0,
                 role,
                 unacked_inputs: VecDeque::new(),
+                written_bytes: 0,
                 exit_status: None,
                 foreground: None,
                 foreground_pid: 0,
@@ -1965,6 +2018,7 @@ impl TyttyyWriter {
         let seq = self.bridge.next_seq.fetch_add(1, Ordering::Relaxed);
         {
             let mut st = self.bridge.state.lock();
+            st.written_bytes += buf.len() as u64;
             if st.role != Role::Writer {
                 return Ok(buf.len());
             }
@@ -2131,6 +2185,14 @@ impl TyttyyMaster {
             echo_enabled: st.echo_enabled,
             last_input_ack: st.last_input_ack,
             role: st.role,
+            acked_bytes: {
+                let waits = st
+                    .unacked_inputs
+                    .iter()
+                    .map(|input| input.data.len() as u64);
+                st.written_bytes.saturating_sub(waits.sum())
+            },
+            is_remote: self.bridge.conn.reconnects(),
         }
     }
 

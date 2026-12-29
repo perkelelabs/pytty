@@ -72,9 +72,13 @@ impl Workspace {
         self.spaces_revision += 1;
     }
 
-    /// The network is there (again): connect to the machines now, not at the next attempt.
+    /// The network is there (again), or is another one: connect to the machines now, not at the
+    /// next attempt, and find the connections that died without a sign.
     pub fn reconnect_machines(&mut self) {
         self.connect_machines();
+        for conn in self.processes.tyttyy_hosts.values() {
+            conn.check_soon();
+        }
         self.redial_members();
     }
 

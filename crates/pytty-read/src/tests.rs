@@ -75,6 +75,42 @@ fn next(rx: &Receiver<Value>) -> (String, Vec<String>, bool) {
     }
 }
 
+#[test]
+fn it_goes_on_where_it_was_when_the_machine_is_back() {
+    let fake = Arc::new(Fake::default());
+    let mut text = line("one");
+    fake.set(LogCertainty::Sure, "a", &text);
+    let (_reader, rx) = open(Agent::Claude, &fake);
+    assert_eq!(next(&rx), ("log".into(), vec!["one".into()], true));
+    let link = |away: bool| loop {
+        let value = rx.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert_ne!(value["t"], "read", "the page keeps what it has");
+        if value["t"] == "read_link" {
+            assert_eq!(value["away"], away);
+            return;
+        }
+    };
+    lock(&fake.now).2 = true;
+    link(true);
+    // Much more than one step.
+    let many: Vec<String> = (0..3000).map(|n| format!("message {n}")).collect();
+    text.extend(many.iter().map(|text| line(text)));
+    fake.set(LogCertainty::Sure, "a", &text);
+    link(false);
+    let mut got = Vec::new();
+    let started = Instant::now();
+    while got.len() < many.len() {
+        let (state, texts, fresh) = next(&rx);
+        assert_eq!((state.as_str(), fresh), ("log", false));
+        got.extend(texts);
+    }
+    assert_eq!(got, many);
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "no wait between the steps"
+    );
+}
+
 fn line(text: &str) -> String {
     format!("{{\"type\":\"user\",\"message\":{{\"content\":\"{text}\"}}}}\n")
 }

@@ -27,8 +27,13 @@ pub use crate::screen::{SendKey, SendKeyCode, send_now};
 const WAIT: Duration = Duration::from_secs(15);
 /// The same while the screen can change the answer.
 const SHORT_WAIT: Duration = Duration::from_millis(700);
-/// The machine does not answer.
-const OFFLINE: Duration = Duration::from_secs(3);
+/// The time between two looks for a box.
+const BOX_PAUSE: Duration = Duration::from_secs(3);
+/// The machine does not answer. Without a connection a question fails at once and costs nothing,
+/// so what is new shows soon after the connection is back.
+const AWAY_PAUSE: Duration = Duration::from_millis(500);
+/// How long a read that broke in the middle waits for the connection, to go on from there.
+const AGAIN: Duration = Duration::from_secs(20);
 /// The longest wait for the agent to take one key.
 const KEY_WAIT: Duration = Duration::from_secs(3);
 /// How long a streamed reply stays visible after work ends while waiting for the log flush.
@@ -75,19 +80,55 @@ pub struct Session {
 
 impl Source for Session {
     fn log(&self, hint: &str, known: &AgentLog, wait: Duration) -> io::Result<AgentLog> {
-        self.connection.agent_log(&self.id, hint, known, wait)
+        let log = self.connection.agent_log(&self.id, hint, known, wait);
+        self.checked(log)
     }
 
     fn read(&self, file: &str, from: u64, len: u64) -> io::Result<Vec<u8>> {
-        let stream = self.connection.read_log(&self.id, file, from, len)?;
-        stream.set_read_timeout(Some(Duration::from_secs(20)));
         let mut data = Vec::new();
-        stream.take(len).read_to_end(&mut data)?;
-        Ok(data)
+        loop {
+            let had = data.len();
+            let Err(err) = self.read_on(file, from, len, &mut data) else {
+                return Ok(data);
+            };
+            // What came is not lost. It goes on only while each attempt brings something.
+            let goes_on = data.len() > had && self.connection.wait_connected(AGAIN) && {
+                // A new connection knows only the logs that it told of.
+                let log =
+                    (self.connection).agent_log(&self.id, "", &AgentLog::default(), Duration::ZERO);
+                log.is_ok_and(|log| log.file == file)
+            };
+            if !goes_on {
+                return Err(err);
+            }
+        }
     }
 
     fn control(&self, text: &str, wait: Duration) -> io::Result<String> {
         self.connection.control(&self.id, text, wait)
+    }
+}
+
+impl Session {
+    /// Reads what `data` does not have yet of the `len` bytes at `from`.
+    fn read_on(&self, file: &str, from: u64, len: u64, data: &mut Vec<u8>) -> io::Result<()> {
+        let has = data.len() as u64;
+        if has >= len {
+            return Ok(());
+        }
+        let stream = (self.connection).read_log(&self.id, file, from + has, len - has);
+        let stream = self.checked(stream)?;
+        stream.set_read_timeout(Some(Duration::from_secs(20)));
+        let read = stream.take(len - has).read_to_end(data);
+        self.checked(read).map(|_| ())
+    }
+
+    /// An answer that does not come can be the first sign of a dead connection.
+    fn checked<T>(&self, result: io::Result<T>) -> io::Result<T> {
+        if matches!(&result, Err(err) if err.kind() == io::ErrorKind::TimedOut) {
+            self.connection.check_soon();
+        }
+        result
     }
 }
 
@@ -491,6 +532,14 @@ impl Shared {
         self.send_status(&mut screen, question.as_ref());
     }
 
+    /// The page keeps what the user sent while the machine does not answer.
+    fn tell_away(&self, was: &mut bool, away: bool) {
+        if *was != away {
+            *was = away;
+            (self.send)(json!({ "t": "read_link", "pane": self.pane, "away": away }));
+        }
+    }
+
     /// The screen shows a text of the conversation.
     fn is_on_screen(&self, items: &[Value]) -> bool {
         let screen = screen::squash(&lock(&self.screen).text);
@@ -514,6 +563,7 @@ impl Shared {
         // What the page shows now.
         let mut shows = "";
         let mut first = true;
+        let mut away = false;
         while !self.ended() {
             let hint = match self.agent {
                 Agent::Codex => screen::codex_conversation(&lock(&self.screen).text),
@@ -526,7 +576,10 @@ impl Shared {
             };
             first = false;
             let now = match self.source.log(&hint.unwrap_or_default(), &known, wait) {
-                Ok(now) => now,
+                Ok(now) => {
+                    self.tell_away(&mut away, false);
+                    now
+                }
                 Err(err) => {
                     // What the page has stays while the machine is away.
                     let old = err.kind() == io::ErrorKind::Unsupported;
@@ -534,8 +587,9 @@ impl Shared {
                         shows = if old { "old" } else { "offline" };
                         self.show_text(shows);
                     }
+                    self.tell_away(&mut away, !old);
                     ::log::debug!("the log of an agent: {err}");
-                    self.rest(OFFLINE);
+                    self.rest(if old { BOX_PAUSE } else { AWAY_PAUSE });
                     continue;
                 }
             };
@@ -568,7 +622,12 @@ impl Shared {
                 }
                 continue;
             }
-            match log.news(&*self.source, &known) {
+            let news = log.news(&*self.source, &known);
+            // The machine only tells what is not `known`, and this is not read yet.
+            if news.is_ok() && log.is_behind(&known) {
+                known.size = 0;
+            }
+            match news {
                 Ok(Some(news)) => {
                     if news.fresh
                         && known.certainty == LogCertainty::Likely
@@ -639,7 +698,7 @@ impl Shared {
             }
             // An agent can go into a box later.
             self.rest(if known.is_null() {
-                OFFLINE
+                BOX_PAUSE
             } else {
                 SHORT_WAIT / 4
             });

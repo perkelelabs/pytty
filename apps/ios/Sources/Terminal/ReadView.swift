@@ -611,7 +611,9 @@ final class ReadView: UIView, WKNavigationDelegate, WKScriptMessageHandler, UITe
     /// Re-syncs the conversation after returning from background without destroying the web view.
     func resumedFromBackground(reopen: Bool) {
         guard isLive else { return }
-        if reopen {
+        // A reader that has the conversation goes on where it was, and gets only what is new.
+        // A new one would load the end of the log again, which takes long on a slow network.
+        if reopen, isSure != true {
             start()
         } else {
             screenChanged()
