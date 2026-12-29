@@ -67,8 +67,14 @@ targets:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
-        UISupportedInterfaceOrientations~ipad: *orientations
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
         NSLocalNetworkUsageDescription: PyTTY connects to your other computers directly when they are near.
+        NSMicrophoneUsageDescription: PyTTY listens when you talk with an agent. Your voice stays on this device.
+        NSSpeechRecognitionUsageDescription: PyTTY writes what you say to an agent. Your voice stays on this device.
         # The server with the system for the Linux is a computer of the user, in the tailnet.
         NSAppTransportSecurity: { NSAllowsArbitraryLoads: true }
         LSApplicationQueriesSchemes: [stikdebug]
@@ -125,8 +131,14 @@ targets:
         UILaunchScreen: {}
         CADisableMinimumFrameDurationOnPhone: true
         UISupportedInterfaceOrientations: *orientations
-        UISupportedInterfaceOrientations~ipad: *orientations
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
         NSLocalNetworkUsageDescription: PyTTY connects to your other computers directly when they are near.
+        NSMicrophoneUsageDescription: PyTTY listens when you talk with an agent. Your voice stays on this device.
+        NSSpeechRecognitionUsageDescription: PyTTY writes what you say to an agent. Your voice stays on this device.
         NSAppTransportSecurity: { NSAllowsLocalNetworking: true }
         ITSAppUsesNonExemptEncryption: false
     settings:

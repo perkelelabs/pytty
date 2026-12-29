@@ -16,7 +16,7 @@ use adw::prelude::*;
 use gtk::gdk;
 use pango::prelude::FontMapExt;
 use pytty_core::frame_types::Rgb;
-use pytty_core::{AgentPaneState, SidebarLook};
+use pytty_core::{AgentIcon, AgentPaneState, SidebarLook};
 use pytty_text::PX_PER_PT;
 
 use super::app::with_ws;
@@ -34,6 +34,11 @@ const STATES: [AgentPaneState; 6] = [
 /// The CSS class of the symbol of `state`: it gives the colour of the state.
 pub fn state_class(state: AgentPaneState) -> String {
     format!("pytty-state-{}", state.id())
+}
+
+/// The CSS class of `icon`: it gives the colour of the agent program.
+pub fn icon_class(icon: AgentIcon) -> String {
+    format!("pytty-agent-icon-{}", icon.id())
 }
 
 /// The CSS provider of the look, on the display while this value lives.
@@ -120,6 +125,36 @@ fn css(look: &SidebarLook, opacity: f32) -> String {
             look.state_color(state).to_hex()
         );
     }
+    for icon in AgentIcon::ALL {
+        let _ = writeln!(
+            css,
+            ".pytty-sidebar .{} {{ color: {}; }}",
+            icon_class(icon),
+            look.agent_icon_color(icon).to_hex()
+        );
+    }
+    // An icon with no colour of its own has the colour of the text also in a selected row.
+    let _ = writeln!(
+        css,
+        ".pytty-sidebar row:selected image {{ color: {}; }}",
+        look.selected_foreground.to_hex()
+    );
+    // While the user drags something over the sidebar, only the row that takes the drop has a
+    // strong colour: the selected rows keep a trace of theirs.
+    let _ = write!(
+        css,
+        ".pytty-sidebar .pytty-dragging row:selected {{ \
+         background-color: color-mix(in srgb, {} 20%, transparent); color: {}; }}\n\
+         .pytty-sidebar .pytty-dragging row:selected image {{ color: inherit; }}\n\
+         .pytty-sidebar .pytty-dragging row:selected .pytty-dim {{ color: {}; }}\n\
+         .pytty-sidebar .pytty-dragging row.pytty-drop-into {{ \
+         background-color: var(--accent-bg-color); color: var(--accent-fg-color); \
+         font-weight: bold; }}\n\
+         .pytty-sidebar .pytty-dragging row.pytty-drop-into > box > * {{ color: inherit; }}\n",
+        look.selected.to_hex(),
+        look.foreground.to_hex(),
+        look.dim.to_hex(),
+    );
     css
 }
 
@@ -165,6 +200,7 @@ mod tests {
             working: color(200),
             idle: Rgb { r: 0, g: 0, b: 255 },
             unknown: color(100),
+            agent_icons: AgentIcon::ALL.map(|_| color(200)),
             font_family: family.map(str::to_owned),
             font_size: 11.5,
         }

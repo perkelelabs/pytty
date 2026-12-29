@@ -1,6 +1,6 @@
 # A command of the user moves the programs of a tab to another machine
 
-Status: accepted. Extends ADR 0037.
+Status: accepted. Extends ADR 0037. ADR 0044 lets another member of the cluster run the command.
 
 A process cannot move to another machine, but the conversation of an agent can continue there, when
 its files are on the other machine. pytty does not know the agents and their files, and it does not

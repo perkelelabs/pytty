@@ -22,6 +22,7 @@ path = "src/console.rs"
 # on every host; everything that touches Win32 lives in `src/win` and only builds on Windows.
 [dependencies]
 clap = { version = "4.6.7", features = ["derive"] }
+image = { version = "0.25.10", default-features = false, features = ["bmp", "png"] }
 pytty-cli = { version = "0.1.0", path = "../../crates/pytty-cli" }
 pytty-core = { version = "0.1.0", path = "../../crates/pytty-core" }
 pytty-ipc = { version = "0.1.0", path = "../../crates/pytty-ipc" }

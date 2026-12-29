@@ -1,6 +1,6 @@
 //! Geometry of the custom title bar: tab strip plus caption buttons, laid out the way
 //! Windows Terminal does it (tabs from the left, a new-tab button, free drag space, then
-//! minimize / maximize / close at the right edge), and below it the config problem banner
+//! a settings button and minimize / maximize / close at the right edge), and below it the config problem banner
 //! while the config has problems (`ProblemBanner`: the first problem, the button of its fix
 //! and a second button). Pure layout and hit testing; drawing is in `win::paint`, the Win32
 //! hit-test mapping in `win::frame`.
@@ -36,6 +36,7 @@ const TAB_CLOSE_SIZE: f32 = 24.0;
 const TAB_CLOSE_RIGHT: f32 = 6.0;
 const NEW_TAB_WIDTH: f32 = 40.0;
 const NEW_TAB_HEIGHT: f32 = 32.0;
+const SETTINGS_WIDTH: f32 = 40.0;
 /// Always leave this much empty strip to grab the window by.
 const MIN_DRAG_WIDTH: f32 = 46.0;
 
@@ -56,6 +57,8 @@ pub enum ChromeHit {
     Tab(usize),
     TabClose(usize),
     NewTab,
+    /// The gear that opens the settings.
+    Settings,
     Button(CaptionButton),
     /// The config problem banner outside its buttons: does nothing.
     Banner,
@@ -109,6 +112,8 @@ pub struct ChromeLayout {
     pub strip: Rect,
     pub tabs: Vec<TabSlot>,
     pub new_tab: Rect,
+    /// Left of the caption buttons; empty in a window without them.
+    pub settings: Rect,
     /// Minimize, maximize, close (left to right); empty when the window has no buttons.
     pub buttons: Vec<(CaptionButton, Rect)>,
     pub banner: Option<BannerLayout>,
@@ -122,8 +127,8 @@ pub struct ChromeParams {
     pub selected: usize,
     /// Quake/dropdown windows have no caption buttons.
     pub caption_buttons: bool,
-    /// Show the `+` new-tab button (`window.tab_bar_buttons`).
-    pub show_new_tab: bool,
+    /// Show the `+` new-tab button and the settings button (`window.tab_bar_buttons`).
+    pub show_buttons: bool,
     /// Fullscreen hides the strip entirely.
     pub visible: bool,
     /// The config has problems: the banner with these buttons shows below the strip, also in
@@ -166,10 +171,17 @@ impl ChromeLayout {
                 x += bw;
             }
         }
-        let buttons_left = buttons.first().map_or(p.width, |(_, r)| r.x);
+        let caption_left = buttons.first().map_or(p.width, |(_, r)| r.x);
+        let settings = if p.show_buttons && p.caption_buttons {
+            let (w, h) = (s.px(SETTINGS_WIDTH), s.px(NEW_TAB_HEIGHT).min(strip.h));
+            Rect::new(caption_left - w, (strip.h - h) / 2.0, w, h)
+        } else {
+            Rect::default()
+        };
+        let buttons_left = caption_left - settings.w;
 
         let left = s.px(TAB_LEFT);
-        let new_tab_w = if p.show_new_tab {
+        let new_tab_w = if p.show_buttons {
             s.px(NEW_TAB_WIDTH)
         } else {
             0.0
@@ -200,7 +212,7 @@ impl ChromeLayout {
             .collect::<Vec<_>>();
 
         let tabs_right = left + p.tab_count as f32 * tab_w;
-        let new_tab = if p.show_new_tab {
+        let new_tab = if p.show_buttons {
             let new_h = s.px(NEW_TAB_HEIGHT).min(tab_h);
             Rect::new(
                 tabs_right,
@@ -216,6 +228,7 @@ impl ChromeLayout {
             strip,
             tabs,
             new_tab,
+            settings,
             buttons,
             banner: None,
         }
@@ -269,6 +282,10 @@ impl ChromeLayout {
             if rect.contains(x, y) {
                 return ChromeHit::Button(*button);
             }
+        }
+        // Before the tabs: many of them go on under the buttons.
+        if self.settings.contains(x, y) {
+            return ChromeHit::Settings;
         }
         for (i, tab) in self.tabs.iter().enumerate() {
             if tab.rect.contains(x, y) {
@@ -326,20 +343,36 @@ mod tests {
             tab_count: tabs,
             selected: 0,
             caption_buttons: true,
-            show_new_tab: true,
+            show_buttons: true,
             visible: true,
             banner: None,
         }
     }
 
     #[test]
-    fn hides_new_tab_button_when_disabled() {
+    fn hides_the_buttons_when_disabled() {
         let mut p = params(1000.0, 2);
-        p.show_new_tab = false;
+        p.show_buttons = false;
         let l = ChromeLayout::compute(&p);
-        assert_eq!(l.new_tab, Rect::default());
+        assert_eq!((l.new_tab, l.settings), Default::default());
         let after_tabs = l.tabs[1].rect.right() + 5.0;
         assert_eq!(l.hit(after_tabs, 20.0), ChromeHit::Caption);
+    }
+
+    #[test]
+    fn the_settings_button_is_left_of_the_caption_buttons() {
+        for tabs in [1, 5, 20] {
+            let l = ChromeLayout::compute(&params(1000.0, tabs));
+            let minimize = l.button_rect(CaptionButton::Minimize).unwrap();
+            assert_eq!(l.settings.right(), minimize.x);
+            let (x, y) = l.settings.center();
+            assert_eq!(l.hit(x, y), ChromeHit::Settings, "{tabs} tabs");
+        }
+        let l = ChromeLayout::compute(&params(1000.0, 5));
+        assert!(l.new_tab.right() < l.settings.x, "room to drag the window");
+        let mut dropdown = params(1000.0, 1);
+        dropdown.caption_buttons = false;
+        assert!(ChromeLayout::compute(&dropdown).settings.is_empty());
     }
 
     #[test]

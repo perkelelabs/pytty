@@ -3,13 +3,13 @@ import Foundation
 import Network
 import Observation
 
-/// The system that the Linux starts: the disk of a peti, which the app downloads
+/// The system that the Linux starts: the disk of a koppi, which the app downloads
 /// (guest/system-image.sh makes it, docs/ios.md). The home directory is on a disk of its own, so a
 /// new system does not touch it. The files are in `VirtualMachine.directory`:
 ///
-/// - `peti.qcow2`, `peti.json`: the system in use
-/// - `peti-next.*`: downloaded, used from the next start of Linux on
-/// - `peti-old.*`: the one before, until the new one has started once
+/// - `koppi.qcow2`, `koppi.json`: the system in use
+/// - `koppi-next.*`: downloaded, used from the next start of Linux on
+/// - `koppi-old.*`: the one before, until the new one has started once
 /// - `<checksum>.part`: a download that is not complete
 /// - `system.qcow2`: the Debian of the versions of the app before ADR 0042
 @Observable
@@ -48,7 +48,17 @@ final class SystemImage {
         set { UserDefaults.standard.set(newValue, forKey: "systemSource") }
     }
 
-    private init() { refresh() }
+    private init() {
+        Self.takeOldNames()
+        refresh()
+    }
+
+    /// The files had the old name of koppi until 2026-12-26, and a system is a large download.
+    private nonisolated static func takeOldNames() {
+        for end in ["", "-next", "-old"] where manifest("koppi\(end)") == nil && manifest("peti\(end)") != nil {
+            try? move("peti\(end)", to: "koppi\(end)")
+        }
+    }
 
     private nonisolated static func path(_ name: String) -> URL { VirtualMachine.directory.appending(path: name) }
 
@@ -59,8 +69,8 @@ final class SystemImage {
     }
 
     private func refresh() {
-        installed = Self.manifest("peti")
-        next = Self.manifest("peti-next")
+        installed = Self.manifest("koppi")
+        next = Self.manifest("koppi-next")
         hasOldDebian = FileManager.default.fileExists(atPath: Self.path("system.qcow2").path)
     }
 
@@ -68,28 +78,28 @@ final class SystemImage {
 
     /// The disk to start, after a change to the system that waits for it.
     func diskForStart() throws -> URL? {
-        if Self.manifest("peti-next") != nil {
-            Self.remove("peti-old")
+        if Self.manifest("koppi-next") != nil {
+            Self.remove("koppi-old")
             // The manifest makes a disk valid, so it goes last.
-            if Self.manifest("peti") != nil { try Self.move("peti", to: "peti-old") }
-            Self.remove("peti")
-            try Self.move("peti-next", to: "peti")
-        } else if Self.manifest("peti") == nil, Self.manifest("peti-old") != nil {
+            if Self.manifest("koppi") != nil { try Self.move("koppi", to: "koppi-old") }
+            Self.remove("koppi")
+            try Self.move("koppi-next", to: "koppi")
+        } else if Self.manifest("koppi") == nil, Self.manifest("koppi-old") != nil {
             // The app ended between the two moves.
-            try Self.move("peti-old", to: "peti")
+            try Self.move("koppi-old", to: "koppi")
         }
         refresh()
-        return installed == nil ? nil : Self.path("peti.qcow2")
+        return installed == nil ? nil : Self.path("koppi.qcow2")
     }
 
     /// Linux runs: the system before this one is not needed any more.
-    func didStart() { Self.remove("peti-old") }
+    func didStart() { Self.remove("koppi-old") }
 
     /// A new system that does not start gives way to the one before.
     func didFailToStart() -> Bool {
-        guard Self.manifest("peti-old") != nil else { return false }
-        Self.remove("peti")
-        try? Self.move("peti-old", to: "peti")
+        guard Self.manifest("koppi-old") != nil else { return false }
+        Self.remove("koppi")
+        try? Self.move("koppi-old", to: "koppi")
         refresh()
         return true
     }
@@ -288,9 +298,9 @@ final class SystemImage {
     }
 
     private nonisolated static func accept(_ part: URL, _ manifest: Manifest) throws {
-        remove("peti-next")
-        try FileManager.default.moveItem(at: part, to: path("peti-next.qcow2"))
-        try JSONEncoder().encode(manifest).write(to: path("peti-next.json"), options: .atomic)
+        remove("koppi-next")
+        try FileManager.default.moveItem(at: part, to: path("koppi-next.qcow2"))
+        try JSONEncoder().encode(manifest).write(to: path("koppi-next.json"), options: .atomic)
     }
 
     private nonisolated static func excludeFromBackup(_ url: URL) throws {

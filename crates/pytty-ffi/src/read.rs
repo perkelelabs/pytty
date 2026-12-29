@@ -120,6 +120,7 @@ pub unsafe extern "C" fn pytty_app_read_message(
     match message["t"].as_str() {
         Some("read_screen") => show_screen(app, pane),
         Some("read_older") => reader.older(),
+        Some("read_box") => reader.change_box(&message),
         Some("read_answer") => {
             let choices = message["choices"].as_array().into_iter().flatten();
             let choices: Vec<&str> = choices.filter_map(Value::as_str).collect();
@@ -145,11 +146,20 @@ fn show_screen(app: &mut PyTTYApp, pane: PaneId) {
     let (Some(reader), Some(session)) = (app.readers.get(&pane), app.ws.session(pane)) else {
         return;
     };
-    let blocked = (app.ws.agent_pane(pane)).is_some_and(|a| a.state == AgentPaneState::Blocked);
+    session.expect_output();
+    let state = app.ws.agent_pane(pane).map(|a| a.state);
+    let blocked = state == Some(AgentPaneState::Blocked);
+    let working = state == Some(AgentPaneState::Working);
     let text = session.text(false).unwrap_or_default();
-    let all = (reader.wants_text()).then(|| session.text(true).unwrap_or_default());
+    let all = if reader.wants_text() {
+        Some(session.text_tail(200_000).unwrap_or_default())
+    } else if working || reader.is_streaming() {
+        Some(session.text_tail(16_384).unwrap_or_default())
+    } else {
+        None
+    };
     let columns = session.size().cols.into();
-    if let Some(key) = reader.screen(&text, all.as_deref(), columns, blocked) {
+    if let Some(key) = reader.screen(&text, all.as_deref(), columns, blocked, working) {
         press(&mut app.ws, pane, key);
     }
 }

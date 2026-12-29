@@ -12,8 +12,8 @@
 //! Flatpak each question is a call to the host agent with no time limit (ADR 0019, ADR 0021).
 
 use std::cmp::Reverse;
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
@@ -158,6 +158,8 @@ pub struct AgentPaneRow {
     pub space: Option<SpaceId>,
     /// The tab of the pane; `None` for a pinned pane, which shows in every tab of its window.
     pub tab: Option<TabId>,
+    /// The tab is a favorite of the user.
+    pub favorite: bool,
     /// The location or tab label of the row. In the `spaces` order (and in `priority` with
     /// one space in the current window) it is `<tab number> <tab name>` (the user-set tab
     /// title or the directory basename; or the title alone without a directory), or the title
@@ -389,6 +391,8 @@ pub(super) struct AgentPanes {
     /// Counts the changes of the list ([`Workspace::agent_panes_revision`]).
     revision: u64,
     watcher: Option<Watcher>,
+    /// Pane count as last synced to `watcher` (catches unhooked park/unpark mutations).
+    synced_pane_count: usize,
     /// The worker thread did not start: the list has only the panes that report a state.
     no_thread: bool,
 }
@@ -541,31 +545,33 @@ impl Watcher {
         Ok(Self { shared })
     }
 
-    /// Give the worker the panes of the workspace and the panes to read at once (a new pane
-    /// is read at once), and take the program names that changed.
+    /// Give the worker the panes of the workspace (when `panes` is `Some`) and the panes
+    /// to read at once (a new pane is read at once), and take the program names that changed.
     fn sync(
         &self,
-        panes: impl Iterator<Item = (PaneId, Weak<Session>, bool)>,
+        panes: Option<Vec<(PaneId, Weak<Session>, bool)>>,
         asked: &[PaneId],
     ) -> Vec<(PaneId, Option<Vec<String>>)> {
         let mut inbox = self.shared.inbox.lock();
         let inbox = &mut *inbox;
-        let mut seen = Vec::new();
-        for (pane, session, prompts) in panes {
-            seen.push(pane);
-            match inbox.panes.entry(pane) {
-                Entry::Occupied(mut entry) => entry.get_mut().prompts = prompts,
-                Entry::Vacant(entry) => {
-                    entry.insert(Watched {
-                        session,
-                        prompts,
-                        posted: None,
-                    });
-                    inbox.asked.push(pane);
+        if let Some(panes) = panes {
+            let mut seen = HashSet::with_capacity(panes.len());
+            for (pane, session, prompts) in panes {
+                seen.insert(pane);
+                match inbox.panes.entry(pane) {
+                    Entry::Occupied(mut entry) => entry.get_mut().prompts = prompts,
+                    Entry::Vacant(entry) => {
+                        entry.insert(Watched {
+                            session,
+                            prompts,
+                            posted: None,
+                        });
+                        inbox.asked.push(pane);
+                    }
                 }
             }
+            inbox.panes.retain(|pane, _| seen.contains(pane));
         }
-        inbox.panes.retain(|pane, _| seen.contains(pane));
         inbox.asked.extend(
             asked
                 .iter()
@@ -618,7 +624,8 @@ fn watch(shared: &Shared, notify: &dyn Fn()) {
                 .iter()
                 .filter(|(pane, _)| due || asked.contains(pane))
                 .map(|(&pane, watched)| {
-                    let always = !watched.prompts || asked.contains(&pane);
+                    let always =
+                        !watched.prompts || watched.posted.is_none() || asked.contains(&pane);
                     (pane, watched.session.clone(), always)
                 })
                 .collect()
@@ -764,31 +771,50 @@ impl Workspace {
                 if scope == AgentsScope::Space && at != w.layout.active_space_index() {
                     continue;
                 }
-                let space_name = self.full_name_of_space(&w.layout, at);
-                // The place names the space only when the window has two or more, or when it
-                // is on another machine. Rows that are all of the space on screen do not.
-                let names_space =
-                    scope != AgentsScope::Space && (spaces.len() > 1 || space.machine().is_some());
-                let name = names_space.then_some(space_name.as_str());
-                let shown_space = name.filter(|_| !hotkey);
+                let mut space_meta: Option<(String, bool)> = None;
                 let mut group = Group {
                     heading: AgentsHeading {
                         window: w.id,
                         space: Some(space.id()),
-                        title: group_title(Some(&space_name), number, hotkey),
+                        title: String::new(),
                     },
                     rows: Vec::new(),
                 };
                 for (index, tab) in space.tabs().iter().enumerate() {
-                    let tab_number = (index + 1).to_string();
-                    let tab_title = self.tab_title(tab);
-                    let numbered = format!("{tab_number} {tab_title}");
-                    let place = place_text(number, [name, Some(&numbered)]);
+                    let mut tab_meta: Option<(String, String)> = None;
                     for pane in tab.panes() {
                         let Some(agent) = self.agent_pane(pane) else {
                             continue;
                         };
-                        let (tab_name, raw_agent_title) = self.agent_tab_title(tab, pane);
+                        let (space_name, names_space) = match &mut space_meta {
+                            Some((sname, nspace)) => (sname.as_str(), *nspace),
+                            slot @ None => {
+                                let sname = self.full_name_of_space(&w.layout, at);
+                                // The place names the space only when the window has two or more,
+                                // or when it is on another machine. Rows that are all of the space
+                                // on screen do not.
+                                let nspace = scope != AgentsScope::Space
+                                    && (spaces.len() > 1 || space.machine().is_some());
+                                group.heading.title = group_title(Some(&sname), number, hotkey);
+                                let (s, n) = slot.insert((sname, nspace));
+                                (s.as_str(), *n)
+                            }
+                        };
+                        let name = names_space.then_some(space_name);
+                        let shown_space = name.filter(|_| !hotkey);
+                        let (tab_name, raw_agent_title, computed_tab_title) =
+                            self.agent_tab_parts(tab, pane, tab_meta.is_none());
+                        let (tab_number, place) = match &mut tab_meta {
+                            Some((num, place)) => (num.as_str(), place.as_str()),
+                            slot @ None => {
+                                let num = (index + 1).to_string();
+                                let ttitle = computed_tab_title.unwrap_or_default();
+                                let numbered = format!("{num} {ttitle}");
+                                let p = place_text(number, [name, Some(&numbered)]);
+                                let (n, p) = slot.insert((num, p));
+                                (n.as_str(), p.as_str())
+                            }
+                        };
                         let agent_title = raw_agent_title
                             .filter(|title| !is_redundant_agent_title(title, &agent.name));
                         let (line, title) = if priority {
@@ -796,7 +822,7 @@ impl Workspace {
                                 let heading = priority_location(
                                     window_prefix.as_deref(),
                                     shown_space,
-                                    &tab_number,
+                                    tab_number,
                                 );
                                 let title = agent_title.or_else(|| {
                                     let matches_space = shown_space.is_some_and(|space| {
@@ -825,37 +851,47 @@ impl Workspace {
                             window: w.id,
                             space: Some(space.id()),
                             tab: Some(tab.id()),
+                            favorite: tab.favorite,
                             heading: line,
                             title,
-                            place: place.clone(),
+                            place: place.to_owned(),
                             agent,
                         });
                     }
                 }
                 groups.push(group);
             }
-            let place = place_text(number, [None, Some("Pinned")]);
+            let mut pinned_meta: Option<(String, String)> = None;
             let mut pinned = Group {
                 heading: AgentsHeading {
                     window: w.id,
                     space: None,
-                    title: group_title(None, number, hotkey),
+                    title: String::new(),
                 },
                 rows: Vec::new(),
-            };
-            let pinned_heading = match &window_prefix {
-                Some(prefix) => format!("{prefix} - Pinned"),
-                None => "Pinned".to_owned(),
             };
             for pane in w.layout.pinned().into_iter().flat_map(Pinned::panes) {
                 let Some(agent) = self.agent_pane(pane) else {
                     continue;
                 };
+                let (place, pinned_heading) = match &mut pinned_meta {
+                    Some((p, h)) => (p.as_str(), h.as_str()),
+                    slot @ None => {
+                        let p = place_text(number, [None, Some("Pinned")]);
+                        let h = match &window_prefix {
+                            Some(prefix) => format!("{prefix} - Pinned"),
+                            None => "Pinned".to_owned(),
+                        };
+                        pinned.heading.title = group_title(None, number, hotkey);
+                        let (p, h) = slot.insert((p, h));
+                        (p.as_str(), h.as_str())
+                    }
+                };
                 let pane_title = self.pane_title(pane);
                 let (line, title) = if priority {
                     let title =
                         (!is_redundant_agent_title(&pane_title, &agent.name)).then_some(pane_title);
-                    (pinned_heading.clone(), title)
+                    (pinned_heading.to_owned(), title)
                 } else {
                     (pane_title, None)
                 };
@@ -864,9 +900,10 @@ impl Workspace {
                     window: w.id,
                     space: None,
                     tab: None,
+                    favorite: false,
                     heading: line,
                     title,
-                    place: place.clone(),
+                    place: place.to_owned(),
                     agent,
                 });
             }
@@ -1082,35 +1119,54 @@ impl Workspace {
     /// list.
     pub(super) fn update_agent_panes(&mut self) {
         let mut changed = self.events.iter().any(activity::changes_list);
+        let mut refresh_panes = HashSet::new();
         for event in &self.events {
             if let WorkspaceEvent::Pane { pane, event } = event {
                 self.agent_panes.pane_event(*pane, event);
+                if matches!(event, Event::StatusChanged(_)) {
+                    refresh_panes.insert(*pane);
+                }
             }
         }
+        let mut dirty_membership =
+            self.agent_watcher_dirty || self.panes.len() != self.agent_panes.synced_pane_count;
         if self.config.sidebar.agent_programs.is_empty() {
             // No name can match: the worker has no work.
             self.agent_panes.watcher = None;
             changed |= !self.agent_panes.programs.is_empty();
             self.agent_panes.programs.clear();
-        } else if self.start_agent_panes_watcher()
-            && let Some(watcher) = &self.agent_panes.watcher
-        {
-            let asked: Vec<PaneId> = self.events.iter().filter_map(asks_for_program).collect();
-            let panes = self.panes.iter().map(|(&pane, state)| {
-                let prompts = self.prompt_panes.contains(&pane);
-                (pane, Arc::downgrade(&state.session), prompts)
+        } else if self.start_agent_panes_watcher() {
+            dirty_membership |= self.agent_watcher_dirty;
+            let sync_panes = dirty_membership.then(|| {
+                self.panes
+                    .iter()
+                    .map(|(&pane, state)| {
+                        let prompts = self.prompt_panes.contains(&pane);
+                        (pane, Arc::downgrade(&state.session), prompts)
+                    })
+                    .collect()
             });
-            let read = watcher.sync(panes, &asked);
-            for (pane, names) in read {
-                changed = true;
-                let programs = &self.config.sidebar.agent_programs;
-                self.agent_panes.program_read(pane, names, programs);
+            if let Some(watcher) = &self.agent_panes.watcher {
+                let asked: Vec<PaneId> = self.events.iter().filter_map(asks_for_program).collect();
+                let read = watcher.sync(sync_panes, &asked);
+                self.agent_watcher_dirty = false;
+                self.agent_panes.synced_pane_count = self.panes.len();
+                for (pane, names) in read {
+                    changed = true;
+                    refresh_panes.insert(pane);
+                    let programs = &self.config.sidebar.agent_programs;
+                    self.agent_panes.program_read(pane, names, programs);
+                }
             }
-            let programs = &mut self.agent_panes.programs;
-            programs.retain(|pane, _| self.panes.contains_key(pane));
+            if dirty_membership {
+                let programs = &mut self.agent_panes.programs;
+                programs.retain(|pane, _| self.panes.contains_key(pane));
+            }
         }
-        let records = &mut self.agent_panes.records;
-        records.retain(|pane, _| self.panes.contains_key(pane));
+        if dirty_membership {
+            let records = &mut self.agent_panes.records;
+            records.retain(|pane, _| self.panes.contains_key(pane));
+        }
         changed |= self.release_first_agent();
         if changed {
             let panes = self.panes.keys();
@@ -1119,9 +1175,8 @@ impl Workspace {
                 .collect();
             self.agent_panes.update_attention(states.into_iter());
             self.agent_panes.revision += 1;
-            for &pane in self.panes.keys() {
-                self.refresh_timestamps(pane);
-                self.refresh_prompt_marks(pane);
+            for pane in refresh_panes {
+                self.refresh_agent_decorations(pane);
             }
         }
     }
@@ -1138,7 +1193,10 @@ impl Workspace {
                 }
             };
             match Watcher::start(notify) {
-                Ok(watcher) => agent_panes.watcher = Some(watcher),
+                Ok(watcher) => {
+                    agent_panes.watcher = Some(watcher);
+                    self.agent_watcher_dirty = true;
+                }
                 Err(err) => {
                     log::warn!("the agents list knows no program names: {err}");
                     agent_panes.no_thread = true;
@@ -1209,6 +1267,7 @@ mod tests {
             window: WindowId::from_raw(1),
             space: None,
             tab: None,
+            favorite: false,
             heading: "1 zsh".to_owned(),
             title: None,
             place: "pytty \u{b7} 1 zsh".to_owned(),

@@ -23,6 +23,8 @@ pub struct TopRow {
     pub new_tab: gtk::Button,
     /// Opens the tab overview; it shows the tabs of the space on screen.
     pub overview_button: adw::TabButton,
+    /// Toggles conversation mode for the focused coding agent pane.
+    pub read_button: gtk::ToggleButton,
     /// Shows and hides the sidebar (`toggle_sidebar`); it is pressed while the sidebar shows.
     pub sidebar_button: gtk::ToggleButton,
     pub menu_button: gtk::MenuButton,
@@ -54,6 +56,24 @@ impl TopRow {
             .action_name("win.tab-overview")
             .valign(gtk::Align::Center)
             .build();
+        let read_button = gtk::ToggleButton::builder()
+            .icon_name("pytty-chat-symbolic")
+            .tooltip_text("Show the Conversation")
+            .css_classes(["flat"])
+            .valign(gtk::Align::Center)
+            .focus_on_click(false)
+            .visible(false)
+            .build();
+        read_button.update_property(&[gtk::accessible::Property::Label("Show the Conversation")]);
+        read_button.connect_active_notify(|button| {
+            let label = if button.is_active() {
+                "Show the Terminal"
+            } else {
+                "Show the Conversation"
+            };
+            button.set_tooltip_text(Some(label));
+            button.update_property(&[gtk::accessible::Property::Label(label)]);
+        });
         // The button in an AdwTabButton is flat only in a header bar or a toolbar.
         if let Some(button) = overview.first_child() {
             button.add_css_class("flat");
@@ -96,6 +116,7 @@ impl TopRow {
         root.append(&new_tab);
         root.append(&tab_bar);
         root.append(&gtk::Box::builder().width_request(DRAG_GAP).build());
+        root.append(&read_button);
         root.append(&overview);
         root.append(&menu_button);
         root.append(&gtk::WindowControls::new(gtk::PackType::End));
@@ -105,6 +126,7 @@ impl TopRow {
             new_space,
             new_tab,
             overview_button: overview.clone(),
+            read_button,
             sidebar_button,
             menu_button,
             only_tabs: Cell::new(false),
@@ -133,6 +155,10 @@ impl TopRow {
             .bind_property("tabs-revealed", &self.root, "visible")
             .sync_create()
             .build();
+    }
+
+    pub fn is_only_tabs(&self) -> bool {
+        self.only_tabs.get()
     }
 }
 

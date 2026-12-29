@@ -3,7 +3,7 @@
 
 use pytty_frame::Rgb;
 
-use super::{AgentPaneState, Workspace};
+use super::{AgentIcon, AgentPaneState, Workspace};
 use crate::config::FontConfig;
 use crate::theme::Theme;
 
@@ -35,6 +35,8 @@ pub struct SidebarLook {
     pub working: Rgb,
     pub idle: Rgb,
     pub unknown: Rgb,
+    /// In the order of [`AgentIcon::ALL`] ([`SidebarLook::agent_icon_color`]).
+    pub agent_icons: [Rgb; AgentIcon::ALL.len()],
     /// `[font] family`; `None`: the monospace font of the platform.
     pub font_family: Option<String>,
     /// `[font] size` in points.
@@ -69,9 +71,15 @@ impl SidebarLook {
             working: readable(foreground),
             idle: readable(theme.palette[12].mix(foreground, IDLE_FOREGROUND)),
             unknown: dim,
+            agent_icons: AgentIcon::ALL.map(|icon| readable(icon.brand().unwrap_or(foreground))),
             font_family: font.family.clone(),
             font_size: font.size,
         }
+    }
+
+    /// The colour of `icon`: that of the program, or of the text.
+    pub fn agent_icon_color(&self, icon: AgentIcon) -> Rgb {
+        self.agent_icons[icon as usize]
     }
 
     /// The colour of the symbol of `state`.
@@ -149,6 +157,20 @@ mod tests {
             theme.selection_foreground.unwrap_or(theme.foreground)
         );
         assert_readable(&look);
+    }
+
+    #[test]
+    fn the_icon_of_a_program_has_its_colour_or_that_of_the_text() {
+        for (index, icon) in AgentIcon::ALL.into_iter().enumerate() {
+            assert_eq!(icon as usize, index, "{icon:?}");
+        }
+        for appearance in [Appearance::Dark, Appearance::Light] {
+            let (look, theme) = look_of(appearance, &Config::default());
+            assert_eq!(look.agent_icon_color(AgentIcon::Codex), theme.foreground);
+            let claude = look.agent_icon_color(AgentIcon::Claude);
+            assert!(claude.r > claude.b && claude != theme.foreground);
+            assert!(claude.contrast(look.background) >= STATE_CONTRAST);
+        }
     }
 
     #[test]

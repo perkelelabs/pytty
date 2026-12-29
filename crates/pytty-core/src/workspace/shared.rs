@@ -158,6 +158,27 @@ impl Workspace {
         })
     }
 
+    pub(super) fn cluster_node(&self) -> Option<&Arc<Node>> {
+        self.shared.node.as_ref()
+    }
+
+    /// The id that all members have for `tab`.
+    pub(super) fn shared_id_of_tab(&self, tab: TabId) -> Option<String> {
+        self.shared.tabs.get(&tab).cloned()
+    }
+
+    pub(super) fn shared_id_of_space(&self, space: SpaceId) -> Option<String> {
+        self.shared.spaces.get(&space).cloned()
+    }
+
+    pub(super) fn tab_of_shared(&self, id: &str) -> Option<TabId> {
+        key_of(&self.shared.tabs, id)
+    }
+
+    pub(super) fn space_of_shared(&self, id: &str) -> Option<SpaceId> {
+        key_of(&self.shared.spaces, id)
+    }
+
     pub(super) fn is_clustered(&self) -> bool {
         self.shared.node.is_some()
     }
@@ -206,6 +227,10 @@ impl Workspace {
             owner: config.owner.trim().to_owned(),
             peers,
             address: found.address.clone(),
+            movers: (self.config.hosts.iter())
+                .filter(|host| host.move_command.as_ref().is_some_and(|c| !c.is_empty()))
+                .map(|host| host.name.trim().to_owned())
+                .collect(),
         };
         if self.shared.name != settings.name {
             self.shared.name.clone_from(&settings.name);
@@ -543,7 +568,12 @@ impl Workspace {
                 }
                 let id = self.id_of_tab(tab.id(), &nodes, node);
                 let title = tab.title.clone();
-                tabs.push(SharedTab { id, title, nodes });
+                tabs.push(SharedTab {
+                    id,
+                    title,
+                    favorite: tab.favorite,
+                    nodes,
+                });
             }
             if tabs.is_empty() {
                 continue;
@@ -643,6 +673,7 @@ impl Workspace {
                 .map(|(tab, nodes)| SharedTab {
                     id: self.id_of_tab(tab.id(), &nodes, node),
                     title: tab.title.clone(),
+                    favorite: tab.favorite,
                     nodes,
                 })
                 .collect();
@@ -731,6 +762,7 @@ impl Workspace {
                     }
                 };
                 made.title.clone_from(&tab.title);
+                made.favorite = tab.favorite;
                 self.shared.tabs.insert(made.id(), tab.id.clone());
                 tabs.push(made);
             }
@@ -740,13 +772,18 @@ impl Workspace {
             }
         }
 
-        // The tabs of this pytty alone (tmux, the fallback daemon, a program that ended).
+        // The tabs of this pytty alone (tmux, the fallback daemon, a program that ended). A tab
+        // that moves to another machine stays until the move ends: the move ends its programs,
+        // and another member can say so first.
+        let made: HashSet<TabId> = (spaces.iter())
+            .flat_map(|space| space.manual_tabs().into_iter().map(Tab::id))
+            .collect();
         for (at, space) in old_spaces.iter().enumerate() {
             let own: Vec<(usize, Tab)> = (space.manual_tabs().into_iter().enumerate())
                 .filter(|(_, tab)| {
-                    tab.panes()
-                        .iter()
-                        .all(|&pane| self.running_ref(pane).is_none())
+                    let runs = |pane: &PaneId| self.running_ref(*pane).is_some();
+                    let moves = self.moves_tab(tab.id()) && !made.contains(&tab.id());
+                    moves || !tab.panes().iter().any(runs)
                 })
                 .map(|(index, tab)| (index, tab.clone()))
                 .collect();

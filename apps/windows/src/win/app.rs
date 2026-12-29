@@ -8,14 +8,15 @@
 //! core's windows, tabs and splits.
 
 use std::cell::{Cell, RefCell, RefMut};
+use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
 use pytty_core::config::{ProblemBanner, ProblemFix};
 use pytty_core::shell_quote::QuotedPaste;
 use pytty_core::{
-    ClipboardTarget, ConfigError, Event, NotificationId, Notify, PaneId, PasteOutcome, WindowId,
-    Workspace, WorkspaceEvent,
+    ClipboardTarget, ConfigError, Event, FileToSend, NotificationId, Notify, PaneId, PasteOutcome,
+    WindowId, Workspace, WorkspaceEvent,
 };
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::HBRUSH;
@@ -37,7 +38,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{PCWSTR, Result, w};
 
-use super::clipboard;
+use super::clipboard::{self, Content};
 use super::compositor::Gpu;
 use super::hotkey;
 use super::notify::{self, Toaster};
@@ -104,6 +105,11 @@ pub struct App {
     activity_revision: Cell<u64>,
     /// The same for the core's `servers_revision` and an open server list.
     servers_revision: Cell<u64>,
+    /// The same for the core's `agent_panes_revision` and the sidebar: it also counts the
+    /// changes of the spaces and the machines.
+    sidebar_revision: Cell<u64>,
+    /// A notice about a machine that does not answer shows.
+    machine_notice: Cell<bool>,
 }
 
 impl App {
@@ -135,6 +141,8 @@ impl App {
             config_banner: RefCell::new(None),
             activity_revision: Cell::new(0),
             servers_revision: Cell::new(0),
+            sidebar_revision: Cell::new(0),
+            machine_notice: Cell::new(false),
         });
         notify::register(hinstance);
         app.register_classes()?;
@@ -168,6 +176,9 @@ impl App {
         });
         let (mut workspace, diagnostics) = Workspace::load(None, notifier);
         workspace.set_appearance(theme::system_appearance());
+        // Before the restore in `run_app`. The machines also start to connect here.
+        workspace.set_shows_spaces(true);
+        workspace.set_shows_machines(true);
         // Scripting: `pytty <command>` from any terminal talks to us over a named pipe.
         match pytty_ipc::Server::start(&mut workspace) {
             Ok(server) => *self.ipc.borrow_mut() = Some(server),
@@ -552,6 +563,12 @@ impl App {
                 window.servers_changed();
             }
         }
+        let revision = self.ws().agent_panes_revision();
+        if self.sidebar_revision.replace(revision) != revision {
+            for window in self.live_windows() {
+                window.sidebar_changed();
+            }
+        }
     }
 
     /// An action asked for platform UI.
@@ -565,6 +582,12 @@ impl App {
             AppUi::BroadcastChooser(pane) => {
                 if let Some(window) = self.window(window) {
                     window.show_broadcast_chooser(pane);
+                }
+                return;
+            }
+            AppUi::RenameSpace(space) => {
+                if let Some(window) = self.window(window) {
+                    window.rename_space(space);
                 }
                 return;
             }
@@ -636,24 +659,38 @@ impl App {
                     log!("copy failed: {err}");
                 }
             }
-            WorkspaceEvent::PasteRequested {
-                pane,
-                target: ClipboardTarget::Standard,
-            } => {
-                if let Some(text) = clipboard::get_text(self.message_hwnd.get()) {
-                    self.paste(pane, &text);
+            // Windows has no primary selection: Shift+Insert (`paste_selection`) pastes the
+            // clipboard, as in other Windows programs.
+            WorkspaceEvent::PasteRequested { pane, .. } => {
+                match clipboard::get_content(self.message_hwnd.get()) {
+                    Some(Content::Files(paths)) => self.paste_files(pane, paths),
+                    Some(Content::Text(text)) => self.paste(pane, &text),
+                    Some(Content::Image(data)) => {
+                        let name = "image.png".to_owned();
+                        self.ws()
+                            .send_files(pane, vec![FileToSend::Data { name, data }]);
+                    }
+                    None => {}
                 }
             }
-            // Windows has no primary selection.
-            WorkspaceEvent::CopyToClipboard { .. } | WorkspaceEvent::PasteRequested { .. } => {}
+            WorkspaceEvent::CopyToClipboard { .. } => {}
             WorkspaceEvent::PasteEscapedRequested { pane } => {
                 if let Some(text) = clipboard::get_text(self.message_hwnd.get()) {
                     let outcome = self.ws().paste_escaped(pane, &text);
                     self.paste_quoted(pane, outcome);
                 }
             }
-            // Nothing here calls `send_files` yet.
-            WorkspaceEvent::FilesReady { .. } | WorkspaceEvent::FilesFailed { .. } => {}
+            WorkspaceEvent::FilesReady {
+                pane,
+                text,
+                confirm,
+            } => self.paste_confirmed(pane, &text, confirm),
+            WorkspaceEvent::FilesFailed { pane, error } => {
+                log!("sending a file failed: {error}");
+                if let Some(window) = self.window_of_pane(pane) {
+                    super::dialogs::notice(window.hwnd(), "Cannot send the file", &error, true);
+                }
+            }
             WorkspaceEvent::InsertPathReady { pane } => {
                 if let Some(window) = self.window_of_pane(pane) {
                     window.insert_path_ready(pane);
@@ -670,10 +707,14 @@ impl App {
                     window.show_key_sequence(first);
                 }
             }
-            // Windows shows no sidebar yet, so navigation mode cannot start here.
-            WorkspaceEvent::SidebarNavigation(_) => {}
-            // Not a frontend that shows machines.
-            WorkspaceEvent::MachineUnreachable { .. } | WorkspaceEvent::TabMove { .. } => {}
+            // The sidebar does not show the selection of navigation mode yet. The mode would
+            // take the keys from the terminal with nothing on screen, so it ends at once.
+            WorkspaceEvent::SidebarNavigation(_) => self.ws().end_sidebar_navigation(),
+            WorkspaceEvent::MachineUnreachable { window, machine } => {
+                self.machine_unreachable(window, &machine);
+            }
+            // Only the web page moves a tab to another machine here, and it tells the user.
+            WorkspaceEvent::TabMove { .. } => {}
             WorkspaceEvent::ShowFind { pane } => {
                 if let Some(window) = self.window_of_pane(pane) {
                     window.show_find(pane);
@@ -742,6 +783,28 @@ impl App {
             }
             WorkspaceEvent::WithdrawNotifications(ids) => remove_toasts(&ids),
         }
+    }
+
+    /// A new terminal could not start on `machine`. One notice at a time: each press of New
+    /// Tab sends the event again.
+    fn machine_unreachable(&self, window: WindowId, machine: &str) {
+        if super::util::capturing_logs() {
+            // A debug script: nobody is there to close a dialog.
+            return log!("machine does not answer");
+        }
+        let Some(window) = self.window(window) else {
+            return;
+        };
+        if self.machine_notice.replace(true) {
+            return;
+        }
+        super::dialogs::notice(
+            window.hwnd(),
+            &format!("{machine} does not answer"),
+            "No terminal opened. pytty tries to connect again until the machine answers.",
+            false,
+        );
+        self.machine_notice.set(false);
     }
 
     fn open_native_window(self: &Rc<Self>, id: WindowId) {
@@ -943,6 +1006,21 @@ impl App {
                 }
             }
             Err(err) => log!("paste failed: {err}"),
+        }
+    }
+
+    /// Pastes the paths of `paths`, quoted for the shell. For a pane on another machine the
+    /// core copies the files there first, and `FilesReady` has their paths.
+    pub fn paste_files(&self, pane: PaneId, paths: Vec<PathBuf>) {
+        let files = paths.iter().cloned().map(FileToSend::Path).collect();
+        if self.ws().send_files(pane, files) {
+            return;
+        }
+        // A name that is not valid Unicode would reach the shell as another name.
+        let paths: Vec<&str> = paths.iter().filter_map(|p| p.to_str()).collect();
+        if !paths.is_empty() {
+            let dropped = self.ws().dropped_paths(pane, paths);
+            self.paste_confirmed(pane, &dropped.text, dropped.confirm);
         }
     }
 

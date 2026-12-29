@@ -1,0 +1,42 @@
+# A tab becomes a split of another tab, with the mouse: COMPOSITOR=x11 (docker/mouse-drag.sh).
+# The selected tab dropped on the lower part of the pane that then shows, "Move to Split" of
+# the tab context menu, and the row of an agent dropped on a pane. The programs run on.
+# Checks print "tab-to-split-check <name>: ok|FAIL".
+type PS1='$ '; clear; echo tab-o''ne\n
+expect tab-one
+do new_tab
+type PS1='$ '; clear; echo tab-t''wo\n
+expect tab-two
+shot before
+drag drop tab 2 pane-below 1
+exec sleep 0.5
+check-window dropped windows=1 tabs=1 panes=2 size=912x582
+check-text dropped-text tab-two
+tab-indicators dropped-page -
+panes
+shot dropped
+# The menu: the tab with two panes goes next to the pane of the new tab, and keeps its split.
+do new_tab
+type PS1='$ '; clear; echo tab-th''ree\n
+expect tab-three
+tab-menu 1 split right 1
+exec sleep 0.5
+check-window menu windows=1 tabs=1 panes=3 size=912x582
+check-text menu-text tab-two
+panes
+shot menu
+# The row of an agent (row 1 is the heading), dropped on the pane of another tab.
+exec mkdir -p ~/.config/pytty && printf '[sidebar]\nagents_scope = "all"\nshow = "always"\n' > ~/.config/pytty/config.toml
+do reload_config
+do new_tab
+type printf '\\e]7501;state=idle:app=codex\\e\\\\'; clear; echo tab-ag''ent; sleep 600\n
+expect tab-agent
+do new_tab
+type clear; echo tab-la''st\n
+expect tab-last
+drag agent agent 2 pane-below 1
+exec sleep 0.5
+check-window agent windows=1 tabs=2 panes=5 size=912x582
+check-text agent-text tab-agent
+panes
+shot agent
