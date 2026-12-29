@@ -2709,15 +2709,7 @@ impl Window {
             return;
         };
         match dropped {
-            Dropped::Paths(paths) => {
-                // A name that is not valid Unicode would reach the shell as another name.
-                let paths: Vec<&str> = paths.iter().filter_map(|p| p.to_str()).collect();
-                if !paths.is_empty() {
-                    let dropped = self.app.ws().dropped_paths(pane, paths);
-                    self.app
-                        .paste_confirmed(pane, &dropped.text, dropped.confirm);
-                }
-            }
+            Dropped::Paths(paths) => self.app.paste_files(pane, paths),
             Dropped::Text(text) => self.app.paste(pane, &text),
         }
         self.app.wake_renderer();
@@ -4185,7 +4177,9 @@ impl Window {
                 Some(LRESULT(0))
             }
             WM_GETOBJECT if lp.0 as i32 == UiaRootObjectId => {
-                let provider = self.uia.borrow().clone().unwrap_or_else(|| {
+                // A statement of its own: the borrow must end before the closure stores the provider.
+                let known = self.uia.borrow().clone();
+                let provider = known.unwrap_or_else(|| {
                     let provider = uia::TerminalProvider::create(hwnd, self);
                     *self.uia.borrow_mut() = Some(provider.clone());
                     provider

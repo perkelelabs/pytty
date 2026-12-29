@@ -10,6 +10,7 @@
 //! the workspace directly.
 
 mod activity;
+mod agent_icon;
 mod agents;
 mod broadcast;
 mod command_check;
@@ -28,6 +29,7 @@ mod send_files;
 mod servers;
 mod shared;
 mod sidebar_look;
+mod space_icon;
 mod space_name;
 mod spaces;
 mod tmux;
@@ -251,6 +253,7 @@ pub struct SpawnOptions {
 }
 
 pub use activity::{ActivityEntry, ActivityGroup};
+pub use agent_icon::AgentIcon;
 pub use agents::{AgentPane, AgentPaneRow, AgentPaneState, AgentsHeading, AgentsListRow};
 pub use broadcast::Broadcast;
 pub use insert_path::{
@@ -268,6 +271,7 @@ pub use restore::{
 pub use send_files::FileToSend;
 pub use servers::{ServerPick, ServerRow};
 pub use sidebar_look::{STATE_CONTRAST, SidebarLook};
+pub use space_icon::ProjectIcon;
 pub use spaces::{
     OpenedTab, SIDEBAR_SPLIT_MAX, SIDEBAR_SPLIT_MIN, SIDEBAR_WIDTH, SIDEBAR_WIDTH_MAX,
     SIDEBAR_WIDTH_MIN, SpaceSnapshot, WindowSpaces,
@@ -797,6 +801,7 @@ pub struct Workspace {
     /// Navigation mode, while it is on in a window (`navigate_sidebar`).
     navigation: Option<navigation::Navigation>,
     repository_names: space_name::RepositoryNames,
+    project_icons: space_icon::ProjectIcons,
     /// The frontend shows spaces ([`Workspace::set_shows_spaces`]).
     shows_spaces: bool,
     /// The frontend shows machines ([`Workspace::set_shows_machines`]).
@@ -913,6 +918,7 @@ impl Workspace {
             focus_history: Default::default(),
             navigation: None,
             repository_names: Default::default(),
+            project_icons: Default::default(),
             shows_spaces: false,
             shows_machines: false,
             own_machine: None,
@@ -4290,6 +4296,7 @@ impl Workspace {
         self.take_sent_files();
         self.take_installed_build();
         self.take_space_names();
+        self.take_project_icons();
         self.check_machine_links();
         self.take_tab_moves();
         self.show_new_sessions();
@@ -4480,6 +4487,29 @@ impl Workspace {
         format_tab_title(cwd.as_deref(), cached_home_dir(), &raw_title)
     }
 
+    /// The title of `pane` as that of a tab, for a list that has each pane of a split tab:
+    /// the title that the tab has while the pane has its focus. After a name that the user
+    /// gave to the tab comes the title of the program, so that the panes differ.
+    pub fn pane_tab_title(&self, pane: PaneId) -> Option<String> {
+        let window = self.window(self.window_of(pane)?)?;
+        let tab = window
+            .layout
+            .all_tabs()
+            .find(|tab| tab.panes().contains(&pane))?;
+        if tab.title.is_some() {
+            return Some(match self.agent_tab_title(tab, pane) {
+                (name, Some(title)) => format!("{name}: {title}"),
+                (name, None) => name,
+            });
+        }
+        let (cwd, raw_title) = self.pane_title_inputs(pane);
+        Some(format_tab_title(
+            cwd.as_deref(),
+            cached_home_dir(),
+            &raw_title,
+        ))
+    }
+
     /// The tab name and the separate program title of `pane` for a row of the agents list,
     /// plus the tab's display title when `need_tab_title` is true (reusing `pane`'s title
     /// inputs when `pane` is the tab's focused pane).
@@ -4521,7 +4551,6 @@ impl Workspace {
     /// OSC title of `pane` when it adds something beyond the directory and the tab title.
     /// Without a user-set tab title, the directory basename is first and the program title
     /// of `pane` is second ([`split_tab_title`]).
-    #[allow(dead_code)]
     pub(super) fn agent_tab_title(&self, tab: &Tab, pane: PaneId) -> (String, Option<String>) {
         let (name, title, _) = self.agent_tab_parts(tab, pane, false);
         (name, title)
@@ -6364,6 +6393,7 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             let seen = signal.count();
+            render_all(&ws);
             ws.poll_events();
             if ws
                 .session(pane)
@@ -6373,6 +6403,7 @@ mod tests {
             {
                 break;
             }
+            render_all(&ws);
             signal.wait_past(seen, deadline);
         }
 

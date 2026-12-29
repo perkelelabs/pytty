@@ -740,6 +740,9 @@ window. Click a heading row to show its space. Right-click a row to move its tab
 with "Move to Space", or drag the row onto a space. On Linux, the menu also has "Move to Machine" when there are
 other machines.
 
+On Linux, each row also has the icon of its agent program (Claude, Codex, Antigravity, Pi,
+OpenCode, Gemini, Cursor or Copilot; a terminal for another program).
+
 The state of an agent pane comes from its reports: Needs you, Failed, Finished, Working,
 Idle, or Unknown when the program reports no state. The symbols are `×` (Needs you, red),
 `!` (Failed, red), `✓` (Finished, yellow), `●` (Working, in the text colour), `○` (Idle,
@@ -1039,7 +1042,9 @@ git repository of its first tab, or the name of the directory.
 A window with two or more spaces shows a sidebar at its left edge. Each
 row of the sidebar is a space: the state symbol when a program in the space reports a status
 (the same symbols as in the agents list; see [Agents](#agents)), the number of the space
-(1 to 9) and its name. Click a row to show its space.
+(1 to 9) and its name. On Linux, the favicon of the project shows before the name, when all tabs of the
+space are in one git repository on this computer that has one (`favicon.svg`, `favicon.png` or
+`favicon.ico`, for example in `public` or `static`). Click a row to show its space.
 Right-click a row for Rename Space…, Move Up, Move Down and Close Space. Drag a row to
 change the order of the spaces. With the keyboard, use Move Space Up and Move Space Down
 in the Window menu of the menu bar (on Linux, press Alt to show the bar) or in the command
@@ -1047,7 +1052,8 @@ palette. On Linux, to move a tab to another space, right-click the tab and selec
 space in "Move to Space", drag the tab onto the row of the space (even when the space has
 a single tab, since the tab bar stays visible), or use Move Tab to Space in the Window menu
 of the menu bar or in the command palette. The tab can also come from the tab bar
-of another window. A row highlights only when the tab can go there. A tab that you drop
+of another window. While you drag, the rows that cannot take the tab are dim, and the row under
+the pointer has the accent colour: the tab goes there when you drop it. A tab that you drop
 beside the rows goes back to its place. On macOS, you can also drag a tab from a tab bar onto a space row in the sidebar
 (of the same window or another window), or right-click a space row and choose Move Tab Here,
 in addition to Move Tab to Space in the Window menu and the command palette. On Linux and

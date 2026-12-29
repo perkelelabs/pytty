@@ -8,14 +8,15 @@
 //! core's windows, tabs and splits.
 
 use std::cell::{Cell, RefCell, RefMut};
+use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
 use pytty_core::config::{ProblemBanner, ProblemFix};
 use pytty_core::shell_quote::QuotedPaste;
 use pytty_core::{
-    ClipboardTarget, ConfigError, Event, NotificationId, Notify, PaneId, PasteOutcome, WindowId,
-    Workspace, WorkspaceEvent,
+    ClipboardTarget, ConfigError, Event, FileToSend, NotificationId, Notify, PaneId, PasteOutcome,
+    WindowId, Workspace, WorkspaceEvent,
 };
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::HBRUSH;
@@ -37,7 +38,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{PCWSTR, Result, w};
 
-use super::clipboard;
+use super::clipboard::{self, Content};
 use super::compositor::Gpu;
 use super::hotkey;
 use super::notify::{self, Toaster};
@@ -658,24 +659,38 @@ impl App {
                     log!("copy failed: {err}");
                 }
             }
-            WorkspaceEvent::PasteRequested {
-                pane,
-                target: ClipboardTarget::Standard,
-            } => {
-                if let Some(text) = clipboard::get_text(self.message_hwnd.get()) {
-                    self.paste(pane, &text);
+            // Windows has no primary selection: Shift+Insert (`paste_selection`) pastes the
+            // clipboard, as in other Windows programs.
+            WorkspaceEvent::PasteRequested { pane, .. } => {
+                match clipboard::get_content(self.message_hwnd.get()) {
+                    Some(Content::Files(paths)) => self.paste_files(pane, paths),
+                    Some(Content::Text(text)) => self.paste(pane, &text),
+                    Some(Content::Image(data)) => {
+                        let name = "image.png".to_owned();
+                        self.ws()
+                            .send_files(pane, vec![FileToSend::Data { name, data }]);
+                    }
+                    None => {}
                 }
             }
-            // Windows has no primary selection.
-            WorkspaceEvent::CopyToClipboard { .. } | WorkspaceEvent::PasteRequested { .. } => {}
+            WorkspaceEvent::CopyToClipboard { .. } => {}
             WorkspaceEvent::PasteEscapedRequested { pane } => {
                 if let Some(text) = clipboard::get_text(self.message_hwnd.get()) {
                     let outcome = self.ws().paste_escaped(pane, &text);
                     self.paste_quoted(pane, outcome);
                 }
             }
-            // Nothing here calls `send_files` yet.
-            WorkspaceEvent::FilesReady { .. } | WorkspaceEvent::FilesFailed { .. } => {}
+            WorkspaceEvent::FilesReady {
+                pane,
+                text,
+                confirm,
+            } => self.paste_confirmed(pane, &text, confirm),
+            WorkspaceEvent::FilesFailed { pane, error } => {
+                log!("sending a file failed: {error}");
+                if let Some(window) = self.window_of_pane(pane) {
+                    super::dialogs::notice(window.hwnd(), "Cannot send the file", &error, true);
+                }
+            }
             WorkspaceEvent::InsertPathReady { pane } => {
                 if let Some(window) = self.window_of_pane(pane) {
                     window.insert_path_ready(pane);
@@ -991,6 +1006,21 @@ impl App {
                 }
             }
             Err(err) => log!("paste failed: {err}"),
+        }
+    }
+
+    /// Pastes the paths of `paths`, quoted for the shell. For a pane on another machine the
+    /// core copies the files there first, and `FilesReady` has their paths.
+    pub fn paste_files(&self, pane: PaneId, paths: Vec<PathBuf>) {
+        let files = paths.iter().cloned().map(FileToSend::Path).collect();
+        if self.ws().send_files(pane, files) {
+            return;
+        }
+        // A name that is not valid Unicode would reach the shell as another name.
+        let paths: Vec<&str> = paths.iter().filter_map(|p| p.to_str()).collect();
+        if !paths.is_empty() {
+            let dropped = self.ws().dropped_paths(pane, paths);
+            self.paste_confirmed(pane, &dropped.text, dropped.confirm);
         }
     }
 

@@ -121,6 +121,11 @@ pub(crate) fn list_dir(path: &Path) -> Option<io::Result<Vec<(OsString, PathKind
     agent().map(|client| client.list_dir(path))
 }
 
+/// Starts the agent when it does not run: call it on a worker thread.
+pub(crate) fn read_file(path: &Path, max: usize) -> Option<io::Result<Vec<u8>>> {
+    agent().map(|client| client.read_file(path, max))
+}
+
 /// Starts `argv` on the host. `flatpak-spawn` itself starts, and ends with an error when the
 /// program cannot: `failed` then gets the reason.
 pub(crate) fn spawn_on_host(

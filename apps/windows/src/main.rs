@@ -8,6 +8,7 @@
 
 mod a11y_model;
 mod chrome;
+mod clipboard_image;
 mod dropdown;
 mod find_layout;
 mod geometry;

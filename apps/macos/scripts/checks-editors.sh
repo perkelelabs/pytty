@@ -72,14 +72,14 @@ check_triggers() {
 
 # --- Link Rules: add, change, remove -------------------------------------------------------
 l1() {
-  ui press 0  # Add Link Rule
+  ui press 2  # Add Link Rule (after Add of the editor and Add Rule of Open Links)
   ui set 0 jira; ui set 1 '\b[A-Z]+-\d+\b'; ui set 2 'https://jira.example.com/browse/$0'
   save
   cp "$PYTTY_CONFIG" "$tmp/l-added.toml"
-  ui press 2  # Edit
+  ui press 4  # Edit
   ui set 0 jira2; save
   cp "$PYTTY_CONFIG" "$tmp/l-changed.toml"
-  ui press 3; ui press 1  # Remove, confirmed
+  ui press 5; ui press 1  # Remove, confirmed
   cp "$PYTTY_CONFIG" "$tmp/l-removed.toml"
 }
 check editors link-rules
@@ -97,7 +97,7 @@ check_link_rules() {
 # --- Keyboard Shortcuts: a second and a third shortcut, removal of one ---------------------
 s1() {
   cp "$PYTTY_CONFIG" "$tmp/s-three.toml"
-  ui press 0  # Remove the first shortcut of the first action
+  "$ui_tool" axpress "Keyboard Shortcuts" "Remove ⌥C" > /dev/null  # the last one added
   cp "$PYTTY_CONFIG" "$tmp/s-removed.toml"
 }
 check editors shortcuts
@@ -108,11 +108,11 @@ check_shortcuts() {
 until:prompt
 settings:shortcuts
 wait:1
-record:alt+a
+recordshortcut:alt+a
 wait:1.5
-record:alt+b
+recordshortcut:alt+b
 wait:1.5
-record:alt+c
+recordshortcut:alt+c
 wait:1.5
 mark:$tmp/ui-ready
 waitfile:$tmp/ui-done

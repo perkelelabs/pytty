@@ -131,6 +131,8 @@ on macOS, Windows and Linux. Tiers drive milestone order (see [roadmap.md](roadm
   directory. A sidebar at the left edge of the window shows the spaces, with the
   status of each space, when the window has two or more spaces (or always with
   `[sidebar] show = "always"`, or after Show Sidebar).
+  On Linux, a space whose tabs are all in one git repository shows the favicon of that project,
+  and each row of the agents list the icon of its agent program.
   A drag of its edge changes its width (140 to 960 px; default from `[sidebar] width`,
   200 px); each window keeps its width after a restart.
   A drag of a row or Move Up and Move Down change the order of the spaces. A tab moves to
