@@ -95,7 +95,7 @@ ends, with a line that tells how it ended. Ctrl+D closes the pane.
 
 macOS shortcuts use Cmd, as in iTerm2. On Windows and Linux they use Ctrl+Shift (or Alt for
 tab numbers), so most plain Ctrl keys reach the shell. Ctrl+F does not: on each platform it
-is the [prefix key](#key-sequences-and-the-prefix-key). On Linux and macOS, Ctrl+1
+is the [prefix key](#key-sequences-and-the-prefix-key). Ctrl+1
 through Ctrl+9, Alt+Up and Alt+Down (⌃1 to ⌃9, ⌥↑ and ⌥↓ on macOS) go to the
 [spaces](#spaces). On Linux, Super+D and
 Super+Shift+D also split, as Cmd+D does on macOS, and Super+Alt+Left/Right switch tabs.
@@ -719,7 +719,7 @@ A pane is an agent pane when one of these is true:
 Progress alone (OSC 9;4, for example of a build tool) does not make an agent pane. pytty
 does not read the screen of a pane.
 
-On Linux and macOS the agents list is in the sidebar, below the spaces, so it shows when
+The agents list is in the sidebar, below the spaces, so it shows when
 the sidebar shows: with two or more spaces, or after Show Sidebar. With no agent pane it
 shows "no agents". Each row has the state symbol of the pane, its location or tab name, and
 the name of the agent program. In the Grouped order, the first line shows the tab name and
@@ -1092,11 +1092,11 @@ sidebar shows narrower, so that the panes keep at least 240 pixels. It gets its 
 make the window wider. To show the sidebar even with a single space, set `[sidebar] show = "always"`
 in the config file or **Show** on the Sidebar settings page.
 
-On Linux and macOS a line divides the spaces from the agents list. When you have not moved
+A line divides the spaces from the agents list. When you have not moved
 it, it is below the last space, with five empty rows between them (fewer in a short window
 or with many spaces). Drag it up or down to give more room to one list. Each list keeps its
-heading and two rows, and a list with more rows than its room scrolls. Double-click the line
-to put it back to this place.
+heading and two rows, and a list with more rows than its room scrolls. On Linux and macOS,
+double-click the line to put it back to this place.
 Each window keeps its own place of the line, also after a restart; a new window starts
 with the line at this place. After a drag, the line keeps its part of the height
 when the window gets taller or shorter. In navigation mode, the selected row scrolls
