@@ -121,6 +121,11 @@ impl Exporter {
         self.pool.drop_spare();
     }
 
+    /// Lets go of every buffer GTK does not hold, including the current frame.
+    pub fn drop_all(&mut self) {
+        self.pool.release_all();
+    }
+
     /// Bytes of the buffers that exist.
     pub fn bytes(&self) -> u64 {
         self.pool.bytes()

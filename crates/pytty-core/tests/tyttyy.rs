@@ -927,6 +927,8 @@ fn tyttyy_reconnect_restores_client_size_when_server_resized() {
     };
     let s1 = Session::spawn(cfg, Arc::new(|| {})).unwrap();
     wait_for_text(&s1, "RECONN_READY", Duration::from_secs(5));
+    // Its view gives it the size.
+    s1.resize(GridSize::new(110, 40)).unwrap();
     let (_host, sid) = s1.tyttyy_identity().expect("expected tyttyy identity");
 
     // Simulate another client shrinking the session on the server.
@@ -1002,6 +1004,7 @@ fn input_after_a_pause_takes_the_size_back_from_another_client() {
     };
     let desktop = Session::spawn(cfg, Arc::new(|| {})).unwrap();
     wait_for_text(&desktop, "SIZE_READY", Duration::from_secs(5));
+    desktop.resize(GridSize::new(110, 40)).unwrap();
     desktop.focus(true);
     let (_host, sid) = desktop.tyttyy_identity().expect("expected tyttyy identity");
 
@@ -1046,14 +1049,15 @@ fn input_after_a_pause_takes_the_size_back_from_another_client() {
     desktop.write(b"click\n");
     wait_for_text(&desktop, "click:40 110", Duration::from_secs(5));
 
-    // Input that goes on, and input to a pane that the user does not look at, leave the size.
+    // Input that goes on leaves the size.
     take(21);
     desktop.write(b"two\n");
     wait_for_text(&desktop, "GOT:two:21 50", Duration::from_secs(5));
+    // Input after a pause takes it also without the focus, such as a scroll in a window behind.
     desktop.focus(false);
     thread::sleep(Duration::from_millis(1100));
     desktop.write(b"three\n");
-    wait_for_text(&desktop, "GOT:three:21 50", Duration::from_secs(5));
+    wait_for_text(&desktop, "GOT:three:40 110", Duration::from_secs(5));
 }
 
 /// A program that writes what it gets to a file, and asks for the cursor, the kind of the
@@ -1138,6 +1142,10 @@ fn asked_session(front: &str, asker: &Asker, id: Option<&str>, background: u8) -
     config.theme.background.b = 0;
     let session = Session::spawn(config, Arc::new(|| {})).unwrap();
     wait_for_text(&session, "ready", Duration::from_secs(5));
+    if id.is_none() {
+        // A size makes a client the active one: the later ones get that only from their input.
+        session.resize(GridSize::new(80, 24)).unwrap();
+    }
     Client { session, pid }
 }
 
@@ -1321,6 +1329,46 @@ fn restored_remote_panes_wait_for_the_network() {
     wait_for_text(session, "Connecting to far", Duration::from_secs(2));
     network.connect();
     wait_for_text(session, "kept", Duration::from_secs(10));
+}
+
+#[test]
+fn an_ended_remote_pane_does_not_come_back_as_a_local_shell() {
+    let Ok(bin) = find_tyttyy_bin() else {
+        eprintln!("skipping: tyttyy binary not present");
+        return;
+    };
+    let state = TempState::new("ended-far");
+    let network = Network::new(&state);
+    network.connect();
+    let mut config = network.config(&bin);
+    config.restore.processes = true;
+    config.terminal.close_on_exit = false;
+    let saved = state.dir.join("workspace");
+    std::fs::create_dir_all(&saved).unwrap();
+    let was = {
+        let (mut ws, _) = Workspace::new(config.clone(), Arc::new(|_: Notify| {}));
+        let win = ws.open_window_with(None, &cat_on("far")).unwrap();
+        let session = ws.session(ws.focused_pane(win).unwrap()).unwrap();
+        let was = session.tyttyy_identity().unwrap();
+        assert!(session.send_typed_bytes(b"\x04"));
+        let start = Instant::now();
+        while session.exit_status().is_none() {
+            assert!(start.elapsed() < Duration::from_secs(5), "cat runs on");
+            thread::sleep(Duration::from_millis(20));
+        }
+        ws.save_session(&saved, false).unwrap();
+        was
+    };
+
+    let (mut ws, _) = Workspace::new(config, Arc::new(|_: Notify| {}));
+    let windows = ws.restore_session(&saved).unwrap();
+    let session = ws.session(ws.focused_pane(windows[0]).unwrap()).unwrap();
+    assert_eq!(session.tyttyy_identity(), Some(was));
+    let start = Instant::now();
+    while session.exit_status().is_none() {
+        assert!(start.elapsed() < Duration::from_secs(10), "it did not end");
+        thread::sleep(Duration::from_millis(20));
+    }
 }
 
 /// The machine of the program of `pane`; `None` is this computer.
@@ -1730,7 +1778,7 @@ fn a_restore_brings_the_spaces_of_each_machine_back() {
     assert_eq!(spaces_of(&ws, windows[0]), expected);
 }
 
-/// By hand, against a real machine: `PYTTY_TEST_TRANSPORT="peti connect main"`. It ends the
+/// By hand, against a real machine: `PYTTY_TEST_TRANSPORT="koppi connect main"`. It ends the
 /// transport in the middle, as a lost network does.
 #[test]
 fn a_real_machine_continues_after_its_transport_ends() {
@@ -2145,4 +2193,112 @@ fn focus_and_resize_on_tyttyy_session_do_not_deadlock() {
     });
     rx.recv_timeout(Duration::from_secs(5))
         .expect("Session::focus/resize deadlocked on tyttyy session");
+}
+
+/// A client that shows a session with no size of its own (a preview on a phone, a pytty with no
+/// window) draws it in the size that it has. The program must not get the default size.
+#[test]
+fn a_client_with_no_size_does_not_resize_the_session() {
+    let Ok(bin) = find_tyttyy_bin() else {
+        eprintln!("skipping: tyttyy binary not present");
+        return;
+    };
+    let _state = TempState::new("view-size");
+    let owner = size_teller(&bin);
+    let viewer = SessionConfig {
+        tyttyy: Some(
+            TyttyyConnection::connect("local", vec![bin.clone(), "serve".into()]).unwrap(),
+        ),
+        tyttyy_session: owner.tyttyy_identity().map(|(_, id)| id),
+        timestamps: true,
+        ..SessionConfig::default()
+    };
+    let viewer = Session::spawn(viewer, Arc::new(|| {})).unwrap();
+    wait_for_text(&viewer, "size 40 140", Duration::from_secs(5));
+    viewer.fill_frame(&mut Default::default()).unwrap();
+    assert_eq!((viewer.size().cols, viewer.size().rows), (140, 40));
+    // Through the viewer, so that the owner does not take its size back.
+    viewer.write(b"\n");
+    thread::sleep(Duration::from_millis(500));
+    let text = viewer.text(true).unwrap_or_default();
+    assert_eq!(text.matches("size 40 140").count(), 2, "{text}");
+
+    // A view that gives it a size does change it, until it only shows the terminal again: then
+    // the size of the owner stays.
+    viewer.resize(GridSize::new(90, 20)).unwrap();
+    viewer.fill_frame(&mut Default::default()).unwrap();
+    viewer.write(b"\n");
+    wait_for_text(&viewer, "size 20 ", Duration::from_secs(5));
+    viewer.release_size();
+    owner.reclaim_size();
+    owner.write(b"\n");
+    wait_for_count(&owner, "size 40 140", 3);
+    viewer.scroll(pytty_core::Scroll::Bottom);
+    viewer.fill_frame(&mut Default::default()).unwrap();
+    viewer.write(b"\n");
+    wait_for_count(&owner, "size 40 140", 4);
+    // Nor does it send its old size when its connection comes back.
+    viewer.tyttyy_reconnect().unwrap();
+    thread::sleep(Duration::from_millis(300));
+    viewer.write(b"\n");
+    wait_for_count(&owner, "size 40 140", 5);
+}
+
+/// The same when the machine answers only after the terminal is there: until then the client
+/// does not know the size of the session.
+#[test]
+fn a_client_that_attaches_late_does_not_resize_the_session() {
+    let Ok(bin) = find_tyttyy_bin() else {
+        eprintln!("skipping: tyttyy binary not present");
+        return;
+    };
+    let _state = TempState::new("late-size");
+    let owner = size_teller(&bin);
+    let later = vec![
+        "/bin/sh".into(),
+        "-c".into(),
+        format!("sleep 0.5; exec {bin} serve"),
+    ];
+    let late = SessionConfig {
+        tyttyy: Some(TyttyyConnection::connect_later("box", later).unwrap()),
+        tyttyy_session: owner.tyttyy_identity().map(|(_, id)| id),
+        ..SessionConfig::default()
+    };
+    let late = Session::spawn(late, Arc::new(|| {})).unwrap();
+    wait_for_text(&late, "size 40 140", Duration::from_secs(10));
+    late.fill_frame(&mut Default::default()).unwrap();
+    assert_eq!((late.size().cols, late.size().rows), (140, 40));
+    late.write(b"\n");
+    wait_for_count(&owner, "size 40 140", 2);
+}
+
+/// A session of 140 x 40 whose program tells its size after each Enter, and did once.
+fn size_teller(bin: &str) -> Session {
+    let script = "echo ready; while read -r x; do echo \"size $(stty size)\"; done";
+    let config = SessionConfig {
+        command: vec!["/bin/sh".into(), "-c".into(), script.into()],
+        tyttyy: Some(TyttyyConnection::connect("local", vec![bin.into(), "serve".into()]).unwrap()),
+        ..SessionConfig::default()
+    };
+    let session = Session::spawn(config, Arc::new(|| {})).unwrap();
+    wait_for_text(&session, "ready", Duration::from_secs(5));
+    session.resize(GridSize::new(140, 40)).unwrap();
+    session.write(b"\n");
+    wait_for_text(&session, "size 40 140", Duration::from_secs(5));
+    session
+}
+
+fn wait_for_count(session: &Session, needle: &str, count: usize) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let text = session.text(true).unwrap_or_default();
+        if text.matches(needle).count() == count {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "not {count} of {needle:?}:\n{text}"
+        );
+        thread::sleep(Duration::from_millis(25));
+    }
 }

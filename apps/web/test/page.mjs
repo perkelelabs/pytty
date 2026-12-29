@@ -343,6 +343,11 @@ await check("terminal mode has terminal keys only", async () =>
   && await phone.locator("#keys").getByRole("button", { name: "Tab" }).isVisible()
   && await phone.getByRole("button", { name: /Previous [Mm]essage/ }).count() === 0);
 await check("terminal mode uses the command hint", async () => (await phone.locator("#hint").textContent()) === "Command");
+await check("Ctrl+V with an agent is the paste of the browser", async () => phone.evaluate(() => {
+  const event = new KeyboardEvent("keydown", { key: "v", code: "KeyV", ctrlKey: true, bubbles: true, cancelable: true });
+  document.querySelector("#input").dispatchEvent(event);
+  return !event.defaultPrevented;
+}));
 await shot(phone, "phone-agent");
 await type(phone, "Thank you, and the beans?");
 await check("the agent answers", async () => (await text(phone)).includes("60. Water"));
@@ -350,6 +355,33 @@ await type(phone, "And the peas?");
 await phone.waitForTimeout(800);
 await check("it answers again", async () => (await text(phone)).includes("60. Water"));
 await shot(phone, "phone-agent-answer");
+// The field is the same for an agent with the whole screen: nothing goes to the program before Send.
+await type(phone, "whole screen");
+await check("the agent has the whole screen", async () => await state(phone, "S.layout.panes.find((p) => p.id === S.focus).full"));
+await phone.locator("#text").focus();
+await phone.keyboard.type("not sent yet");
+await check("a message waits in the field", async () => (await phone.locator("#text").inputValue()).replaceAll("\u200b", "") === "not sent yet");
+await check("and is not in the program", async () => !(await text(phone)).includes("not sent yet"));
+await phone.locator("#text").fill("");
+// The keyboard of a phone puts the text back after Send.
+const fieldText = async () => (await phone.locator("#text").inputValue()).replaceAll("\u200b", "");
+const putBack = (line, tells) => phone.locator("#text").evaluate((field, [line, tells]) => {
+  field.value += line;
+  if (tells) field.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertReplacementText", data: line }));
+}, [line, tells]);
+for (const tells of [true, false]) {
+  // Another text each time: the same one at once would count as put back.
+  const line = `Only one time, ${tells}`;
+  await type(phone, line);
+  await putBack(line, tells);
+  await check(`a sent message does not stay in the field (${tells ? "with" : "without"} an event)`, async () => await fieldText() === "");
+}
+await type(phone, "yes");
+await phone.locator("#text").focus();
+await phone.keyboard.type("yes");
+await phone.waitForTimeout(1200);
+await check("the same word can be typed again", async () => await fieldText() === "yes");
+await phone.locator("#text").fill("");
 // Without tyttyy there is no log of the agent: its text shows then.
 await phone.getByRole("button", { name: "Show the Conversation" }).tap();
 await check("the text of a terminal without a log", async () => (await phone.locator(".read .screen").textContent()).includes("60. Water"));
@@ -406,6 +438,9 @@ await check("a file arrives", async () => upload[0]?.path.endsWith("/note.txt"))
 if (await state(phone, "S.machines.length") > 0) {
   await check("the other machine is there", async () => await state(phone, "S.machines.some((m) => m.name === 'main' && m.link === 'connected')"));
   await check("a machine is offline", async () => await state(phone, "S.machines.some((m) => m.name === 'away' && m.link !== 'connected')"));
+  const home = await state(phone, "({ pane: S.focus, machine: S.machines.findIndex((m) => m.active) })");
+  const picture = () => phone.locator(`.pane[data-pane="${home.pane}"] canvas`).screenshot();
+  const before = await picture();
   await phone.evaluate(async () => { (await use("main.js")).openDrawer(); });
   await shot(phone, "phone-machines");
   await phone.locator(".machines .row", { hasText: "main" }).tap();
@@ -432,6 +467,12 @@ if (await state(phone, "S.machines.length") > 0) {
   await phone.evaluate(async () => { (await use("main.js")).openDrawer(); });
   await phone.locator(".machines .row", { hasText: "away" }).tap();
   await shot(phone, "phone-machine-offline");
+  await phone.evaluate(async () => { (await use("main.js")).openDrawer(); });
+  await phone.locator(".machines .row").nth(home.machine).tap();
+  await phone.evaluate(async () => { (await use("main.js")).closeDrawer(); });
+  await check("the phone comes back", async () => await state(phone, "S.focus") === home.pane);
+  await check("the terminal has all its rows again", async () => before.equals(await picture()));
+  await shot(phone, "phone-machine-back");
 }
 
 await desk.emulateMedia({ colorScheme: "light" });

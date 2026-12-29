@@ -173,9 +173,11 @@ fn insert_path_lists_the_folder_and_types_the_pick() {
 
     // The first call starts the read; the event says when to ask again.
     assert_eq!(h.ws.insert_path_items(pane, &dir, ""), PathList::Loading);
-    let events = h.wait_until("the event", |h| {
+    let mut events = h.wait_until("the items", |h| {
         h.ws.insert_path_items(pane, &dir, "") != PathList::Loading
     });
+    // The read can end after the last look at the events.
+    events.extend(h.ws.poll_events());
     assert!(
         events.contains(&WorkspaceEvent::InsertPathReady { pane }),
         "{events:?}"

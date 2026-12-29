@@ -179,6 +179,9 @@ shows them again. No tmux in between. The model is iTerm2's session restoration.
   an older agent fails it and pytty falls back to explicit launch metadata.
   1.7 added `Upgrade` (request tag 17, reply tag 16), next item; the client keeps the minor
   version of the hello and does not send it to an older daemon).
+  1.11 added `ReadFile` (request tag 22, reply tag 21), which reads a small regular file of the
+  host for the favicon of a space in the Flatpak, on a thread of the agent as `PathKind` is; an
+  older agent fails it, and the space has no icon.
   An incompatible change bumps the
   major version, which is in the socket's name: the old daemon is then simply not found, a
   new one starts next to it, and the old one's programs keep running unseen until they end

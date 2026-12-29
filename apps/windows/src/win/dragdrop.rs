@@ -68,20 +68,32 @@ fn effect(accepted: bool) -> DROPEFFECT {
     }
 }
 
+/// The files of `CF_HDROP`.
+///
+/// # Safety
+/// `hdrop` must be a live HDROP.
+pub unsafe fn dropped_files(hdrop: HDROP) -> Vec<PathBuf> {
+    // SAFETY: the caller gives a live HDROP; each buffer has room for the name and its NUL.
+    unsafe {
+        let count = DragQueryFileW(hdrop, u32::MAX, None);
+        (0..count)
+            .map(|i| {
+                let len = DragQueryFileW(hdrop, i, None) as usize;
+                let mut buf = vec![0u16; len + 1];
+                let got = DragQueryFileW(hdrop, i, Some(&mut buf)) as usize;
+                PathBuf::from(String::from_utf16_lossy(&buf[..got]))
+            })
+            .collect()
+    }
+}
+
 fn read(data: &IDataObject) -> Option<Dropped> {
     if has(data, CF_HDROP.0) {
         // SAFETY: GetData returns a medium we own and release; the HGLOBAL is an HDROP.
         unsafe {
             let mut medium = data.GetData(&format(CF_HDROP.0)).ok()?;
             let hdrop = HDROP(medium.u.hGlobal.0);
-            let count = DragQueryFileW(hdrop, u32::MAX, None);
-            let mut paths = Vec::with_capacity(count as usize);
-            for i in 0..count {
-                let len = DragQueryFileW(hdrop, i, None) as usize;
-                let mut buf = vec![0u16; len + 1];
-                let got = DragQueryFileW(hdrop, i, Some(&mut buf)) as usize;
-                paths.push(PathBuf::from(String::from_utf16_lossy(&buf[..got])));
-            }
+            let paths = dropped_files(hdrop);
             ReleaseStgMedium(&mut medium);
             return Some(Dropped::Paths(paths));
         }

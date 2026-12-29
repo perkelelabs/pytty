@@ -86,10 +86,21 @@ for (const agent of ["claude", "agy", "codex"]) {
   await check(`${agent}: my message shows`, async () => (await (await view(phone)).locator(".me").last().innerText()).includes("How much for the beans?"));
   await check(`${agent}: the answer`, async () => (await items(phone)).includes("You said: How much for the beans?"));
   await check(`${agent}: my message is there once`, async () => await (await view(phone)).locator(".me", { hasText: "for the beans" }).count() === 1);
+  if (agent === "claude") {
+    await type(phone, "late");
+    await check("a message that is not in the log yet", async () => {
+      const read = await view(phone);
+      return await read.locator(".waiting .me", { hasText: "late" }).isVisible() && await read.locator(".status b").isVisible();
+    });
+    await shot(phone, "claude-late");
+    await check("it does not wait, so there is no Send Now", async () => await (await view(phone)).locator(".send-now").count() === 0, 50);
+    await check("the answer to the late one", async () => (await items(phone)).includes("You said: late"));
+  }
   await type(phone, "work");
   await check(`${agent}: what it does now`, async () => (await view(phone)).locator(".status b").isVisible());
   await check(`${agent}: Stop button shows while working`, async () => await (await view(phone)).locator(".status").getByRole("button", { name: "Stop" }).isVisible());
   await phone.waitForTimeout(1500);
+  await check(`${agent}: a message that the agent reads does not wait`, async () => await (await view(phone)).locator(".waiting .me").count() === 0);
   await shot(phone, `${agent}-work`);
   await check(`${agent}: it follows`, async () => (await items(phone)).includes("You said: work") && (await place(phone)).end < 3, 20000);
   await type(phone, "ask");
@@ -276,6 +287,13 @@ await check("clicking attachment thumbnail opens one picture dialog", async () =
 await desk.locator("dialog.picture[open]").click();
 await check("clicking picture dialog closes it", async () => await desk.locator("dialog.picture[open]").count() === 0);
 await desk.locator(".read .write textarea").focus();
+await desk.keyboard.type("half a message");
+await desk.getByRole("button", { name: "Show the Terminal" }).first().click();
+await check("the terminal shows in between", async () => await desk.locator(".read .write").count() === 0);
+await desk.getByRole("button", { name: "Show the Conversation" }).click();
+await check("the text that is not sent stays", async () => (await desk.locator(".read .write textarea").inputValue()) === "half a message");
+await check("and the picture with it", async () => await desk.locator(".read .attachments .attachment").count() === 1);
+await desk.locator(".read .write textarea").fill("");
 await desk.keyboard.type("check this screenshot\n");
 await check("sending clears attachment chips and includes the path", async () =>
   await desk.locator(".read .attachments .attachment").count() === 0

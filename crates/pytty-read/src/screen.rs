@@ -2,6 +2,8 @@
 //! limits of the account is used. The programs change their screens, so nothing here decides
 //! alone: where it finds nothing, the page shows the last rows of the terminal.
 
+use std::collections::VecDeque;
+
 use serde_json::{Value, json};
 
 use crate::Agent;
@@ -39,19 +41,23 @@ fn whole(text: &str, about: &str) -> Option<(String, String)> {
     fits.then(|| (text.to_owned(), about.trim().to_owned()))
 }
 
-/// `✽ Transmuting… (14m 24s · ↓ 5.0k tokens)`
+/// `✽ Transmuting… (14m 24s · ↓ 5.0k tokens)` or `✽ Transmuting... (4s)`
 fn claude(row: &str) -> Option<(String, String)> {
     let row = after_sign(row, |c| "·✢✳✶✻✽*".contains(c))?;
-    let end = row.find('…')? + '…'.len_utf8();
-    let (text, rest) = row.split_at(end);
-    let rest = rest.trim();
+    let (end, normalized) = match (row.find('…'), row.find("...")) {
+        (Some(u), Some(a)) if a < u => (a + 3, format!("{}…", &row[..a])),
+        (Some(u), _) => (u + '…'.len_utf8(), row[..u + '…'.len_utf8()].to_owned()),
+        (None, Some(a)) => (a + 3, format!("{}…", &row[..a])),
+        (None, None) => return None,
+    };
+    let rest = row[end..].trim();
     // Other text can have such a start and an ellipsis too, but it goes on after it.
     let about = match rest.strip_prefix('(') {
         Some(about) => about.strip_suffix(')').unwrap_or(about),
         None if rest.is_empty() => "",
         None => return None,
     };
-    whole(text, &without_hint(about))
+    whole(&normalized, &without_hint(about))
 }
 
 /// `• Working (5s • esc to interrupt)`
@@ -122,8 +128,10 @@ pub struct SendKey {
 /// they can be other ones in the settings of the agent, and Claude Code has others for a terminal
 /// that cannot report Ctrl+Enter. `None` when no message waits.
 pub fn send_now(agent: Agent, screen: &str) -> Option<Vec<SendKey>> {
-    let rows = screen.trim_end().lines().rev().take(WORK_ROWS);
-    let keys = rows.map(str::trim).find_map(|row| match agent {
+    // In a tall window Claude Code leaves most of the rows between the message and its field empty.
+    let rows = screen.lines().rev().map(str::trim);
+    let mut rows = rows.filter(|row| !row.is_empty()).take(WORK_ROWS);
+    let keys = rows.find_map(|row| match agent {
         // `⎿  Queued · ctrl+enter to send now`
         Agent::Claude => {
             let hint = row.strip_prefix('⎿')?.trim().strip_prefix("Queued · ")?;
@@ -616,6 +624,518 @@ pub fn reflow(text: &str, columns: usize) -> String {
     out
 }
 
+/// Recent committed log context used to anchor and deduplicate live screen streaming.
+#[derive(Default)]
+pub struct StreamContext {
+    pub active: bool,
+    pub recent_agents: VecDeque<(String, String)>,
+    pub last_me: Option<String>,
+    pub agent_after_me: bool,
+}
+
+/// Strips markdown link/image targets (`[label](url)` -> `label`) in linear time and squashes.
+pub fn squash_markdown(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open) = rest.find('[') {
+        let is_image = open > 0 && rest.as_bytes()[open - 1] == b'!';
+        if is_image {
+            out.push_str(&rest[..open - 1]);
+        } else {
+            out.push_str(&rest[..open]);
+        }
+        let after_open = &rest[open + 1..];
+        if let Some(close) = find_link_close(after_open) {
+            let label = &after_open[..close];
+            let after_close = &after_open[close + 1..];
+            if let Some(target_rest) = after_close.strip_prefix('(')
+                && let Some(end_paren) = find_balanced_paren(target_rest)
+            {
+                let target = target_rest[..end_paren].trim();
+                let is_link_target = target.starts_with("http://")
+                    || target.starts_with("https://")
+                    || target.starts_with("file://")
+                    || (!target.is_empty() && !target.contains('\n'));
+                if is_link_target {
+                    out.push_str(label);
+                    rest = &target_rest[end_paren + 1..];
+                    continue;
+                }
+            }
+        }
+        if is_image {
+            out.push('!');
+        }
+        out.push('[');
+        rest = after_open;
+    }
+    out.push_str(rest);
+    squash(&out)
+}
+
+fn find_link_close(text: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut escaped = false;
+    for (idx, ch) in text.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' => escaped = true,
+            '[' => depth += 1,
+            ']' if depth == 0 => return Some(idx),
+            ']' => depth -= 1,
+            '\n' => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
+fn find_balanced_paren(text: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    for (idx, ch) in text.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' if depth == 0 => return Some(idx),
+            ')' => depth -= 1,
+            '\n' => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
+fn fence_marker(line: &str) -> Option<(char, usize)> {
+    let trimmed = line.trim_start();
+    let ch = trimmed.chars().next().filter(|c| *c == '`' || *c == '~')?;
+    let count = trimmed.chars().take_while(|c| *c == ch).count();
+    (count >= 3).then_some((ch, count))
+}
+
+fn is_box_border_row(row: &str) -> bool {
+    let trimmed = row.trim();
+    trimmed.chars().count() > 2 && trimmed.chars().all(|c| "┌┬┐├┼┤└┴┘─━═╌┄-".contains(c))
+}
+
+fn is_table_row(row: &str) -> bool {
+    let trimmed = row.trim();
+    trimmed.contains('|') || trimmed.contains('│') || is_box_border_row(trimmed)
+}
+
+fn is_markdown_block_start(row: &str) -> bool {
+    let start = row.trim_start();
+    start.starts_with(['•', '●', '⏺', '⎿', '#', '>'])
+        || start.starts_with("- ")
+        || start.starts_with("* ")
+        || start.starts_with("+ ")
+        || start.starts_with(MARKS)
+        || numbered(row).is_some()
+        || is_rule(row)
+        || is_table_row(row)
+}
+
+fn reflow_markdown(text: &str, columns: usize) -> String {
+    let mut out = String::new();
+    let mut before: Option<&str> = None;
+    let mut fence: Option<(char, usize)> = None;
+    for row in text.trim_end().lines().map(str::trim_end) {
+        if let Some((fc, fcount)) = fence {
+            if before.is_some() {
+                out.push('\n');
+            }
+            out.push_str(row);
+            if let Some((c, n)) = fence_marker(row)
+                && c == fc
+                && n >= fcount
+                && row.trim_start()[n..].trim().is_empty()
+            {
+                fence = None;
+            }
+            before = Some(row);
+            continue;
+        }
+        if let Some((c, n)) = fence_marker(row) {
+            if before.is_some() {
+                out.push('\n');
+            }
+            out.push_str(row);
+            fence = Some((c, n));
+            before = Some(row);
+            continue;
+        }
+        let start = row.trim_start();
+        let joins = before.is_some_and(|prev| {
+            let word = start.split(' ').next().unwrap_or("").chars().count();
+            let is_prose = |r: &str| {
+                !r.trim().is_empty() && !is_rule(r) && !is_table_row(r) && fence_marker(r).is_none()
+            };
+            let prev_start = prev.trim_start();
+            let prev_breaks =
+                prev_start.starts_with('#') || prev_start.starts_with('>') || is_table_row(prev);
+            is_prose(prev)
+                && is_prose(row)
+                && !prev_breaks
+                && !is_markdown_block_start(row)
+                && prev.chars().count() + 1 + word > columns.saturating_sub(3)
+        });
+        if joins {
+            let full = before.is_some_and(|prev| prev.chars().count() >= columns);
+            out.push_str(if full { "" } else { " " });
+            out.push_str(start);
+        } else {
+            if before.is_some() {
+                out.push('\n');
+            }
+            out.push_str(if is_rule(row) { "---" } else { row });
+        }
+        before = Some(row);
+    }
+    out
+}
+
+fn is_scroll_indicator(trimmed: &str) -> bool {
+    trimmed.starts_with('↓') && trimmed.contains("line")
+}
+
+fn is_finished_summary(trimmed: &str) -> bool {
+    if trimmed.starts_with("* recap:")
+        || trimmed.starts_with("✻ recap:")
+        || trimmed.starts_with(":: Compacted")
+        || (trimmed.starts_with("copied ") && trimmed.ends_with("to clipboard"))
+    {
+        return true;
+    }
+    let Some(rest) = after_sign(trimmed, |c| "·✢✳✶✻✽*".contains(c)) else {
+        return false;
+    };
+    rest.starts_with(char::is_uppercase) && rest.contains(" for ")
+}
+
+fn is_tool_call_header(first: &str) -> bool {
+    let Some((head, _)) = first.split_once('(') else {
+        return false;
+    };
+    !head.is_empty()
+        && head
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b':' | b'-'))
+}
+
+fn is_counted_tool_summary(trimmed: &str) -> bool {
+    const VERBS: [&str; 6] = ["Ran ", "Read ", "Edited ", "Updated ", "Wrote ", "Running "];
+    VERBS.iter().any(|verb| {
+        trimmed
+            .strip_prefix(verb)
+            .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+    })
+}
+
+fn is_claude_tool_status(first: &str, single_line: bool) -> bool {
+    if first.is_empty()
+        || first.starts_with("Background command \"")
+        || is_tool_call_header(first)
+        || is_counted_tool_summary(first)
+    {
+        return true;
+    }
+    if !single_line {
+        return false;
+    }
+    const PREFIXES: [&str; 8] = [
+        "Running ",
+        "Reading ",
+        "Searching ",
+        "Editing ",
+        "Writing ",
+        "Updating ",
+        "Fetching ",
+        "Exploring ",
+    ];
+    let has_prefix = PREFIXES.iter().any(|p| first.starts_with(p));
+    if !has_prefix {
+        return false;
+    }
+    first.ends_with('…')
+        || first.ends_with("...")
+        || ["shell command", "file", "task", "agent"]
+            .iter()
+            .any(|word| first.contains(word))
+}
+
+fn is_codex_tool_bullet(first: &str) -> bool {
+    const PREFIXES: [&str; 10] = [
+        "Ran ",
+        "Explored ",
+        "Edited ",
+        "Created ",
+        "Deleted ",
+        "Read ",
+        "Called ",
+        "Working (",
+        "Thinking",
+        "Messages to be submitted",
+    ];
+    PREFIXES.iter().any(|p| first.starts_with(p))
+}
+
+fn unindent_two(row: &str) -> &str {
+    row.strip_prefix("  ").unwrap_or(row)
+}
+
+fn matches_committed(cand_sq: &str, committed: &str, newest: bool) -> bool {
+    if committed.is_empty() {
+        return false;
+    }
+    if cand_sq == committed {
+        return true;
+    }
+    if newest {
+        if cand_sq.len() >= 16 && (committed.ends_with(cand_sq) || committed.starts_with(cand_sq)) {
+            return true;
+        }
+        if committed.len() >= 32 && cand_sq.ends_with(committed) {
+            return true;
+        }
+        if cand_sq.chars().count() >= 40 && committed.chars().count() >= 40 {
+            let prefix: String = cand_sq.chars().take(20).collect();
+            let suffix: String = cand_sq
+                .chars()
+                .rev()
+                .take(20)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
+            if committed.contains(&prefix) && committed.contains(&suffix) {
+                return true;
+            }
+        }
+    } else if cand_sq.len() >= 24 && committed.ends_with(cand_sq) {
+        return true;
+    }
+    false
+}
+
+/// Extracts the live in-progress assistant reply from the bottom of the terminal screen,
+/// anchored against the latest user prompt and deduplicated against committed log items.
+pub fn stream(agent: Agent, screen: &str, columns: usize, log: &StreamContext) -> Option<String> {
+    if !log.active {
+        return None;
+    }
+    let rows: Vec<&str> = screen.trim_end().lines().collect();
+    if rows.is_empty() {
+        return None;
+    }
+
+    // 1. Strip bottom prompt box and chrome.
+    let mut end = rows.len();
+    let search_from = rows.len().saturating_sub(20);
+    let prompt_at = (search_from..rows.len()).rev().find(|&at| {
+        let Some(rest) = inner(rows[at]).trim_start().strip_prefix(MARKS) else {
+            return false;
+        };
+        rest.trim().is_empty()
+            || (rest.starts_with([' ', '\u{a0}'])
+                && (agent == Agent::Codex || (at > 0 && is_rule(rows[at - 1]))))
+    });
+    if let Some(at) = prompt_at {
+        end = at;
+        while end > 0 {
+            let trimmed = rows[end - 1].trim();
+            if trimmed.is_empty() || is_rule(rows[end - 1]) || is_scroll_indicator(trimmed) {
+                end -= 1;
+            } else {
+                break;
+            }
+        }
+    }
+
+    while end > 0 {
+        let row = rows[end - 1];
+        let trimmed = row.trim();
+        let is_queued = (trimmed.starts_with('⎿') && trimmed.contains("Queued ·"))
+            || trimmed.contains("to send now")
+            || trimmed.contains("to send immediately)")
+            || trimmed.contains("to interrupt and send immediately")
+            || trimmed.starts_with("↳ ");
+        if is_queued {
+            end -= 1;
+            while end > 0 && rows[end - 1].trim().is_empty() {
+                end -= 1;
+            }
+            if end > 0 {
+                let prev = rows[end - 1].trim_start();
+                if prev.starts_with("❯ ") || prev.starts_with("▸ ") {
+                    end -= 1;
+                }
+            }
+            continue;
+        }
+        let strip = trimmed.is_empty()
+            || is_rule(row)
+            || work(agent, row).is_some()
+            || (trimmed.starts_with('⎿') && trimmed.contains("Tip:"))
+            || is_finished_summary(trimmed)
+            || is_scroll_indicator(trimmed)
+            || trimmed.starts_with("⏵⏵")
+            || trimmed.contains("esc to interrupt")
+            || trimmed.contains("ctrl+o to expand")
+            || !limits(row).is_empty();
+        if strip {
+            end -= 1;
+        } else {
+            break;
+        }
+    }
+    if end == 0 {
+        return None;
+    }
+
+    // 2. Extract the trailing candidate assistant block.
+    let (start, unindented) = match agent {
+        Agent::Claude => {
+            let last_trimmed = rows[end - 1].trim();
+            if is_counted_tool_summary(last_trimmed)
+                || (last_trimmed.starts_with("… +") && last_trimmed.contains("line"))
+            {
+                return None;
+            }
+            let mut found = None;
+            for i in (0..end).rev() {
+                let row = rows[i];
+                if let Some(rest) = row.strip_prefix("● ").or_else(|| row.strip_prefix("⏺ ")) {
+                    found = Some((i, rest));
+                    break;
+                }
+                let trimmed = row.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if trimmed.starts_with('⎿') || !row.starts_with("  ") {
+                    return None;
+                }
+            }
+            let (start, first_raw) = found?;
+            let first = first_raw.trim();
+            let single_line =
+                start + 1 == end || rows[start + 1..end].iter().all(|row| row.trim().is_empty());
+            if is_claude_tool_status(first, single_line) {
+                return None;
+            }
+            let mut lines = Vec::with_capacity(end - start);
+            lines.push(first_raw);
+            for row in &rows[start + 1..end] {
+                lines.push(unindent_two(row));
+            }
+            (start, lines.join("\n"))
+        }
+        Agent::Codex => {
+            let mut found = None;
+            for i in (0..end).rev() {
+                let row = rows[i];
+                if let Some(rest) = row.strip_prefix("• ") {
+                    found = Some((i, rest));
+                    break;
+                }
+                let trimmed = row.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if trimmed.starts_with(['└', '│']) || !row.starts_with("  ") {
+                    return None;
+                }
+            }
+            let (start, first_raw) = found?;
+            let first = first_raw.trim();
+            if first.is_empty() || is_codex_tool_bullet(first) {
+                return None;
+            }
+            let mut lines = Vec::with_capacity(end - start);
+            lines.push(first_raw);
+            for row in &rows[start + 1..end] {
+                lines.push(unindent_two(row));
+            }
+            (start, lines.join("\n"))
+        }
+        Agent::Antigravity => {
+            let mut block_start = end;
+            while block_start > 0 {
+                let row = rows[block_start - 1];
+                if row.trim().is_empty() || row.starts_with("  ") {
+                    block_start -= 1;
+                } else {
+                    break;
+                }
+            }
+            let start = (block_start..end).find(|&i| !rows[i].trim().is_empty())?;
+            let first = rows[start].trim();
+            if first.starts_with("● [")
+                || first.starts_with("Ran ")
+                || first.starts_with("Read ")
+                || first.starts_with("Edited ")
+            {
+                return None;
+            }
+            let lines: Vec<&str> = rows[start..end]
+                .iter()
+                .map(|row| unindent_two(row))
+                .collect();
+            (start, lines.join("\n"))
+        }
+    };
+
+    // 3. Ensure the block comes after the user's latest prompt when no agent message followed it.
+    if !log.agent_after_me
+        && let Some(me) = log.last_me.as_deref()
+        && me.len() >= 8
+    {
+        let prefix: String = me.chars().take(32).collect();
+        let needle = if prefix.len() >= 8 { &prefix } else { me };
+        let me_row = (0..end).rev().find(|&i| {
+            let sq = squash(rows[i]);
+            if sq.len() >= 8 && (sq.contains(needle) || me.starts_with(&sq)) {
+                return true;
+            }
+            if i + 1 < end {
+                let joined = format!("{}{}", sq, squash(rows[i + 1]));
+                return joined.len() >= 8 && joined.contains(needle);
+            }
+            false
+        });
+        if let Some(me_row) = me_row
+            && start <= me_row
+        {
+            return None;
+        }
+    }
+
+    // 4. Reflow markdown and deduplicate against last_me and recent_agents.
+    let candidate = reflow_markdown(&unindented, columns.saturating_sub(2))
+        .trim()
+        .to_owned();
+    let cand_sq = squash(&candidate);
+    if cand_sq.is_empty() {
+        return None;
+    }
+    if let Some(me) = log.last_me.as_deref()
+        && (cand_sq == me || (cand_sq.len() >= 12 && me.contains(&cand_sq)))
+    {
+        return None;
+    }
+    let last_idx = log.recent_agents.len().checked_sub(1);
+    for (idx, (raw_sq, plain_sq)) in log.recent_agents.iter().enumerate() {
+        let newest = Some(idx) == last_idx;
+        if matches_committed(&cand_sq, raw_sq, newest)
+            || matches_committed(&cand_sq, plain_sq, newest)
+        {
+            return None;
+        }
+    }
+    Some(candidate)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -700,6 +1220,14 @@ mod tests {
         assert_eq!(
             send_now(Agent::Codex, codex),
             Some(vec![key(SendKeyCode::Escape, false, false, false)])
+        );
+        let tall = format!(
+            "❯ next\n  ⎿  Queued · ctrl+enter to send now\n{}❯ \n",
+            "\n".repeat(80)
+        );
+        assert_eq!(
+            send_now(Agent::Claude, &tall),
+            send_now(Agent::Claude, claude)
         );
         // A text about it is not a message that waits.
         assert_eq!(
@@ -873,6 +1401,145 @@ mod tests {
         assert_eq!(
             reflow(narrow, 24),
             "  Kaikki tallennettu ja kansioon dev/lab/esox/sdr-radio/README.md\n\n• Ensimmäinen asia on tässä\n• Toinen\n---\n>"
+        );
+    }
+
+    fn active_ctx() -> StreamContext {
+        StreamContext {
+            active: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn stream_extracts_claude_markdown_and_reflows_safely() {
+        let screen = concat!(
+            "❯ explain streaming in bubble mode\n",
+            "\n",
+            "● Here is how live streaming works in practice when output\n",
+            "  arrives faster than the JSONL log flushes.\n",
+            "\n",
+            "  ```rust\n",
+            "  let a = 1;\n",
+            "  let b = 2;\n",
+            "  ```\n",
+            "\n",
+            "  - First item\n",
+            "  - Second item\n",
+            "\n",
+            "✻ Writing… (4s · ↓ 512 tokens)\n",
+            "────────────────────────────────────────────────────\n",
+            "❯ \n",
+            "────────────────────────────────────────────────────\n",
+            "  ~/dev/pytty │ Opus 5.6\n",
+        );
+        let got = stream(Agent::Claude, screen, 60, &active_ctx()).expect("stream text");
+        assert!(got.contains(
+            "Here is how live streaming works in practice when output arrives faster than the JSONL log flushes."
+        ));
+        assert!(got.contains("```rust\nlet a = 1;\nlet b = 2;\n```"));
+        assert!(got.contains("- First item\n- Second item"));
+        assert!(!got.contains("Writing…"));
+        assert!(!got.contains("Opus 5.6"));
+    }
+
+    #[test]
+    fn stream_rejects_claude_tool_and_status_bullets() {
+        let ctx = active_ctx();
+        let cases = [
+            "● Running 1 shell command…\n\n✻ Twisting… (3s)\n────────\n❯ \n────────\n",
+            "● Bash(ls -la)\n  ⎿  total 8\n\n✻ Working… (2s)\n────────\n❯ \n────────\n",
+            "● Background command \"Rebuild parts\" completed (exit code 0)\n\n✻ Working… (1s)\n────────\n❯ \n────────\n",
+            "  Ran 1 shell command\n\n✻ Working… (1s)\n────────\n❯ \n────────\n",
+            "● Reading config file…\n\n✻ Working… (1s)\n────────\n❯ \n────────\n",
+        ];
+        for screen in cases {
+            assert_eq!(stream(Agent::Claude, screen, 80, &ctx), None, "{screen}");
+        }
+    }
+
+    #[test]
+    fn stream_anchors_against_latest_user_prompt() {
+        let mut ctx = active_ctx();
+        ctx.last_me = Some(squash("Explain the new streaming behavior now"));
+        ctx.agent_after_me = false;
+        let screen = concat!(
+            "● Old reply from the previous turn that must not\n",
+            "  stream again while waiting.\n",
+            "\n",
+            "❯ Explain the new streaming behavior now\n",
+            "\n",
+            "✻ Thinking… (2s)\n",
+            "────────\n",
+            "❯ \n",
+            "────────\n",
+        );
+        assert_eq!(stream(Agent::Claude, screen, 80, &ctx), None);
+    }
+
+    #[test]
+    fn stream_deduplicates_markdown_links_against_recent_agent() {
+        let raw = "Check [QEMU:n microvm](https://qemu.org/docs/microvm) for details.";
+        let mut ctx = active_ctx();
+        ctx.recent_agents
+            .push_back((squash(raw), squash_markdown(raw)));
+        ctx.agent_after_me = true;
+        let screen = concat!(
+            "● Check QEMU:n microvm for details.\n",
+            "\n",
+            "✻ Finishing… (1s)\n",
+            "────────\n",
+            "❯ \n",
+            "────────\n",
+        );
+        assert_eq!(stream(Agent::Claude, screen, 80, &ctx), None);
+    }
+
+    #[test]
+    fn stream_extracts_codex_and_rejects_codex_tools() {
+        let ctx = active_ctx();
+        let reply = concat!(
+            "• Working on the fix now and writing\n",
+            "  a summary of the root cause.\n",
+            "\n",
+            "• Working (5s • esc to interrupt)\n",
+            "› Ask\n",
+        );
+        assert_eq!(
+            stream(Agent::Codex, reply, 39, &ctx).as_deref(),
+            Some("Working on the fix now and writing a summary of the root cause.")
+        );
+        let tool = concat!(
+            "• Ran ls -la\n",
+            "  └ total 4\n",
+            "\n",
+            "• Working (5s • esc to interrupt)\n",
+            "› Ask\n",
+        );
+        assert_eq!(stream(Agent::Codex, tool, 80, &ctx), None);
+    }
+
+    #[test]
+    fn stream_extracts_antigravity_and_excludes_bg_task_below_prompt() {
+        let ctx = active_ctx();
+        let screen = concat!(
+            "● Ran 2 commands\n",
+            "\n",
+            "  The build succeeded and the new binary is ready\n",
+            "  for final verification on the device.\n",
+            "\n",
+            "Generating...\n",
+            "────────────────────────────────────────────────────\n",
+            ">\n",
+            "────────────────────────────────────────────────────\n",
+            "  ● [21:43:47] echo \"bg task\" running\n",
+            "────────────────────────────────────────────────────\n",
+            "~ │ demo │ Orchestrator\n",
+        );
+        let got = stream(Agent::Antigravity, screen, 52, &ctx).expect("agy stream");
+        assert_eq!(
+            got,
+            "The build succeeded and the new binary is ready for final verification on the device."
         );
     }
 }

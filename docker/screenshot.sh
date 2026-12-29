@@ -46,7 +46,7 @@ if [[ -n "${PYTTY_FLATPAK:-}" ]]; then
         done
     fi
 else
-    PYTTY_SCREENSHOT="$out" with_bus timeout 90 ${gtk_libs[@]+"${gtk_libs[@]}"} "$app" \
+    PYTTY_SCREENSHOT="$out" with_bus timeout 180 ${gtk_libs[@]+"${gtk_libs[@]}"} "$app" \
         2> >(tee -a /tmp/pytty.log >&2)
 fi
 test -s "$out"
@@ -61,6 +61,6 @@ if [[ -n "${PYTTY_DEBUG_SCRIPT2:-}" ]]; then
         suffix=relaunch
         [[ "$run" == 1 ]] || suffix="relaunch$run"
         PYTTY_DEBUG_SCRIPT="$PYTTY_DEBUG_SCRIPT2" PYTTY_SCREENSHOT="${out%.png}-$suffix.png" \
-            with_bus timeout 90 ${gtk_libs[@]+"${gtk_libs[@]}"} "$app" 2> >(tee -a /tmp/pytty.log >&2)
+            with_bus timeout 180 ${gtk_libs[@]+"${gtk_libs[@]}"} "$app" 2> >(tee -a /tmp/pytty.log >&2)
     done
 fi

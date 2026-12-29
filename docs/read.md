@@ -43,7 +43,7 @@ Messages to the page, each with `pane`:
 |---|---|
 | `read` | `state` (`log`, `empty`, `unknown`, `old`, `none`, `offline`), `fresh` (all that was there goes), `items`, `more` |
 | `read_older` | `items`, `more`, `failed` |
-| `read_status` | `work`, `limits`, `question`, `tail` (the last rows, when nothing else explains the screen), `waits` |
+| `read_status` | `work`, `limits`, `question`, `tail` (the last rows, when nothing else explains the screen), `waits`, `stream` (live in-progress assistant reply extracted from the terminal screen while streaming) |
 | `read_text` | The text of the terminal, for the states without a log |
 | `read_box` | `box`: the state of the box of the agent, or null |
 | `read_box_done` | `problem`: why the last change of the box did not work, or null |
