@@ -1766,6 +1766,14 @@ impl Session {
         master.tyttyy_identity()
     }
 
+    /// The `(host, session_id)` that a save writes: of a live `tyttyy` session, and also of an
+    /// ended one on another machine. Without it a restore would not know the machine, and
+    /// would open a shell of this computer in the place of the pane.
+    pub(crate) fn tyttyy_saved_identity(&self) -> Option<(String, String)> {
+        let ended = || self.tyttyy_identity().filter(|(host, _)| host != "local");
+        self.tyttyy_running_identity().or_else(ended)
+    }
+
     /// Leave a running `tyttyy` session alive and detach this client pane from it.
     pub(crate) fn detach_tyttyy(&self) -> Option<(String, String)> {
         let identity = self.tyttyy_running_identity()?;

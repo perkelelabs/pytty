@@ -1331,6 +1331,46 @@ fn restored_remote_panes_wait_for_the_network() {
     wait_for_text(session, "kept", Duration::from_secs(10));
 }
 
+#[test]
+fn an_ended_remote_pane_does_not_come_back_as_a_local_shell() {
+    let Ok(bin) = find_tyttyy_bin() else {
+        eprintln!("skipping: tyttyy binary not present");
+        return;
+    };
+    let state = TempState::new("ended-far");
+    let network = Network::new(&state);
+    network.connect();
+    let mut config = network.config(&bin);
+    config.restore.processes = true;
+    config.terminal.close_on_exit = false;
+    let saved = state.dir.join("workspace");
+    std::fs::create_dir_all(&saved).unwrap();
+    let was = {
+        let (mut ws, _) = Workspace::new(config.clone(), Arc::new(|_: Notify| {}));
+        let win = ws.open_window_with(None, &cat_on("far")).unwrap();
+        let session = ws.session(ws.focused_pane(win).unwrap()).unwrap();
+        let was = session.tyttyy_identity().unwrap();
+        assert!(session.send_typed_bytes(b"\x04"));
+        let start = Instant::now();
+        while session.exit_status().is_none() {
+            assert!(start.elapsed() < Duration::from_secs(5), "cat runs on");
+            thread::sleep(Duration::from_millis(20));
+        }
+        ws.save_session(&saved, false).unwrap();
+        was
+    };
+
+    let (mut ws, _) = Workspace::new(config, Arc::new(|_: Notify| {}));
+    let windows = ws.restore_session(&saved).unwrap();
+    let session = ws.session(ws.focused_pane(windows[0]).unwrap()).unwrap();
+    assert_eq!(session.tyttyy_identity(), Some(was));
+    let start = Instant::now();
+    while session.exit_status().is_none() {
+        assert!(start.elapsed() < Duration::from_secs(10), "it did not end");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// The machine of the program of `pane`; `None` is this computer.
 fn machine_of(ws: &Workspace, pane: pytty_core::PaneId) -> Option<String> {
     let identity = ws.session(pane).unwrap().tyttyy_running_identity();
