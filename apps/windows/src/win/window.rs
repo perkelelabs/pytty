@@ -2681,15 +2681,7 @@ impl Window {
             return;
         };
         match dropped {
-            Dropped::Paths(paths) => {
-                // A name that is not valid Unicode would reach the shell as another name.
-                let paths: Vec<&str> = paths.iter().filter_map(|p| p.to_str()).collect();
-                if !paths.is_empty() {
-                    let dropped = self.app.ws().dropped_paths(pane, paths);
-                    self.app
-                        .paste_confirmed(pane, &dropped.text, dropped.confirm);
-                }
-            }
+            Dropped::Paths(paths) => self.app.paste_files(pane, paths),
             Dropped::Text(text) => self.app.paste(pane, &text),
         }
         self.app.wake_renderer();
