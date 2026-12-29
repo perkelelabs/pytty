@@ -88,6 +88,11 @@ tells how to write it. In the Flatpak, the program runs on the host: give its pa
 host. The [configuration reference](config.md#commands) tells how pytty finds a program and
 what happens when a program ends at once.
 
+When your login shell is bash and one of its startup files (such as `~/.bashrc`) starts zsh,
+that zsh also gets pytty's shell integration. This needs bash 4.4 or newer. If the startup
+file sets `ZDOTDIR` before it starts zsh, zsh gets no integration: set the command to zsh
+instead.
+
 With `close_on_exit = false` (Terminal > Close on exit), a pane stays when its program
 ends, with a line that tells how it ended. Ctrl+D closes the pane.
 
