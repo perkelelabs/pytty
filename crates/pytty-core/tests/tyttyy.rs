@@ -184,6 +184,138 @@ fn workspace_hosts_config_and_predictive_echo() {
     assert_eq!(pty_v.master.tyttyy_echo_state().unwrap().role, Role::Viewer);
 }
 
+/// A machine behind a network that takes `delay` each way.
+fn far_machine(bin: String, delay: Duration) -> u16 {
+    use std::io::{Read, Write};
+    fn carry(
+        mut from: impl Read + Send + 'static,
+        mut to: impl Write + Send + 'static,
+        delay: Duration,
+    ) {
+        let (tx, rx) = std::sync::mpsc::channel::<(Instant, Vec<u8>)>();
+        std::thread::spawn(move || {
+            let mut buf = [0; 16384];
+            while let Ok(n @ 1..) = from.read(&mut buf) {
+                if tx
+                    .send((Instant::now() + delay, buf[..n].to_vec()))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        std::thread::spawn(move || {
+            for (at, data) in rx {
+                std::thread::sleep(at.saturating_duration_since(Instant::now()));
+                if to.write_all(&data).and_then(|()| to.flush()).is_err() {
+                    break;
+                }
+            }
+        });
+    }
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for client in listener.incoming() {
+            let client = client.unwrap();
+            let mut server = std::process::Command::new(&bin)
+                .arg("serve")
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            carry(
+                client.try_clone().unwrap(),
+                server.stdin.take().unwrap(),
+                delay,
+            );
+            carry(server.stdout.take().unwrap(), client, delay);
+            std::thread::spawn(move || server.wait());
+        }
+    });
+    port
+}
+
+#[test]
+fn a_shell_on_a_slow_network_shows_what_is_typed_at_once() {
+    let Ok(bin) = find_tyttyy_bin() else {
+        eprintln!("skipping: tyttyy binary not present");
+        return;
+    };
+    let _state = TempState::new("slow");
+    let port = far_machine(bin, Duration::from_millis(600));
+    let mut cfg = Config::default();
+    cfg.restore.processes = false;
+    cfg.hosts.push(HostConfig {
+        name: "far".into(),
+        move_command: None,
+        transport: Some(vec!["tcp".into(), format!("127.0.0.1:{port}")]),
+        udp: false,
+        predictive_echo_ms: 50,
+    });
+    let (mut ws, _) = Workspace::new(cfg, Arc::new(|_: Notify| {}));
+    // readline turns the echo of the terminal off, as each shell for people does.
+    let shell = "PS1='$ ' exec bash --norc --noprofile -i";
+    let spawn = SpawnOptions {
+        host: Some("far".into()),
+        command: Some(vec!["/bin/sh".into(), "-c".into(), shell.into()]),
+        ..SpawnOptions::default()
+    };
+    let win = ws.open_window_with(None, &spawn).unwrap();
+    let session = ws.session(ws.focused_pane(win).unwrap()).unwrap();
+    let mut frame = pytty_frame::Frame::default();
+    let mut shown = || {
+        session.fill_frame(&mut frame).unwrap();
+        frame.preedit.as_ref().map(|p| (p.text.clone(), p.col))
+    };
+    let wait = Duration::from_secs(20);
+    wait_for_text(session, "$", wait);
+    shown();
+
+    // The first command tells that this prompt echoes.
+    assert!(session.send_typed_bytes(b"echo one"));
+    let started = Instant::now();
+    while !session.text(false).unwrap().contains("$ echo one") {
+        assert!(started.elapsed() < wait);
+        shown();
+        std::thread::sleep(Duration::from_millis(16));
+    }
+    shown();
+    assert!(session.send_typed_bytes(b"\r"));
+    wait_for_text(session, "one\n$", wait);
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(shown(), None);
+
+    let line = "cd dev/perkelelabs";
+    for key in line.bytes() {
+        assert!(session.send_typed_bytes(&[key]));
+    }
+    assert!(
+        !session.text(false).unwrap().contains(line),
+        "the machine is not that fast"
+    );
+    assert_eq!(shown(), Some((line.to_owned(), 2)));
+    // A deletion, too, before and after the machine answers.
+    assert!(session.send_typed_bytes(b"\x7f"));
+    assert_eq!(shown().unwrap().0, "cd dev/perkelelab");
+    wait_for_text(session, "$ cd dev/perkelelab", wait);
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(shown(), None, "the echo is there");
+    assert!(session.send_typed_bytes(b"\x7f"));
+    assert_eq!(shown(), Some((" ".to_owned(), 18)));
+
+    // A question for a secret.
+    assert!(session.send_typed_bytes(b"\x15read -sp 'Password: ' x\r"));
+    wait_for_text(session, "\nPassword:", wait);
+    shown();
+    assert!(session.send_typed_bytes(b"hunter2"));
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_millis(2500) {
+        assert_eq!(shown(), None);
+        std::thread::sleep(Duration::from_millis(16));
+    }
+}
+
 #[test]
 fn tyttyy_pane_detaches_on_quit_and_restores_screen() {
     let Ok(_bin) = find_tyttyy_bin() else {

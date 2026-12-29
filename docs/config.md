@@ -552,6 +552,11 @@ move_command = ["koppi-sync", "move"]
 | `udp` | `true` | Change to UDP after the SSH handshake. Not used with `transport` |
 | `predictive_echo_ms` | `50` | Show typed text before the machine echoes it, from this latency |
 
+On a slow connection typed text and deletions show at once, underlined, until the machine answers, as in mosh. This
+works where the program is known to echo what you type at the cursor: at a prompt after its first command, in the
+field of an agent, or in the insert mode of an editor. A password never shows. After Tab, Enter or an arrow key the
+next text waits for the answer, because only the machine knows the line then.
+
 - Each machine has its own spaces. A new tab, split, space or window starts on the machine on
   screen. A tab with a command or a directory of its own starts on this computer.
 - When the machine does not answer, no terminal opens, and pytty says so.

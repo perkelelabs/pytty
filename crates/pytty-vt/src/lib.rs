@@ -2052,6 +2052,31 @@ impl Vt {
         Some((line, byte))
     }
 
+    /// The logical line of the cursor (soft wraps joined) up to the cursor, with a blank for each
+    /// empty cell before it.
+    pub fn text_before_cursor(&self) -> Option<String> {
+        let y = triggers::cursor_row(&self.term)?;
+        let cursor = self.cursor().col;
+        let Some(line) = text::line_through(&self.term, y) else {
+            return Some(" ".repeat(cursor.into()));
+        };
+        let mut cells = text::row_cells(&self.term);
+        let mut blanks = 0;
+        for col in (0..cursor).rev() {
+            if let Some(byte) = line.byte_at(&self.term, y, col, &mut cells) {
+                let next = line.text()[byte..].chars().next()?;
+                let text = &line.text()[..byte + next.len_utf8()];
+                return Some(text.to_owned() + &" ".repeat(blanks));
+            }
+            blanks += 1;
+        }
+        // Only the rows above have text.
+        let above: String = (line.rows().take_while(|(row, _)| *row < y))
+            .map(|(_, text)| text)
+            .collect();
+        Some(above + &" ".repeat(blanks))
+    }
+
     /// The cells bytes `range` of `line` cover: the first and the last. `None` for an empty
     /// range or one outside the text.
     pub fn line_cells(

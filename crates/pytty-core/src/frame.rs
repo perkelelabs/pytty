@@ -26,6 +26,10 @@ pub(crate) struct FrameInputs<'a> {
     pub(crate) hover_drawn: Option<HoverSpan>,
     /// Text the input method is composing, with the caret as a byte offset.
     pub(crate) preedit: Option<(&'a str, usize)>,
+    /// How many cells before the cursor `preedit` starts: a predicted echo can replace text.
+    pub(crate) preedit_back: u16,
+    /// `preedit` is a predicted echo.
+    pub(crate) preedit_echo: bool,
     /// The badge text, interpolated.
     pub(crate) badge: Option<&'a str>,
     /// The visual bell's flash, 0.0 to 1.0.
@@ -211,10 +215,16 @@ pub(crate) fn fill(
     // The composition sits at the cursor, also while the program hides it.
     let preedit = inputs.preedit.and_then(|(text, caret)| {
         let at = render.cursor().position?;
+        let col = at.col.checked_sub(inputs.preedit_back)?;
+        // The renderer moves a composition to the left when it is too long. A predicted echo
+        // stays in its place, and the rest of it shows when the program wrapped the line.
+        let room = usize::from(render.cols().saturating_sub(col));
+        let end = (text.char_indices().nth(room)).filter(|_| inputs.preedit_echo);
+        let text = end.map_or(text, |(end, _)| &text[..end]);
         Some(Preedit {
             text: text.to_owned(),
             cursor_byte: caret.min(text.len()),
-            col: at.col,
+            col,
             row: at.row,
             fg: colors.foreground,
             bg: colors.background,

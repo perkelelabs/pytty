@@ -38,7 +38,7 @@ use crate::config::Osc52Read;
 use crate::frame::{self, FrameInputs, HoverSpan};
 use crate::links::{self, Hit, LinkRules, LinkTarget};
 use crate::message_jump::{MessageJump, Step, is_message};
-use crate::predictive_echo::PredictiveEcho;
+use crate::predictive_echo::{EchoOverlay, PredictiveEcho};
 use crate::scroll_glide::ScrollGlide;
 use crate::status::{PaneStatus, StatusTracker};
 use crate::theme::Theme;
@@ -1215,8 +1215,6 @@ pub struct Session {
     sent_size: Mutex<Option<GridSize>>,
     /// Predictive echo overlay tracker for `tyttyy` sessions (Phase 3).
     predictive_echo: Mutex<PredictiveEcho>,
-    /// Next input sequence number for predictive echo tracking.
-    echo_seq: AtomicU64,
 }
 
 /// Where a session's program runs.
@@ -1555,7 +1553,6 @@ impl Session {
             last_input: AtomicU64::new(0),
             sent_size: Mutex::new(None),
             predictive_echo: Mutex::new(PredictiveEcho::new(config.predictive_echo_ms)),
-            echo_seq: AtomicU64::new(1),
         })
     }
 
@@ -1728,11 +1725,19 @@ impl Session {
             if let Program::Pty { master, .. } = &self.program
                 && let Some(echo) = master.tyttyy_echo_state()
             {
-                let seq = self.echo_seq.fetch_add(1, Ordering::Relaxed);
+                // Held while the bytes go out, so the places are in the order of the bytes.
                 let mut pe = self.predictive_echo.lock();
                 pe.set_echo_enabled(echo.echo_enabled);
-                pe.on_input(seq, &bytes, Instant::now());
-                self.shared.set_dirty();
+                let end = self.input.sent() + bytes.len() as u64;
+                pe.on_input(end, &bytes, source == InputSource::User, Instant::now());
+                self.input.send_from(bytes, source);
+                let shows = pe.wants_line();
+                drop(pe);
+                if shows {
+                    // No output comes soon that would wake the renderer.
+                    self.shared.mark_dirty();
+                }
+                return;
             }
             self.input.send_from(bytes, source);
         }
@@ -1805,7 +1810,10 @@ impl Session {
 
     /// Return current predictive echo overlay text, if active.
     pub fn predictive_echo_text(&self) -> Option<String> {
-        self.predictive_echo.lock().overlay_text()
+        let line = self.shared.vt.lock().text_before_cursor();
+        let mut echo = self.predictive_echo.lock();
+        let overlay = echo.overlay(line.as_deref(), Instant::now())?;
+        Some(overlay.text[..overlay.caret].to_owned())
     }
 
     /// If backed by `tyttyy`, whether this client types (`Writer`) or only watches.
@@ -3696,6 +3704,31 @@ impl Session {
         }
     }
 
+    /// The text before the cursor when a predicted echo needs it, read with the frame that it is
+    /// drawn over. `None`: nothing is predicted.
+    fn echo_line(&self, vt: &Vt) -> Option<Option<String>> {
+        let Program::Pty { master, .. } = &self.program else {
+            return None;
+        };
+        let state = master.tyttyy_echo_state().filter(|echo| echo.is_remote)?;
+        let mut echo = self.predictive_echo.lock();
+        echo.set_alt_screen(self.shared.alt_screen.load(Ordering::Acquire));
+        echo.set_echo_enabled(state.echo_enabled);
+        echo.on_ack(state.acked_bytes, Instant::now());
+        // The prompt before the first key, too: `overlay` remembers it.
+        Some(vt.text_before_cursor())
+    }
+
+    fn echo_overlay(&self, line: Option<&str>) -> Option<EchoOverlay> {
+        let now = Instant::now();
+        let mut echo = self.predictive_echo.lock();
+        let overlay = echo.overlay(line, now);
+        if echo.wants_frame(now) {
+            self.shared.set_dirty();
+        }
+        overlay
+    }
+
     fn render_shared(&self, side: &mut RenderSide, shared: &mut SharedFrame) -> Result<()> {
         if self.render_into(side, &mut shared.frame)? {
             shared.changed();
@@ -3712,26 +3745,7 @@ impl Session {
             let hover = input.hover.as_ref().map(|hit| (hit.start, hit.end));
             (input.focused, hover, input.preedit.clone())
         };
-        let echo_overlay = if let Program::Pty { master, .. } = &self.program
-            && let Some(echo) = master.tyttyy_echo_state()
-        {
-            let mut pe = self.predictive_echo.lock();
-            pe.set_alt_screen(self.shared.alt_screen.load(Ordering::Acquire));
-            if echo.last_input_ack > 0 {
-                pe.on_ack(echo.last_input_ack, echo.echo_enabled, Instant::now());
-            } else {
-                pe.set_echo_enabled(echo.echo_enabled);
-            }
-            pe.overlay_text()
-        } else {
-            None
-        };
-        let preedit = ime_preedit.or_else(|| {
-            echo_overlay.map(|text| {
-                let len = text.len();
-                (text, len)
-            })
-        });
+        let mut echo_line = None;
         let mut cursor_blink_on = self.blink_on.load(Ordering::Acquire);
         if frame.rows.is_empty() {
             // A new frame, so maybe a new renderer: it has none of the images.
@@ -3760,8 +3774,18 @@ impl Session {
             let pending = vt.begin_render(view)?;
             let hover = hover.and_then(|(start, end)| HoverSpan::visible(&vt, start, end));
             let times = shows_times.then(|| vt.row_times());
+            if ime_preedit.is_none() {
+                echo_line = self.echo_line(&vt);
+            }
             (pending, search_news(&mut vt), hover, times, resized)
         };
+        let mut preedit_back = 0;
+        let preedit_echo = ime_preedit.is_none();
+        let preedit = ime_preedit.or_else(|| {
+            let overlay = self.echo_overlay(echo_line?.as_deref())?;
+            preedit_back = overlay.back;
+            Some((overlay.text, overlay.caret))
+        });
         self.resize_pty(resized)?;
         let timestamps = times.map(crate::timestamps::format_rows);
         self.report_search(search);
@@ -3795,6 +3819,8 @@ impl Session {
                 preedit: preedit
                     .as_ref()
                     .map(|(text, caret)| (text.as_str(), *caret)),
+                preedit_back,
+                preedit_echo,
                 badge: side.badge.as_deref(),
                 flash,
                 broadcast: self.shared.broadcast.load(Ordering::Acquire),
@@ -4533,6 +4559,8 @@ struct WriteChunk {
 const WRITER_IDLE_TIMEOUT: Duration = Duration::from_secs(5);
 
 struct Queue {
+    /// The number of all bytes that were sent.
+    sent: u64,
     /// Writes queued for the writer thread and not written yet, the one it is writing
     /// included. While there are any, new writes queue behind them.
     pending: usize,
@@ -4591,6 +4619,7 @@ impl Input {
     fn new(direct: Option<PtyWriter>) -> (Self, Receiver<WriteChunk>) {
         let (tx, rx) = mpsc::channel();
         let queue = Arc::new(Mutex::new(Queue {
+            sent: 0,
             pending: 0,
             direct,
             idle_writer: None,
@@ -4628,8 +4657,14 @@ impl Input {
         self.send_from(bytes, InputSource::User);
     }
 
+    /// The number of all bytes that were sent, those that wait included.
+    fn sent(&self) -> u64 {
+        self.queue.lock().sent
+    }
+
     fn send_from(&self, bytes: Vec<u8>, source: InputSource) {
         let mut queue = self.queue.lock();
+        queue.sent += bytes.len() as u64;
         let mut written = 0;
         if queue.pending == 0
             && let Some(direct) = &mut queue.direct
@@ -4676,6 +4711,7 @@ impl Input {
             return;
         }
         let mut queue = self.queue.lock();
+        queue.sent += bytes.len() as u64;
         if queue.direct.is_some() && !self.ensure_writer(&mut queue) {
             return;
         }
