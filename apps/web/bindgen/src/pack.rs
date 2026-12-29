@@ -100,7 +100,13 @@ mod tests {
         }
         pack(folder).unwrap();
         let names = files(folder).unwrap().into_iter();
-        let names = names.map(|f| f.strip_prefix(folder).unwrap().to_str().unwrap().to_owned());
+        let names = names.map(|f| {
+            f.strip_prefix(folder)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .replace('\\', "/")
+        });
         names.collect()
     }
 

@@ -60,7 +60,8 @@ pub(crate) const PROTOCOL_MAJOR: u16 = 1;
 /// 8: [`Request::ProcessDescendant`].
 /// 9: [`Request::ForegroundNames`].
 /// 10: [`Request::HandOff`] and [`Request::Adopt`].
-pub(crate) const PROTOCOL_MINOR: u16 = 10;
+/// 11: [`Request::ReadFile`].
+pub(crate) const PROTOCOL_MINOR: u16 = 11;
 /// The first minor version that knows [`Request::Upgrade`].
 const UPGRADE_MINOR: u16 = 7;
 /// The first minor version that knows [`Request::HandOff`] and [`Request::Adopt`].
@@ -577,6 +578,14 @@ pub(crate) enum Request {
         req: u64,
         path: Vec<u8>,
     },
+    /// The content of the regular file at an absolute path, when it has at most `max` bytes
+    /// (`crate::read_file`). The answer can come after the answers to later requests. Wire
+    /// tag 22.
+    ReadFile {
+        req: u64,
+        path: Vec<u8>,
+        max: u64,
+    },
     /// How process `pid` was started on the host (`argv`, `exe`, and env diff against the
     /// host baseline). Wire tag 16 (tag 15 retired from minor 5).
     ProcessCommand {
@@ -694,6 +703,11 @@ pub(crate) enum Reply {
     ListDir {
         req: u64,
         entries: Vec<(Vec<u8>, PathKind)>,
+    },
+    /// Answer to [`Request::ReadFile`]. Wire tag 21.
+    ReadFile {
+        req: u64,
+        content: Vec<u8>,
     },
     /// Answer to [`Request::ProcessCommand`]. Wire tag 15 (tag 14 retired from minor 5).
     ProcessCommand {
@@ -990,6 +1004,11 @@ impl Request {
                 e.bytes(path);
                 e
             }
+            Request::ReadFile { req, path, max } => {
+                let mut e = Encoder::message(22, *req);
+                e.bytes(path).u64(*max);
+                e
+            }
             Request::ProcessCommand { req, pid } => {
                 let mut e = Encoder::message(16, *req);
                 e.u32(*pid);
@@ -1108,6 +1127,11 @@ impl Request {
                 truncated: d.u8()? != 0,
                 modes: if d.is_empty() { None } else { d.opt_bytes()? },
             },
+            22 => Request::ReadFile {
+                req,
+                path: d.bytes()?,
+                max: d.u64()?,
+            },
             _ => Request::Unknown { req },
         })
     }
@@ -1204,6 +1228,11 @@ impl Reply {
                 for (name, kind) in entries {
                     e.bytes(name).path_kind(*kind);
                 }
+                e
+            }
+            Reply::ReadFile { req, content } => {
+                let mut e = Encoder::message(21, *req);
+                e.bytes(content);
                 e
             }
             Reply::ProcessCommand { req, command } => {
@@ -1351,6 +1380,10 @@ impl Reply {
                     .map(|_| Ok((d.bytes()?, d.path_kind()?)))
                     .collect::<io::Result<_>>()?,
             },
+            21 => Reply::ReadFile {
+                req,
+                content: d.bytes()?,
+            },
             // Tag 14 retired (was minor 5 ProcessFacts).
             15 => {
                 let command = match d.u8()? {
@@ -1423,6 +1456,7 @@ impl Reply {
             | Reply::Program { req, .. }
             | Reply::PathKind { req, .. }
             | Reply::ListDir { req, .. }
+            | Reply::ReadFile { req, .. }
             | Reply::ProcessCommand { req, .. }
             | Reply::Upgrade { req, .. }
             | Reply::ProcessDescendant { req, .. }
@@ -1891,6 +1925,20 @@ impl Client {
             ),
             (Reply::Failed { message, .. }, _) => Err(io::Error::other(message)),
             _ => Err(invalid("unexpected reply to list dir")),
+        }
+    }
+
+    /// The content of the file at `path` as the agent sees it ([`crate::read_file`]). Waits
+    /// as long as the agent's disk takes.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub(crate) fn read_file(&self, path: &Path, max: usize) -> io::Result<Vec<u8>> {
+        let path = path.as_os_str().as_bytes().to_vec();
+        let max = max as u64;
+        match self.call(|req| Request::ReadFile { req, path, max })? {
+            (Reply::ReadFile { content, .. }, _) => Ok(content),
+            // Also an agent of an older minor version, which does not know the request.
+            (Reply::Failed { message, .. }, _) => Err(io::Error::other(message)),
+            _ => Err(invalid("unexpected reply to read file")),
         }
     }
 
@@ -2502,6 +2550,16 @@ impl Server {
                     },
                 }
             }),
+            Request::ReadFile { req, path, max } => self.look_at_path(connection, req, move |_| {
+                let max = usize::try_from(max).unwrap_or(MAX_FRAME).min(MAX_FRAME / 2);
+                match crate::read_file_local(Path::new(OsStr::from_bytes(&path)), max) {
+                    Ok(content) => Reply::ReadFile { req, content },
+                    Err(err) => Reply::Failed {
+                        req,
+                        message: err.to_string(),
+                    },
+                }
+            }),
             Request::Foreground { req, id } => {
                 let process = session(id)
                     .and_then(|e| e.master.foreground_process(&e.child))
@@ -2743,7 +2801,7 @@ impl Server {
         }
     }
 
-    /// Answers [`Request::PathKind`] or [`Request::ListDir`] with `answer` on a thread: a slow
+    /// Answers a request about a path (such as [`Request::PathKind`]) with `answer` on a thread: a slow
     /// disk must not delay the other requests of the client.
     fn look_at_path(
         self: &Arc<Self>,
@@ -3091,6 +3149,11 @@ mod tests {
                 ancestor: 4242,
             },
             Request::ForegroundNames { req: 15, id: 7 },
+            Request::ReadFile {
+                req: 16,
+                path: b"/home/u/favicon.ico".to_vec(),
+                max: 1 << 20,
+            },
         ] {
             let frame = request.encode();
             assert_eq!(Request::decode(&frame[4..]).unwrap(), request);
@@ -3193,6 +3256,10 @@ mod tests {
             Reply::ListDir {
                 req: 12,
                 entries: Vec::new(),
+            },
+            Reply::ReadFile {
+                req: 16,
+                content: b"\x00\xff".to_vec(),
             },
             Reply::ProcessCommand {
                 req: 13,
@@ -3503,6 +3570,22 @@ mod tests {
         assert_eq!(client.list_dir(&dir.join("a folder")).unwrap(), []);
         let missing = client.list_dir(&dir.join("no such folder")).unwrap_err();
         assert!(missing.to_string().contains("No such file"), "{missing}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The agent reads a regular file up to the limit, and nothing else.
+    #[test]
+    fn the_agent_reads_a_small_file() {
+        let (_server, client) = pair(false);
+        let dir = std::env::temp_dir().join(format!("pytty-read-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("favicon.ico");
+        std::fs::write(&file, b"\x00\xff12").unwrap();
+        assert_eq!(client.read_file(&file, 4).unwrap(), b"\x00\xff12");
+        assert!(client.read_file(&file, 3).is_err());
+        assert!(client.read_file(&dir, 4).is_err());
+        assert!(client.read_file(Path::new("/dev/zero"), 4).is_err());
+        assert!(client.read_file(&dir.join("gone"), 4).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::super::state::{Edit, SharedNode, SharedSpace, SharedTab};
@@ -45,9 +46,17 @@ impl Drop for Dir {
     }
 }
 
+/// A port that no other test of this process gets. The system can give a port again as soon as
+/// it is free, and then the nodes of two tests would find each other.
 fn free_port() -> u16 {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    listener.local_addr().unwrap().port()
+    static GIVEN: Mutex<BTreeSet<u16>> = Mutex::new(BTreeSet::new());
+    loop {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        if GIVEN.lock().insert(port) {
+            return port;
+        }
+    }
 }
 
 fn node(name: &str, port: u16, dir: &Dir, peers: &[u16]) -> Node {

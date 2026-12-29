@@ -1323,7 +1323,7 @@ impl Workspace {
             .filter_map(|pane| {
                 let state = self.panes.get(&pane)?;
                 let tyttyy = keep_tyttyy
-                    .then(|| state.session.tyttyy_running_identity())
+                    .then(|| state.session.tyttyy_saved_identity())
                     .flatten();
                 let (tyttyy_host, tyttyy_session) = match tyttyy {
                     Some((host, sid)) => (Some(host), Some(sid)),
@@ -1676,6 +1676,11 @@ impl Workspace {
                     let snap = saving.contents.then(|| session.snapshot()).flatten();
                     (None, None, None, snap)
                 }
+            } else if saving.processes
+                && let Some((host, sid)) = session.tyttyy_saved_identity()
+            {
+                let snap = saving.contents.then(|| session.snapshot()).flatten();
+                (None, Some(host), Some(sid), snap)
             } else if saving.processes && self.quit_keeps_programs() {
                 let (id, snap) = session.detach_with_snapshot(saving.contents);
                 (id.map(|id| id.to_string()), None, None, snap)

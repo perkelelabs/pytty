@@ -80,6 +80,8 @@ final class AppModel {
     @ObservationIgnored private var reconnectClearTask: Task<Void, Never>?
     @ObservationIgnored private var lastActiveMachineLink: PyTTYMachineLink?
     @ObservationIgnored private var hasWarmedUp = false
+    /// The terminal of the last time, until its machine tells of it or the user goes elsewhere.
+    @ObservationIgnored private var returning: (session: String, until: Date)?
 
     var tabs: [Core.Tab] { activeSpace?.tabs ?? [] }
     var activeTab: Core.Tab? {
@@ -120,6 +122,7 @@ final class AppModel {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.handleMemoryWarning() }
         }
+        returning = Preferences.lastSession.map { ($0, .now + 20) }
         pytty_app_restore_on_launch(core.handle)
         core.poll()
         refresh()
@@ -155,6 +158,7 @@ final class AppModel {
 
     /// The user goes to another terminal. Linux starts all the same.
     private func stopWaiting() {
+        returning = nil
         opening?.cancel()
         isWaitingForLinux = false
     }
@@ -239,12 +243,23 @@ final class AppModel {
         guard let core else { return }
         stopWaiting()
         let spaceChanged = space.id != activeSpace?.id && pytty_app_select_space(core.handle, space.id)
-        let tabChanged = pytty_app_select_tab(core.handle, window, tab.id)
+        let tabChanged = pytty_app_focus_pane(core.handle, tab.pane)
         if spaceChanged || tabChanged { needsRefresh = true }
         core.poll()
     }
 
     func find(_ query: String) -> [Core.PaletteItem] { core?.palette(query) ?? [] }
+
+    /// The agent of a tab that the search found: `tab:<id>`, or `pane:<id>` in a split tab.
+    func agent(of item: Core.PaletteItem) -> Core.Agent? {
+        let parts = item.id.split(separator: ":")
+        guard parts.count == 2, let id = UInt64(parts[1]) else { return nil }
+        if parts[0] == "pane" { return agents[id] }
+        guard let space = spaces.first(where: { $0.order.contains(id) }) else { return nil }
+        // The row of a split tab is that of its focused pane, which only its title tells.
+        let tabs = space.tabs.filter { $0.tab == id }
+        return agents[(tabs.first { $0.title == item.title } ?? tabs[0]).pane]
+    }
 
     func run(_ item: Core.PaletteItem) {
         guard let core else { return }
@@ -254,9 +269,10 @@ final class AppModel {
         core.poll()
     }
 
+    /// Only what the page shows: the other panes of a split tab have pages of their own.
     func close(_ tab: Core.Tab) {
         guard let core else { return }
-        for pane in tab.panes { pytty_app_close_pane(core.handle, pane) }
+        pytty_app_close_pane(core.handle, tab.pane)
         core.poll()
     }
 
@@ -268,19 +284,40 @@ final class AppModel {
 
     func move(_ tab: Core.Tab, to index: Int) {
         guard let core else { return }
-        if pytty_app_move_tab(core.handle, tab.id, window, index) != 0 { needsRefresh = true }
+        if pytty_app_move_tab(core.handle, tab.tab, window, index) != 0 { needsRefresh = true }
         core.poll()
     }
 
     func move(_ tab: Core.Tab, to space: Core.Space) {
         guard let core else { return }
-        if pytty_app_move_tab_to_space(core.handle, tab.id, space.id) { needsRefresh = true }
+        if pytty_app_move_tab_to_space(core.handle, tab.tab, space.id) { needsRefresh = true }
         core.poll()
+    }
+
+    /// Puts `tab` into a space of the same machine, after the tab `above` or first. An order by hand
+    /// is an order of the tabs, so the list shows that one then.
+    func drop(_ tab: Core.Tab, in space: Core.Space, below above: Core.Tab?) {
+        // The list can be older than the drop.
+        guard let from = spaces.first(where: { $0.order.contains(tab.tab) }),
+              let space = spaces.first(where: { $0.id == space.id }) else { return }
+        if from.id == space.id {
+            // Where it was.
+            let others = sorted(space).map(\.tab), place = others.firstIndex(of: tab.tab)!
+            if above?.tab == tab.tab || above?.tab == (place > 0 ? others[place - 1] : nil) { return }
+            sortsByPriority = false
+        } else if canMove(tab, to: space) {
+            move(tab, to: space)
+        } else {
+            problem = "The tab cannot move to “\(space.name)”."
+            return
+        }
+        let others = space.order.filter { $0 != tab.tab }
+        move(tab, to: above.flatMap { others.firstIndex(of: $0.tab) }.map { $0 + 1 } ?? 0)
     }
 
     func canMove(_ tab: Core.Tab, to space: Core.Space) -> Bool {
         guard let core else { return false }
-        guard let reason = pytty_app_move_tab_to_space_unavailable(core.handle, tab.id, space.id) else {
+        guard let reason = pytty_app_move_tab_to_space_unavailable(core.handle, tab.tab, space.id) else {
             return true
         }
         pytty_string_free(reason)
@@ -297,13 +334,13 @@ final class AppModel {
 
     /// Why the tab cannot move to the machine; nil when it can.
     func moveProblem(_ tab: Core.Tab, to machine: Core.Machine) -> String? {
-        core?.moveProblem(tab.id, in: window, to: machine.id)
+        core?.moveProblem(tab.tab, in: window, to: machine.id)
     }
 
     /// Without `space` the tab goes to the space with the same name there, which can be new.
     func move(_ tab: Core.Tab, to machine: Core.Machine, space: Core.Space?) {
         guard let core else { return }
-        if let question = core.moveQuestion(tab.id, to: machine.id) {
+        if let question = core.moveQuestion(tab.tab, to: machine.id) {
             asksMove = TabMove(tab: tab, machine: machine, space: space, question: question)
         } else {
             move(TabMove(tab: tab, machine: machine, space: space, question: ""))
@@ -312,8 +349,8 @@ final class AppModel {
 
     func move(_ move: TabMove) {
         guard let core else { return }
-        if !pytty_app_move_tab_to_machine(core.handle, move.tab.id, window, move.machine.id, move.space?.id ?? 0) {
-            problem = core.moveProblem(move.tab.id, in: window, to: move.machine.id) ?? "The tab cannot move now."
+        if !pytty_app_move_tab_to_machine(core.handle, move.tab.tab, window, move.machine.id, move.space?.id ?? 0) {
+            problem = core.moveProblem(move.tab.tab, in: window, to: move.machine.id) ?? "The tab cannot move now."
         }
         needsRefresh = true
         core.poll()
@@ -321,19 +358,26 @@ final class AppModel {
 
     func setFavorite(_ tab: Core.Tab, _ favorite: Bool) {
         guard let core else { return }
-        if pytty_app_set_tab_favorite(core.handle, tab.id, favorite) { needsRefresh = true }
+        if pytty_app_set_tab_favorite(core.handle, tab.tab, favorite) { needsRefresh = true }
         core.poll()
     }
 
     func rename(_ tab: Core.Tab, to title: String) {
         guard let core else { return }
-        if pytty_app_set_tab_title(core.handle, tab.id, title) { needsRefresh = true }
+        if pytty_app_set_tab_title(core.handle, tab.tab, title) { needsRefresh = true }
         core.poll()
     }
 
     func move(_ space: Core.Space, by delta: Int) {
         guard let core else { return }
         if pytty_app_move_space_by(core.handle, space.id, Int32(delta)) { needsRefresh = true }
+        core.poll()
+    }
+
+    /// `index`: the place among the spaces of its machine.
+    func move(_ space: Core.Space, to index: Int) {
+        guard let core else { return }
+        if pytty_app_move_space_to(core.handle, space.id, index) { needsRefresh = true }
         core.poll()
     }
 
@@ -382,12 +426,12 @@ final class AppModel {
     }
 
     func open(pane: UInt64) {
-        guard let space = spaces.first(where: { $0.tabs.contains { $0.panes.contains(pane) } }),
-              let tab = space.tabs.first(where: { $0.panes.contains(pane) }) else { return }
+        guard let space = spaces.first(where: { $0.tabs.contains { $0.pane == pane } }),
+              let tab = space.tabs.first(where: { $0.pane == pane }) else { return }
         select(tab, in: space)
     }
 
-    private func setKeyboard(_ shows: Bool) {
+    func setKeyboard(_ shows: Bool) {
         guard let view = activeTab.flatMap({ views[$0.pane] }) else { return }
         if !shows { return view.hideKeyboard() }
         if !view.isReading, TerminalView.wantsKeyboard { _ = view.becomeFirstResponder() }
@@ -398,10 +442,12 @@ final class AppModel {
     /// Remembered for the session: the number of a pane is only for a while.
     @ObservationIgnored private var choices: [UInt64: Bool] = [:]
 
-    private func choiceKey(_ pane: UInt64) -> String? {
+    private func choiceKey(_ pane: UInt64) -> String? { session(pane).map { "read:" + $0 } }
+
+    private func session(_ pane: UInt64) -> String? {
         guard let core, let session = pytty_app_pane_session(core.handle, pane) else { return nil }
         defer { pytty_string_free(session) }
-        return "read:" + String(cString: session)
+        return String(cString: session)
     }
 
     private func readAgent(_ pane: UInt64) -> String? {
@@ -544,7 +590,7 @@ final class AppModel {
     func open(_ url: URL, from pane: UInt64) {
         guard ["http", "https", "mailto"].contains(url.scheme?.lowercased()) else { return }
         guard let core, let host = url.host(), Page.isLoopback(host), ["http", "https"].contains(url.scheme?.lowercased()),
-              let space = spaces.first(where: { $0.tabs.contains { $0.panes.contains(pane) } }), space.machine != Core.machine else {
+              let space = spaces.first(where: { $0.tabs.contains { $0.pane == pane } }), space.machine != Core.machine else {
             return UIApplication.shared.open(url)
         }
         let port = url.port ?? (url.scheme?.lowercased() == "https" ? 443 : 80)
@@ -613,7 +659,7 @@ final class AppModel {
             clearReconnecting()
         }
         lastActiveMachineLink = newLink
-        let open = Set(spaces.flatMap(\.tabs).flatMap(\.panes))
+        let open = Set(spaces.flatMap(\.tabs).map(\.pane))
         for (pane, view) in views where !open.contains(pane) {
             view.teardown()
             views[pane] = nil
@@ -621,6 +667,20 @@ final class AppModel {
         }
         if updateReadings { views.values.forEach(updateReading) }
         readingChanged()
+        followTerminal()
+    }
+
+    /// Goes back to the terminal of the last time, else remembers the one that shows. iOS ends the
+    /// app without a word, so this is not for the end.
+    private func followTerminal() {
+        if let (last, until) = returning {
+            guard until > .now else { return returning = nil }
+            for space in spaces {
+                if let tab = space.tabs.first(where: { session($0.pane) == last }) { return select(tab, in: space) }
+            }
+        } else if let session = activeTab.flatMap({ session($0.pane) }), session != Preferences.lastSession {
+            Preferences.lastSession = session
+        }
     }
 
     private func handle(_ event: Core.Event) {

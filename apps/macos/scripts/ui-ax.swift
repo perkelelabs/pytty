@@ -225,13 +225,14 @@ func requireVM(_ what: String) {
 guard AXIsProcessTrusted() else { fail("not trusted for accessibility (System Settings > Privacy & Security > Accessibility)") }
 
 /// The elements of a window (with the window) that have a label: role | label lines, once they
-/// held still for three fetches in a row (SwiftUI makes its tree when asked first), 10 s max.
+/// held still for three fetches in a row (SwiftUI makes its tree when asked first), 30 s max:
+/// a runner of the CI is slow.
 func labels(ofWindow title: String) -> [(element: AXUIElement, line: String)] {
     func walk(_ element: AXUIElement) -> [(element: AXUIElement, line: String)] {
         let label = [kAXDescriptionAttribute, kAXTitleAttribute].lazy.map { text(attribute(element, $0)) }.first { !$0.isEmpty }
         return (label.map { [(element, "\(role(element)) | \($0)")] } ?? []) + children(element).flatMap(walk)
     }
-    let limit = Date().addingTimeInterval(10)
+    let limit = Date().addingTimeInterval(30)
     var last: [String] = []
     var same = 0
     while Date() < limit {
@@ -335,7 +336,7 @@ if verb == "keys", argv.count >= 2 {
     print("ok")
     exit(0)
 }
-guard let (page, nodes) = settled(timeout: 10) else { fail("no Settings window, or it never held still") }
+guard let (page, nodes) = settled(timeout: 30) else { fail("no Settings window, or it never held still") }
 if verb == "dump" {
     print(dump(nodes), terminator: "")
     exit(0)

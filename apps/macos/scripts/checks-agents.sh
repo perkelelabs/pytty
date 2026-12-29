@@ -239,10 +239,10 @@ STEPS
 # selection while navigating write the config; a program added there makes an agent pane.
 agents_settings() {
   dumped > "$tmp/ag-settings.txt"
-  ui pick 0 'This window'
-  ui pick 1 'Priority'
-  ui press 6 # Add Program, after the six Remove buttons
-  ui type 6 aider
+  ui pick 1 'This window'  # after Show
+  ui pick 2 'Priority'
+  ui press 8 # Add Program, after the stepper of Width and the six Remove buttons
+  ui type 7 aider  # after Width and the six programs
   ui toggle 0
 }
 check agents agents-settings

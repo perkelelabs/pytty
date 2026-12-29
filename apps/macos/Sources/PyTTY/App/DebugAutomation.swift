@@ -207,6 +207,8 @@ import ScreenCaptureKit
 ///   problemfix:<n>      press the fix button of row n of the Problems page
 ///   record:<shortcut>   click the shortcut recorder of the Settings page shown and press the
 ///                       keys (record:alt+a; record:escape cancels, record:backspace clears)
+///   recordshortcut:<shortcut>  the same with the first Add Shortcut recorder of the Keyboard
+///                       Shortcuts page, whose first recorder is the one of the prefix
 ///   recordsequence:<shortcut> <shortcut>  the same with the first recorder of a key sequence
 ///                       (Add Sequence on the Keyboard Shortcuts page) and two keys
 ///   pick:<title>        choose the item with that title in the first pop-up button of the
@@ -282,6 +284,9 @@ enum DebugAutomation {
                 }
                 measureScroll(view, points: points, count: count, path: String(parts[2]), done: next)
             default:
+                // The events of the step before reach the main thread through a queue, which can
+                // be behind on a slow machine: a step sees the app after them, as the user does.
+                if windows.core.delegate != nil { windows.core.poll() }
                 run(steps.dropFirst(), after: perform(step))
             }
         }
@@ -1218,12 +1223,14 @@ enum DebugAutomation {
                     + "  note: \(option.note.replacingOccurrences(of: "\n", with: " | "))\n"
             }
             try? out.write(toFile: arg, atomically: true, encoding: .utf8)
-        case "record", "recordsequence":
+        case "record", "recordshortcut", "recordsequence":
             // `recordsequence:ctrl+g a`: the first recorder of a key sequence, and two keys.
             let sequence = verb == "recordsequence"
             guard let window = AppDelegate.shared.settingsWindow.window,
                   let button = subviews(of: ShortcutRecorder.RecorderButton.self, in: window)
-                    .first(where: { $0.sequence == sequence }) else {
+                    .first(where: {
+                        $0.sequence == sequence && (verb != "recordshortcut" || $0.placeholder == "Add Shortcut")
+                    }) else {
                 NSLog("pytty debug: no shortcut recorder")
                 break
             }
