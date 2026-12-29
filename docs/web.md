@@ -162,6 +162,8 @@ time; a new one takes the port that was not used for the longest time.
 
 A browser does not give a page Ctrl+T, Ctrl+N and Ctrl+W. In a window of its own (install the page as
 an app) or in full screen in Chrome it gives them. Ctrl+Shift+V, Shift+Insert and Super+V paste.
+With an agent in the pane, Ctrl+V pastes too, text or an image: the agent cannot see the clipboard of
+your computer. In other panes Ctrl+V goes to the program.
 
 ## How the page loads
 
