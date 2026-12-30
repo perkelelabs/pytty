@@ -2,18 +2,25 @@
 
 use std::ffi::{CString, OsStr};
 use std::fs::File;
-use std::io;
+use std::io::{self, Read as _};
 use std::mem::MaybeUninit;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
 use std::ptr;
+use std::sync::Arc;
 use std::time::Duration;
 
+use parking_lot::{Condvar, Mutex};
 use rustix::io::FdFlags;
 use rustix::process::{Pid, Signal, WaitOptions};
 
 use crate::dial::dial;
+
+/// The end of the standard error to keep.
+const ERROR_BYTES: usize = 4096;
+/// How long to wait for the rest of the standard error of a command that failed.
+const ERROR_WAIT: Duration = Duration::from_millis(500);
 
 /// How long the serial port of a virtual machine stays closed before the next connection.
 const PORT_PAUSE: Duration = Duration::from_millis(500);
@@ -66,18 +73,27 @@ pub(super) fn end_old(transport: &[String], old: impl FnOnce() -> bool) {
     }
 }
 
+/// What the command wrote to its standard error, and whether that ended.
+type ErrorOutput = Arc<(Mutex<(Vec<u8>, bool)>, Condvar)>;
+
 /// The running transport.
 pub(super) enum Process {
-    Command(Pid),
+    Command(Running),
     Socket(OwnedFd),
+}
+
+/// The running transport command.
+pub(super) struct Running {
+    pid: Pid,
+    errors: ErrorOutput,
 }
 
 impl Process {
     /// Whether it ended (a command is reaped then).
     pub(super) fn ended(&mut self) -> bool {
         match self {
-            Self::Command(pid) => matches!(
-                rustix::process::waitpid(Some(*pid), WaitOptions::NOHANG),
+            Self::Command(running) => matches!(
+                rustix::process::waitpid(Some(running.pid), WaitOptions::NOHANG),
                 Ok(Some(_))
             ),
             Self::Socket(_) => {
@@ -89,10 +105,10 @@ impl Process {
 
     pub(super) fn terminate(&mut self) {
         match self {
-            Self::Command(pid) => {
-                let _ = rustix::process::kill_process(*pid, Signal::TERM);
+            Self::Command(running) => {
+                let _ = rustix::process::kill_process(running.pid, Signal::TERM);
                 // It needs a moment to end, and a caller can be the UI thread.
-                let _ = crate::unix::reap_in_background(*pid, |_| {});
+                let _ = crate::unix::reap_in_background(running.pid, |_| {});
             }
             // The reader thread has a copy: only a shutdown ends the connection.
             Self::Socket(socket) => {
@@ -101,10 +117,17 @@ impl Process {
         }
     }
 
-    /// What it wrote to its standard error: nothing, that is the app's own.
-    #[expect(clippy::unused_self, reason = "the API of every system")]
+    /// The end of what it wrote to its standard error: why `ssh` could not connect. A GUI
+    /// app has no console where the user could read it.
     pub(super) fn error_output(&self) -> Option<String> {
-        None
+        let Self::Command(running) = self else {
+            return None;
+        };
+        let (state, ended) = &*running.errors;
+        let mut state = state.lock();
+        ended.wait_while_for(&mut state, |(_, ended)| !*ended, ERROR_WAIT);
+        let text = String::from_utf8_lossy(&state.0).trim().to_owned();
+        (!text.is_empty()).then_some(text)
     }
 }
 
@@ -123,9 +146,11 @@ pub(super) fn spawn(args: &[String]) -> io::Result<(Process, File, File)> {
     }
     let (in_r, in_w) = rustix::pipe::pipe()?;
     let (out_r, out_w) = rustix::pipe::pipe()?;
-    // Also the ends of the child, which gets them as its stdin and stdout: with a second copy,
-    // a process that it leaves behind (a session, an ssh master) keeps a dead transport open.
-    for end in [&in_r, &in_w, &out_r, &out_w] {
+    let (err_r, err_w) = rustix::pipe::pipe()?;
+    // Also the ends of the child, which gets them as its stdin, stdout and stderr: with a
+    // second copy, a process that it leaves behind (a session, an ssh master) keeps a dead
+    // transport open.
+    for end in [&in_r, &in_w, &out_r, &out_w, &err_r, &err_w] {
         rustix::io::fcntl_setfd(end, FdFlags::CLOEXEC)?;
     }
 
@@ -172,8 +197,10 @@ pub(super) fn spawn(args: &[String]) -> io::Result<(Process, File, File)> {
 
         libc::posix_spawn_file_actions_adddup2(&mut actions, in_r.as_raw_fd(), 0);
         libc::posix_spawn_file_actions_adddup2(&mut actions, out_w.as_raw_fd(), 1);
+        libc::posix_spawn_file_actions_adddup2(&mut actions, err_w.as_raw_fd(), 2);
         libc::posix_spawn_file_actions_addclose(&mut actions, in_w.as_raw_fd());
         libc::posix_spawn_file_actions_addclose(&mut actions, out_r.as_raw_fd());
+        libc::posix_spawn_file_actions_addclose(&mut actions, err_r.as_raw_fd());
 
         let mut pid: libc::pid_t = 0;
         let rc = libc::posix_spawnp(
@@ -190,13 +217,37 @@ pub(super) fn spawn(args: &[String]) -> io::Result<(Process, File, File)> {
             return Err(io::Error::from_raw_os_error(rc));
         }
         let pid = Pid::from_raw(pid).ok_or_else(|| io::Error::other("invalid transport pid"))?;
-        Ok((Process::Command(pid), File::from(in_w), File::from(out_r)))
+        drop(err_w);
+        let mut stderr = File::from(err_r);
+        let errors = ErrorOutput::default();
+        // Read to the end: a full pipe would stop the command.
+        std::thread::Builder::new()
+            .name("pytty-tyttyy-stderr".into())
+            .spawn({
+                let errors = errors.clone();
+                move || {
+                    let mut buf = [0u8; 1024];
+                    while let Ok(n @ 1..) = stderr.read(&mut buf) {
+                        let kept = &mut errors.0.lock().0;
+                        kept.extend_from_slice(&buf[..n]);
+                        let excess = kept.len().saturating_sub(ERROR_BYTES);
+                        kept.drain(..excess);
+                    }
+                    errors.0.lock().1 = true;
+                    errors.1.notify_all();
+                }
+            })?;
+        Ok((
+            Process::Command(Running { pid, errors }),
+            File::from(in_w),
+            File::from(out_r),
+        ))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::io::{Read as _, Write as _};
+    use std::io::Write as _;
     use std::os::unix::net::UnixListener;
 
     use super::*;
@@ -216,13 +267,31 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_failed_transport_says_why() {
+        let err = crate::tyttyy::TyttyyConnection::connect(
+            "srv",
+            transport(&[
+                "sh",
+                "-c",
+                "echo 'Permission denied (publickey).' >&2; exit 255",
+            ]),
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("Permission denied (publickey)."),
+            "{err}"
+        );
+    }
+
     /// One that does not end with its input, as an ssh that still connects.
     #[test]
     fn a_terminated_command_leaves_no_zombie() {
         let (mut process, input, _output) = spawn(&transport(&["sleep", "60"])).unwrap();
-        let Process::Command(pid) = process else {
+        let Process::Command(running) = &process else {
             panic!("not a command");
         };
+        let pid = running.pid;
         drop(input);
         assert!(!process.ended());
         process.terminate();

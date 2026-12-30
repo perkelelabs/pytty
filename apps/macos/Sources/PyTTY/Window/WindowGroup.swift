@@ -473,7 +473,7 @@ final class WindowGroup {
             case PYTTY_MACHINE_LINK_REFUSED: ("refused", "Refuses the connection")
             default: ("", "This computer")
             }
-            let texts = [machine.name, words] + [Core.title(of: machine.state)].compactMap(\.self)
+            let texts = [machine.name, words] + [machine.error, Core.title(of: machine.state)].compactMap(\.self)
             return SidebarListRow.Data(
                 item: .machine(machine.machine),
                 number: "",

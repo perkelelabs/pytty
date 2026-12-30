@@ -953,9 +953,21 @@ impl PyTTYApplication {
                 }
             }
             WorkspaceEvent::MachineUnreachable { window, machine } => {
+                let error = with_ws(|ws| {
+                    ws.machines(window)
+                        .into_iter()
+                        .find(|row| {
+                            row.machine.as_deref() == Some(machine.as_str()) || row.name == machine
+                        })
+                        .and_then(|row| row.error)
+                });
                 let win = self.window(window).or_else(|| self.main_window());
                 if let Some(win) = win {
-                    win.toast(&format!("{machine} does not answer"));
+                    let message = match error {
+                        Some(err) => format!("{machine}: {err}"),
+                        None => format!("{machine} does not answer"),
+                    };
+                    win.toast(&message);
                 }
             }
             WorkspaceEvent::TabMove {

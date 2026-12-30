@@ -263,9 +263,9 @@ function drawSidebar() {
     const rows = S.machines.map((machine) => {
       const there = machine.link === "here" || machine.link === "connected";
       const row = el(`div.row${machine.active ? ".active" : ""}`, {
-        title: machine.name, onclick: () => { send("machine", { name: machine.id }); focusInput(); },
+        title: machine.error ? `${machine.name}\n${machine.error}` : machine.name, onclick: () => { send("machine", { name: machine.id }); focusInput(); },
       }, symbol(machine.state), el(`span.name${there ? "" : ".dim"}`, {}, machine.name),
-      el("span.about", {}, { offline: "offline", connecting: "..." }[machine.link] ?? ""));
+      el("span.about", {}, { offline: "offline", refused: "refused", connecting: "..." }[machine.link] ?? ""));
       dropTarget(row, (d) => d.tab && !machine.active, (d) => send("tab_to_machine", { tab: d.tab, name: machine.id }));
       return row;
     });

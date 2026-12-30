@@ -769,6 +769,8 @@ pub struct TyttyyConnection {
     failed: AtomicBool,
     /// It failed because the host is there and does not take the connection.
     refused: AtomicBool,
+    /// Why the last attempt failed, while disconnected.
+    last_error: Mutex<Option<String>>,
     /// Runs when the connection comes or goes, on a thread of the connection.
     on_link: Mutex<Option<LinkCallback>>,
     /// [`Self::keep_ended`].
@@ -812,6 +814,39 @@ impl std::fmt::Debug for TyttyyConnection {
 }
 
 static CLIENT_KEY_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// A short, single-line summary of why a connection attempt failed, for terminals and tooltips.
+fn format_connection_error(err: &io::Error) -> String {
+    const MAX_LEN: usize = 240;
+    let raw = err.to_string();
+    // `start_transport` appends ` (<hello error>)` after stderr; drop that redundant wrapper
+    // when stderr already explains why the transport closed.
+    let text = raw
+        .strip_suffix(" (tyttyy transport closed)")
+        .or_else(|| raw.strip_suffix(" (broken pipe)"))
+        .unwrap_or(&raw);
+    let mut out = String::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push_str(" — ");
+        }
+        out.push_str(line);
+    }
+    let mut out = if out.is_empty() { raw } else { out };
+    if out.len() > MAX_LEN {
+        let mut end = MAX_LEN;
+        while end > 0 && !out.is_char_boundary(end) {
+            end -= 1;
+        }
+        out.truncate(end);
+        out.push('…');
+    }
+    out
+}
 
 fn make_client_key(host: &str) -> String {
     let pid = std::process::id();
@@ -859,6 +894,7 @@ impl TyttyyConnection {
             always: AtomicBool::new(false),
             failed: AtomicBool::new(false),
             refused: AtomicBool::new(false),
+            last_error: Mutex::new(None),
             on_link: Mutex::new(None),
             keeps_ended: AtomicBool::new(false),
             on_found: Mutex::new(None),
@@ -919,6 +955,7 @@ impl TyttyyConnection {
             .is_ok();
         if up {
             self.failed.store(false, Ordering::Release);
+            *self.last_error.lock() = None;
             self.tell_link();
         }
         up
@@ -1011,6 +1048,14 @@ impl TyttyyConnection {
     /// the connection at once. Only the transport "tcp" can tell.
     pub fn refused(&self) -> bool {
         self.failed() && self.refused.load(Ordering::Acquire)
+    }
+
+    /// Why the last attempt to connect failed, while disconnected.
+    pub fn last_error(&self) -> Option<String> {
+        if self.is_connected() {
+            return None;
+        }
+        self.last_error.lock().clone()
     }
 
     /// `callback` runs each time the connection comes, goes or fails. It must not wait.
@@ -1130,9 +1175,32 @@ impl TyttyyConnection {
                     }
                     Err(err) => {
                         log::debug!("tyttyy host {}: {err}", conn.host);
+                        let why = format_connection_error(&err);
+                        let error_changed = {
+                            let mut last = conn.last_error.lock();
+                            if last.as_deref() == Some(why.as_str()) {
+                                false
+                            } else {
+                                *last = Some(why.clone());
+                                true
+                            }
+                        };
+                        if error_changed {
+                            let bridges: Vec<Arc<SessionBridge>> = {
+                                let mut sessions = conn.sessions.lock();
+                                sessions.retain(|_, w| w.strong_count() > 0);
+                                sessions.values().filter_map(Weak::upgrade).collect()
+                            };
+                            let note = format!("{}: {why}", conn.host);
+                            for bridge in bridges {
+                                if bridge.is_live() {
+                                    bridge.note(&note);
+                                }
+                            }
+                        }
                         let refused = err.kind() == io::ErrorKind::ConnectionRefused;
                         let changed = conn.refused.swap(refused, Ordering::AcqRel) != refused;
-                        if !conn.failed.swap(true, Ordering::AcqRel) || changed {
+                        if !conn.failed.swap(true, Ordering::AcqRel) || changed || error_changed {
                             conn.tell_link();
                         }
                     }
@@ -1861,6 +1929,9 @@ impl TyttyyConnection {
             sessions.insert(session_id.to_owned(), Arc::downgrade(&bridge));
         }
         bridge.note(&format!("Connecting to {}", self.host));
+        if let Some(why) = self.last_error() {
+            bridge.note(&format!("{}: {why}", self.host));
+        }
         self.keep_connected();
         Some(Self::pty(bridge))
     }

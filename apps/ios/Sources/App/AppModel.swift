@@ -198,7 +198,12 @@ final class AppModel {
         isWaitingForLinux = false
         let row = machines.first { $0.id == machine }
         let refuses = row?.link == PY_TTY_MACHINE_LINK_REFUSED
-        problem = "\(row?.name ?? machine) \(refuses ? "refused the connection" : "does not answer")"
+        let name = row?.name ?? machine
+        if let error = row?.error, !refuses {
+            problem = "\(name): \(error)"
+        } else {
+            problem = "\(name) \(refuses ? "refused the connection" : "does not answer")"
+        }
     }
 
     private func open(on machine: String, in space: Core.Space?) -> Bool {

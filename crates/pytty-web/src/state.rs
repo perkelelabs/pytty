@@ -94,6 +94,7 @@ pub fn window(ws: &Workspace, window: WindowId) -> Map<String, Value> {
         .map(|m| {
             json!({
                 "id": m.machine, "name": m.name, "active": m.active, "state": mark(m.state),
+                "error": m.error,
                 "link": match m.link {
                     MachineLink::Here => "here",
                     MachineLink::Connected => "connected",
