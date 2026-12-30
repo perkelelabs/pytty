@@ -114,6 +114,11 @@ impl Harness {
     /// state of the pane alone is not enough: it can be there before the event.
     fn next_report(&mut self, pane: PaneId, state: ProgramState) {
         self.ws.session(pane).unwrap().write(b"\n");
+        self.wait_for_report(pane, state);
+    }
+
+    /// As [`Harness::next_report`], for a report that comes by itself.
+    fn wait_for_report(&mut self, pane: PaneId, state: ProgramState) {
         let deadline = Instant::now() + TIMEOUT;
         let reports = |event: &WorkspaceEvent| {
             matches!(event, WorkspaceEvent::Pane { pane: of, event: Event::StatusChanged(status) }
@@ -454,12 +459,11 @@ fn a_result_in_the_focused_pane_goes_to_the_top_until_the_user_leaves() {
     let quiet = h.ws.focused_pane(window).unwrap();
     h.ws.set_window_focused(window, true);
     let working = h.tab_printing(quiet, "7501;state=working");
-    h.wait_until("the report of the first one", |ws| {
-        ws.pane_state(working) == Some(AgentPaneState::Working)
-    });
+    h.wait_for_report(working, ProgramState::Working);
     let osc = |state: &str| format!("printf '\\033]7501;state={state}\\033\\\\'; read x; ");
     let script = [osc("working"), osc("done"), osc("working"), osc("done")].concat();
     let pane = h.tab_with(working, &["/bin/sh", "-c", &script]);
+    h.wait_for_report(pane, ProgramState::Working);
     h.wait_until("the programs and their reports", |ws| {
         [working, pane].iter().all(|&pane| {
             ws.agent_pane(pane)
@@ -2072,24 +2076,21 @@ fn fallback_cycle_keeps_order_and_in_focus_done_stays_below_blocked() {
     let quiet = h.ws.focused_pane(window).unwrap();
     h.ws.set_window_focused(window, true);
     let w1 = h.tab_printing(quiet, "7501;state=working");
+    h.wait_for_report(w1, ProgramState::Working);
     let osc = |state: &str| format!("printf '\\033]7501;state={state}\\033\\\\'; read x; ");
     let script = [osc("working"), osc("done")].concat();
     let w2 = h.tab_with(w1, &["/bin/sh", "-c", &script]);
-    h.wait_until("two working panes", |ws| {
-        [w1, w2]
-            .iter()
-            .all(|&p| ws.pane_state(p) == Some(AgentPaneState::Working))
-    });
-    assert_eq!(h.rows(window)[..2], [w1, w2]);
+    h.wait_for_report(w2, ProgramState::Working);
+    assert_eq!(h.rows(window)[..2], [w2, w1], "the newest work first");
 
     // Fallback cycling between Working panes does not shuffle rows.
     assert!(h.ws.focus_pane(quiet));
     assert!(h.ws.perform(Action::FirstAgent, quiet).unwrap());
-    assert_eq!(h.ws.focused_pane(window), Some(w1));
-    assert_eq!(h.rows(window)[..2], [w1, w2], "first working keeps order");
-    assert!(h.ws.perform(Action::FirstAgent, w1).unwrap());
     assert_eq!(h.ws.focused_pane(window), Some(w2));
-    assert_eq!(h.rows(window)[..2], [w1, w2], "second working keeps order");
+    assert_eq!(h.rows(window)[..2], [w2, w1], "first working keeps order");
+    assert!(h.ws.perform(Action::FirstAgent, w2).unwrap());
+    assert_eq!(h.ws.focused_pane(window), Some(w1));
+    assert_eq!(h.rows(window)[..2], [w2, w1], "second working keeps order");
 
     // Add a Blocked pane, return focus to w2, and let w2 finish in view.
     let blocked = h.tab_printing(w2, "7501;state=blocked");
