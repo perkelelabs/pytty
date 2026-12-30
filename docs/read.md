@@ -51,18 +51,18 @@ Messages to the page, each with `pane`:
 | `read_status` | `work`, `limits`, `question`, `tail` (the last rows, when nothing else explains the screen), `waits`, `stream` (live in-progress assistant reply extracted from the terminal screen while streaming) |
 | `read_link` | `away`: the machine does not answer. What the page has stays, also what the user sent |
 | `read_text` | The text of the terminal, for the states without a log |
-| `read_box` | `box`: the state of the box of the agent, or null |
-| `read_box_done` | `problem`: why the last change of the box did not work, or null |
+| `read_box` | `box`: the state of the koppi of the agent, or null |
+| `read_box_done` | `problem`: why the last change of the koppi did not work, or null |
 
 From the page: `read` (`open`), `read_screen`, `read_older`, `read_answer` (`choices`, `to`), `read_send_now`,
-`read_box` (a request of the box: `do` is `answer`, `give` or `kill`).
+`read_box` (a request to the koppi: `do` is `answer`, `give` or `kill`).
 
-## The box of an agent
+## The koppi of an agent
 
-A program can keep an agent in a container that sees only its project, such as `koppi box`
-([koppi](https://github.com/perkelelabs/koppi/blob/main/docs/box.md) has the format). Its process has `TYTTYY_CONTROL` in its
+A program can keep an agent in a container that sees only its project, a koppi
+([koppi](https://github.com/perkelelabs/koppi/blob/main/docs/isolation.md) has the format). Its process has `TYTTYY_CONTROL` in its
 environment, a socket that tells what the agent asks for and may do. `tyttyy` 1.7 carries one line to it and
-one back. Then the view has a bar with the project and the rights, where the user gives more or ends the box, and each question
+one back. Then the view has a bar with the project and the rights, where the user gives more or ends the koppi, and each question
 is a card: allow, always allow, do not allow. pytty decides nothing by itself. Without such a program, or with an older `tyttyy`,
 nothing of this shows.
 

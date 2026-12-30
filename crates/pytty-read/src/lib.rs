@@ -342,7 +342,7 @@ impl Reader {
         let shared = self.0.clone();
         std::thread::spawn(move || {
             let problem = match shared.ask_box(&request, Duration::ZERO) {
-                Ok(None) => Some("The box has ended.".to_owned()),
+                Ok(None) => Some("The koppi has ended.".to_owned()),
                 Ok(Some(answer)) => answer["error"].as_str().map(str::to_owned),
                 Err(err) => Some(err.to_string()),
             };

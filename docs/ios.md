@@ -177,7 +177,7 @@ after a silence of 1.8 seconds.
   Of the steps between it reads one at a time, and only when nothing else waits. *Skip* ends what it reads.
 - A question takes only the number or the whole text of a choice. It asks again after anything else, because a message
   would answer the question in the terminal with the choice that is marked there. For the same reason it sends nothing
-  while the agent waits for something that the page does not understand. A box that asks for access
+  while the agent waits for something that the page does not understand. A koppi that asks for access
   is only announced: the answer needs a tap.
 - `Hearing` is the dictation of iOS (`DictationTranscriber`) and works on the device. iOS gets the language when the
   device does not have it. *Spoken Language* in the settings is the language of the phone without a choice.
