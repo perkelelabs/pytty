@@ -701,7 +701,16 @@ pytty keeps a list of the panes where an agent program runs, the agent panes. **
 then Shift+A; also Alt+Shift+Up, ⌥⇧↑ on macOS) go to the next or previous agent pane, also
 in another window. **First Agent by Priority** (Ctrl+F, then Space) goes to the agent pane
 that is first in the Priority order (needs you, failed, finished, then the others), also
-when the list shows the Grouped order. They are in the command palette, in the Window menu on macOS and in the
+when the list shows the Grouped order or `Agents of = This space`. Press it again to cycle
+through the remaining panes in priority order: while any pane needs attention (Needs you,
+Failed or Finished), the cycle visits only those panes, marks each Finished pane as seen,
+and stops when the last Finished pane clears (or when the only pane that needs attention
+already has the focus). When no pane needs attention at the start of a fresh cycle, it
+cycles through all agent panes. Any other key, click or action resets the cycle to the top.
+You can press Ctrl+F, then Space repeatedly, hold Ctrl+F (or hold Ctrl after tapping F, or
+hold a single-key prefix) and tap Space repeatedly, or hold Space down to repeat; while the
+prefix or its modifier stays held, the prefix indicator remains visible on screen and
+follows focus across windows until you release it. They are in the command palette, in the Window menu on macOS and in the
 Window menu of the menu bar on Linux.
 
 Programs in the terminal do not get Alt+Shift+Down and Alt+Shift+Up, also when no agent
