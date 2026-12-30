@@ -1660,9 +1660,9 @@ and placement, with different support on each desktop.
    | `all_workspaces` | always: a layer surface is on every workspace | `_NET_WM_DESKTOP` = all, after each map | no effect: a new window opens on the workspace in use |
    | `hide_on_focus_loss` | yes | yes | yes |
 
-   With pytty's GNOME Shell extension (item 6), GNOME on Wayland gets the X11 column, but
-   for `animation_ms`: there is no slide; 0 turns GNOME's open and close animations off for
-   the window, more than 0 keeps them.
+   With pytty's GNOME Shell extension (item 6), GNOME on Wayland gets the X11 column,
+   except for `animation_ms`: there is no animation, and the hotkey window always shows and
+   hides at once.
 
    `animation_ms = 0` turns the slide off: pytty sets no slide (`quick::slide_state` is
    `none`), so the window shows when it maps and hides at once (`set_visible(false)`). In
@@ -1747,7 +1747,7 @@ and placement, with different support on each desktop.
    the focus through the shell. In the preferences, the rows of `position`, `screen`,
    `animation_ms` and `all_workspaces` add one sentence that says what GNOME does instead
    (`Desktop::note`); while the extension is active, only `animation_ms` has a note:
-   "GNOME animates it unless it is Off."
+   "No effect on GNOME: always instant show and hide."
 6. **GNOME Shell extension "PyTTY Terminal Extensions"** (`apps/linux/gnome-shell-extension/`:
    `extension.js`, `windows.js` for the terminal windows, `frame.js`; UUID
    `pytty@perkelelabs.com`; pytty's side in `src/ui/gnome_extension.rs`). It runs
@@ -1917,8 +1917,8 @@ and placement, with different support on each desktop.
    the extension moved it there with `move_to_monitor` before that buffer. Measured for
    each painted frame (`pyttyWatchFrames` of `docker/gnome-shell-test.js`) on GNOME 50.6 and
    46.0: before this, 10 of the 13 shows of `extension-screen` had frames on the other
-   monitor (all but Full Screen and Screen "Pointer"); now none, and with 150 GNOME's open
-   animation runs on the target monitor, except for a window that GNOME maximized.
+   monitor (all but Full Screen and Screen "Pointer"); now none, and with the extension
+   every show is instant with no animation.
 
    **A terminal window** (`windows.js`, one `Win` for each window of the list; spikes S1
    to S10 of issue #35). A target that comes before the window shows is its opening:
@@ -2000,25 +2000,22 @@ and placement, with different support on each desktop.
    that GNOME made. The lengths are logical pixels from the corner of the screen: in the
    physical layout the extension divides by the scale of the monitor.
 
-   **Animation off.** With `animation_ms = 0` the extension calls
-   `Main.wm.skipNextEffect(actor)` (`window.get_compositor_private()`): the window manager
-   puts the actor in `_skippedActors`, and its next effect (open, close, size change)
-   checks `_shouldAnimateActor`, which takes the actor out of the set and plays nothing
-   (gnome-shell 46.0 `js/ui/windowManager.js` lines 1091, 1136 to 1147, open 1487, close
-   1559, size change 1288). The open animation is connected before any extension, so the
+   **Always instant show and hide.** With the extension installed, the hotkey window always
+   shows and hides with no animation regardless of `animation_ms`. The extension calls
+   `Main.wm.skipNextEffect(actor)` (`window.get_compositor_private()`) unconditionally: the
+   window manager puts the actor in `_skippedActors`, and its next effect (open, close, size
+   change) checks `_shouldAnimateActor`, which takes the actor out of the set and plays
+   nothing (gnome-shell 46.0 `js/ui/windowManager.js` lines 1091, 1136 to 1147, open 1487,
+   close 1559, size change 1288). The open animation is connected before any extension, so the
    extension asks when it takes the window, before the map; the change to full screen
    before the map (`meta_window_make_fullscreen`, mutter 46.2 `src/core/window.c` line
-   3347) uses up a skip, so it asks again on `notify::fullscreen`; and it asks on the
-   window's signal `unmanaging`, which Mutter sends before it removes the window and GNOME
-   starts its close animation (`window.c` lines 1405 and 1416). With more than 0 GNOME
-   plays its own animations: open 150 ms (opacity and scale from the bottom centre), close
-   150 ms. Measured with `--force-animations` (`extension-animation`, GNOME 50.6 and
-   46.0): with 0 the window is fully opaque with scale 1 at its frame when it maps and in
-   the first frame after, and its actor goes 0 ms after `unmanaging`, on both. With 150 it
-   maps at opacity 0 and scale 0.01x0.05 on both; its actor goes 152 ms after
-   `unmanaging` on GNOME 50 (close animation), but 17 ms (one frame) on GNOME 46, which
-   plays no close animation for it (not checked why; `_shouldAnimateActor` plays nothing
-   for an actor without a texture).
+   3347) uses up a skip, so it asks again on `notify::fullscreen`; a size change before the
+   map (`effect`) also asks again; and it asks on the window's signal `unmanaging`, which
+   Mutter sends before it removes the window and GNOME starts its close animation
+   (`window.c` lines 1405 and 1416). Measured with `--force-animations`
+   (`extension-animation`): for both `animation_ms = 0` and `animation_ms = 150`, the window
+   is fully opaque with scale 1 at its frame when it maps and in the first frame after, and
+   its actor goes at once after `unmanaging`.
 
    **The frame rule** is one function in the core, `pytty_core::hotkey_frame` (a height
    and a width that are each a share of the work area or pixels, never more than the work

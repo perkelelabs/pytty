@@ -1795,8 +1795,7 @@ STEPS
     || fail "settings-search: scroll is not $want: $(paste -sd ';' "$tmp/search-scroll.txt")"
   grep -qx 'option terminal.scrollback_mb | Scrollback (MiB) | Terminal' "$tmp/search-scroll.txt" \
     || fail "settings-search: the first row of scroll: $(head -1 "$tmp/search-scroll.txt")"
-  want='visor.enabled visor.shortcut visor.show_ms visor.hide_ms'
-  want+=' hotkey.shortcut hotkey.position hotkey.screen hotkey.height hotkey.width hotkey.animation_ms'
+  want='hotkey.shortcut hotkey.position hotkey.screen hotkey.height hotkey.width hotkey.animation_ms'
   want+=' hotkey.hide_on_focus_loss hotkey.all_workspaces hotkey.profile'
   [[ $(keys "$tmp/search-quake.txt") == "$want" ]] \
     || fail "settings-search: quake is not $want: $(paste -sd ';' "$tmp/search-quake.txt")"

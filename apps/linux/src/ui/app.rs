@@ -1797,7 +1797,7 @@ impl PyTTYApplication {
             .copyright("© 2026 Perkele Labs")
             .version(pytty_version::VERSION)
             .license_type(gtk::License::Gpl20)
-            .comments("Pyjama TTY - a fast terminal with tabs, splits and a Quake visor.")
+            .comments("Pyjama TTY - a fast terminal with tabs, splits and a hotkey window.")
             .build();
         about.present(self.main_window().as_ref());
     }

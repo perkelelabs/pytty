@@ -99,12 +99,6 @@
 # opacity = 0.5               # how much the image covers the background colour
 # fit = "cover"               # cover, contain, stretch, tile
 
-[visor]
-# enabled = true              # slide the main PyTTY window down/up on a global shortcut
-# shortcut = "section"        # § key on Finnish ISO; empty disables
-# show_ms = 150               # slide-down duration in ms; 0: instant
-# hide_ms = 100               # slide-up duration in ms; 0: instant
-
 [hotkey]
 # shortcut = "ctrl+grave"     # global shortcut for the dropdown window; empty (default): off
 # position = "top"            # top, bottom, left, right, center, fullscreen

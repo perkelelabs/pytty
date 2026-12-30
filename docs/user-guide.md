@@ -907,8 +907,8 @@ each option that has no effect on your desktop.
   While the hotkey window is enabled and the extension is not active, the Hotkey Window
   page has a row with a Show button that opens that row. After Install, log out and log in
   again once: GNOME starts a new extension only at login. The row then says "The extension
-  places the windows of pytty." There is no slide: GNOME animates the hotkey window on its
-  screen, and with Animation "Off" it shows and hides at once.
+  places the windows of pytty." There is no animation: the hotkey window always shows and
+  hides at once, regardless of the Animation setting.
   Remove takes the extension away again; you can also turn
   it off in GNOME's Extensions app. pytty installs nothing by itself, and the extension
   does nothing on other desktops. Relaunch to Update updates an installed extension (see
