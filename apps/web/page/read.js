@@ -15,6 +15,8 @@ const NOTES = {
 };
 /** A message that the log never got, such as one that a command took. */
 const PENDING_TIME = 45000;
+/** Send Now can be pressed again when the agent did not take the message by then. */
+const HURRY_TIME = 8000;
 /** The time shows again after a pause of this length. */
 const PAUSE = 5 * 60000;
 
@@ -74,6 +76,8 @@ export class View {
     this.results = new Map();
     this.pending = [];
     this.queue = [];
+    this.hurried = false;
+    clearTimeout(this.hurryTimer);
     this.last = {};
     this.more = false;
     this.asks = false;
@@ -90,7 +94,7 @@ export class View {
     this.updateNav();
   }
 
-  close() { this.sizes.disconnect(); this.element.remove(); clearTimeout(this.timer); clearTimeout(this.streamHoldTimer); }
+  close() { this.sizes.disconnect(); this.element.remove(); clearTimeout(this.timer); clearTimeout(this.hurryTimer); clearTimeout(this.streamHoldTimer); }
 
   message(message) {
     this[{ read: "news", read_older: "olderNews", read_status: "statusNews", read_text: "textNews", read_link: "linkNews", read_box: "boxNews", read_box_done: "boxDone" }[message.t]]?.(message);
@@ -307,6 +311,21 @@ export class View {
     this.toEnd(false);
   }
 
+  /** The user wants the waiting messages sent now. It shows at once: the agent answers later. */
+  sendNow() {
+    if (this.hurried) return;
+    this.hurry();
+    this.host.send("read_send_now");
+  }
+
+  /** The app sends them itself, from a key. */
+  hurry() {
+    this.hurried = true;
+    clearTimeout(this.hurryTimer);
+    this.hurryTimer = setTimeout(() => { this.hurried = false; this.drawWaiting(); }, HURRY_TIME);
+    this.drawWaiting();
+  }
+
   changeQueue({ does, text, hidden }) {
     if (does === "enqueue") {
       this.queue.push({ text, hidden });
@@ -324,18 +343,25 @@ export class View {
     if (this.pending.length && !this.away) this.timer = setTimeout(() => this.drawWaiting(), PENDING_TIME);
     // An agent that does nothing has read all; an old log can end with some in the queue.
     const queue = this.work ? this.queue.filter((each) => !each.hidden) : [];
-    const each = [...queue.map(({ text }) => [text, "Waits"]), ...this.pending.map(({ text }) => [text, this.away ? "Waits for the connection" : "Sent"])];
     // An agent that did nothing took the message at once: only its log is late.
     const waits = !!this.work && (queue.length > 0 || this.pending.some((one) => one.waits));
-    const key = JSON.stringify([each, waits]);
+    // The agent took them.
+    if (!waits) this.hurried = false;
+    const hurries = this.hurried && !this.away;
+    const each = [
+      ...queue.map(({ text }) => [text, hurries ? "Sending…" : "Waits"]),
+      ...this.pending.map(({ text }) => [text, this.away ? "Waits for the connection" : hurries ? "Sending…" : "Sent"]),
+    ];
+    const key = JSON.stringify([each, waits, hurries]);
     if (key === this.waitingKey) return;
     this.waitingKey = key;
     const rows = each.map(([text, state]) => this.mine(text, state));
     if (waits) {
       rows.push(el("button.send-now", {
         title: "Send Now (Ctrl+Enter)",
-        onclick: () => this.host.send("read_send_now"),
-      }, "Send Now"));
+        disabled: hurries,
+        onclick: () => this.sendNow(),
+      }, ...(hurries ? [el("span.typing-dots", { ariaHidden: "true" }, el("i"), el("i"), el("i")), "Sending…"] : ["Send Now"])));
     }
     this.waiting.replaceChildren(...rows);
     this.drawThinking();

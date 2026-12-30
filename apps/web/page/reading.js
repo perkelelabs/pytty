@@ -244,7 +244,7 @@ function field(pane, { view, agent }) {
   const resize = () => { area.style.height = "auto"; area.style.height = `${Math.min(200, area.scrollHeight + 2)}px`; };
   const submit = (now = false) => {
     if (!uploading.get(pane) && !staged.get(pane)?.length && !area.value.trim()) {
-      if (now && connected()) send("read_send_now", { pane });
+      if (now && connected()) { view.hurry(); send("read_send_now", { pane }); }
       return;
     }
     if (!connected()) { toast("No connection: send the message again"); return; }

@@ -91,6 +91,27 @@ await check("what I sent stays while the machine is away", () => phone.evaluate(
     ["on the trainSent", "on the trainWaits for the connection", "on the trainSent", ""]);
 }));
 
+await check("Send Now answers the finger at once", () => phone.evaluate(async () => {
+  const { View } = await use("./read.js");
+  const asked = [];
+  const view = new View({ name: "Claude", send: (t) => asked.push(t), terminal() {} });
+  const button = () => view.waiting.querySelector(".send-now");
+  const status = (work) => view.message({ t: "read_status", work, limits: [], question: null });
+  try {
+    view.message({ t: "read", state: "log", fresh: true, items: [], more: false });
+    status({ text: "Working" });
+    view.sent("and the beans");
+    const before = [button().textContent, button().disabled];
+    button().click();
+    const after = [button().textContent, button().disabled, view.waiting.textContent.includes("and the beansSending…")];
+    button().click();
+    status(null);
+    view.message({ t: "read", state: "log", fresh: false, items: [{ is: "me", text: "and the beans" }], more: false });
+    return JSON.stringify([before, after, asked, !button(), view.hurried])
+      === JSON.stringify([["Send Now", false], ["Sending…", true, true], ["read_send_now"], true, false]);
+  } finally { view.close(); }
+}));
+
 let first = true;
 for (const agent of ["claude", "agy", "codex"]) {
   if (!first) await run(phone, "new_tab");
