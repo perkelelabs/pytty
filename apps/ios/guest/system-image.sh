@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Makes the disk that the app downloads from the root filesystem of a peti: <name>.qcow2 and
+# Makes the disk that the app downloads from the root filesystem of a koppi: <name>.qcow2 and
 # <name>.json, which must be in one folder of an HTTP server. Needs docker or podman, any processor.
-#   peti image export peti-arm64.tar.zst --arch arm64
-#   system-image.sh peti-arm64.tar.zst [<folder>]
+#   koppi image export koppi-arm64.tar.zst --arch arm64
+#   system-image.sh koppi-arm64.tar.zst [<folder>]
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 tar=${1:?usage: system-image.sh <file.tar.zst> [<folder>]}

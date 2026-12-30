@@ -127,8 +127,9 @@ config. The Swift side mirrors it and does platform work only:
   shows, and the Dock progress counts all panes (a smoke run logs `dock progress <panes>`
   when the number changes).
 - **Sidebar** (`SidebarView.swift`, `SidebarLook.swift`, ADR 0030). One `SidebarView` for
-  each `WindowGroup`: the list of its spaces under the bold lowercase heading `spaces` and
-  the agents list under `agents`, each in its own `NSScrollView` with its heading fixed above
+  each `WindowGroup`: the list of its spaces under the bold lowercase heading `spaces`, which
+  has a `+` at its right (tooltip and accessibility label `"New Space"`, performs `new_space`),
+  and the agents list under `agents`, each in its own `NSScrollView` with its heading fixed above
   it and a 1 pt draggable horizontal divider between them, at the left edge of the tab window
   on screen. Each tab window has the slot (`TabRootView`: a plain `NSView` filled with
   `pytty_app_sidebar_look`'s `background` at `pytty_app_window_opacity`, over the window's
@@ -163,7 +164,10 @@ config. The Swift side mirrors it and does platform work only:
   release beside the rows changes nothing. A native tab dragged from a tab bar onto a visible
   space row (same window or another window) highlights the row when
   `pytty_app_move_tab_to_space_unavailable` allows it and moves the tab there on drop
-  (`pytty_app_move_tab_to_space`).
+  (`pytty_app_move_tab_to_space`). A drag of an agent row does the same with the tab of the row:
+  a picture of the row follows the pointer and the row dims. The space at the pointer gets
+  the accent colour when it takes the tab. The spaces that do not take it dim, and over them the
+  pointer is the not-allowed one.
 - **Agents list** (ADR 0031): the rows of `pytty_app_agents_list` for the window (or `no
   agents` in `dim`), with a flat borderless sort button (`grouped` or `priority`,
   `pytty_agents_sort_label(pytty_app_agents_sort)`) at the right of the `agents` heading that
@@ -197,7 +201,9 @@ config. The Swift side mirrors it and does platform work only:
   labels) as the space on screen. A click (or VoiceOver's press)
   ends navigation mode, then calls `pytty_app_activate_pane`: the space and the tab of the
   pane show, the pane gets the focus, and the core sends `ACTIVATE_WINDOW` for another
-  window or the hidden hotkey panel. The rows are read only while the sidebar shows, and
+  window or the hidden hotkey panel. The right-click menu of an agent row has "Move to Space"
+  with the other spaces of this window on the machine of the tab, or one dimmed item with the
+  reason; a heading row and a pinned pane, which is in no tab, have no menu. The rows are read only while the sidebar shows, and
   again only when `pytty_app_agent_panes_revision` changed; a row sets each label and its
   tooltip only when they changed (the revision changes at each title change, and Claude Code
   animates its title while it works). The worker of the core finds a new program with no
@@ -388,7 +394,10 @@ config. The Swift side mirrors it and does platform work only:
   `pytty_app_prefix_pending`, `performKeyEquivalent` of the terminal windows and the hotkey
   panel (`sendsSequenceKey`) gives the key to the terminal with the keyboard before the
   menu bar, so a menu key equivalent never takes the second key: Ctrl+F, then Cmd+T ends
-  the wait and opens no tab, as Ctrl+F, then Ctrl+Shift+T on Linux. A menu item ends the
+  the wait and opens no tab, as Ctrl+F, then Ctrl+Shift+T on Linux. Ctrl and a letter go to
+  the terminal before the menu bar too (`sendsControlKey`), except a letter that has a core
+  action in the menu: macOS puts Fill (fn+ctrl+f) and Center (fn+ctrl+c) in the Window menu,
+  and the menu bar can take the key without fn for them. A menu item ends the
   wait in the core (`pytty_app_perform`), and so does a terminal that gives up the keyboard
   (`resignFirstResponder`: a click in the find field). At
   `PYTTY_EVENT_KIND_PREFIX_PENDING` the active tab window of `event.window` shows the first
@@ -1122,6 +1131,7 @@ problem, the installed editors, the option that a page last led to with the numb
 (`revealed:`), and the value, choices and note of each option of the selected tab;
 `settings:` with no section selects General), `record:<shortcut>` (click the
 Settings page's shortcut recorder and press the keys; `record:escape`, `record:backspace`),
+`recordshortcut:<shortcut>` (the same with the first Add Shortcut recorder),
 `recordsequence:<shortcut> <shortcut>` (the same with the first Add Sequence recorder and
 two keys),
 `pick:<title>` (choose that item of a Settings pop-up through its open menu),
@@ -1230,7 +1240,7 @@ is empty, issue 11).
 
 `scripts/checks-editors.sh` (group `editors`) checks the editors of issue 13: a trigger and a link rule added (with the core's problem text
 and Save off for a broken regex), moved, changed and removed (the question's Cancel keeps it),
-a second and a third shortcut (`record:` on the Keyboard Shortcuts tab) and the removal of
+a second and a third shortcut (`recordshortcut:` on the Keyboard Shortcuts tab) and the removal of
 one, environment variables on Terminal and on a profile, and the automatic switching rules of a
 profile. In a sheet "Save" is the last
 button; the buttons of an `NSAlert` are in screen order (Cancel first).
@@ -1389,7 +1399,7 @@ disabled.
 
 Test windows never appear on the user's screen: every GUI run (`smoke.sh`, `checks.sh`,
 `bench.sh`, `latency.sh`) happens in `pytty-vm`, a headless [Tart](https://tart.run) macOS
-VM (`tart run --no-graphics --vnc`: no window on the host). The scripts refuse to run on the host (`host-gui-guard.sh`:
+VM (`tart run --no-graphics --vnc --no-audio`: no window and no sound on the host). The scripts refuse to run on the host (`host-gui-guard.sh`:
 `sysctl kern.hv_vmm_present` is 1 only in a VM) unless `PYTTY_ALLOW_HOST_GUI=1`, which is
 set only with the user's OK.
 

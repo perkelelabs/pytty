@@ -66,6 +66,9 @@ pub(crate) struct TabRecord {
     pub title: Option<Field<Option<String>>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nodes: Option<Field<Vec<SharedNode>>>,
+    /// The user marked the tab as a favorite.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub favorite: Option<Field<bool>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -143,6 +146,7 @@ pub(crate) struct SharedSpace {
 pub(crate) struct SharedTab {
     pub id: String,
     pub title: Option<String>,
+    pub favorite: bool,
     pub nodes: Vec<SharedNode>,
 }
 
@@ -303,6 +307,7 @@ impl TabRecord {
         stamp_of(&self.place)
             .max(stamp_of(&self.title))
             .max(stamp_of(&self.nodes))
+            .max(stamp_of(&self.favorite))
     }
 
     fn nodes(&self) -> &[SharedNode] {
@@ -358,6 +363,7 @@ impl State {
                 place: join(&mut mine.place, theirs.place),
                 title: join(&mut mine.title, theirs.title),
                 nodes: join(&mut mine.nodes, theirs.nodes),
+                favorite: join(&mut mine.favorite, theirs.favorite),
             }),
             sessions: join_all(&mut self.sessions, theirs.sessions, |mine, theirs| {
                 SessionRecord {
@@ -422,8 +428,13 @@ impl State {
                 continue;
             };
             let title = tab.title.as_ref().and_then(|title| title.is.clone());
-            let id = id.clone();
-            tabs.push((&place.is, SharedTab { id, title, nodes }));
+            let shared = SharedTab {
+                id: id.clone(),
+                title,
+                favorite: tab.favorite.as_ref().is_some_and(|favorite| favorite.is),
+                nodes,
+            };
+            tabs.push((&place.is, shared));
         }
         tabs.sort_by(|(a, x), (b, y)| (&a.order, &x.id).cmp(&(&b.order, &y.id)));
         for (place, tab) in tabs {
@@ -499,6 +510,10 @@ impl State {
             if old.is_none_or(|old| old.title != tab.title) {
                 let is = tab.title.clone();
                 record.title = Some(Field { at: at(), is });
+            }
+            if old.map_or(tab.favorite, |old| old.favorite != tab.favorite) {
+                let is = tab.favorite;
+                record.favorite = Some(Field { at: at(), is });
             }
             if old.is_none_or(|old| old.nodes != tab.nodes) {
                 let own: HashSet<&str> = old.into_iter().flat_map(|old| old.sessions()).collect();
@@ -622,6 +637,7 @@ impl State {
             }),
             title: None,
             nodes: found(nodes),
+            favorite: None,
         };
         new.tabs.insert(id, record);
         self.merge(new)

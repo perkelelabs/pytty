@@ -56,20 +56,48 @@ pub fn diff(old: &str, new: &str) -> Option<(u32, u32, u32)> {
     if old == new {
         return None;
     }
-    let (a, b): (Vec<char>, Vec<char>) = (old.chars().collect(), new.chars().collect());
-    let prefix = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
-    let max_suffix = a.len().min(b.len()) - prefix;
-    let suffix = a
-        .iter()
-        .rev()
-        .zip(b.iter().rev())
-        .take(max_suffix)
-        .take_while(|(x, y)| x == y)
-        .count();
+    let mut old_it = old.char_indices().peekable();
+    let mut new_it = new.char_indices().peekable();
+    let mut prefix = 0usize;
+    let (old_start, new_start) = loop {
+        match (old_it.peek().copied(), new_it.peek().copied()) {
+            (Some((_, oc)), Some((_, nc))) if oc == nc => {
+                old_it.next();
+                new_it.next();
+                prefix += 1;
+            }
+            (o, n) => {
+                break (
+                    o.map_or(old.len(), |(i, _)| i),
+                    n.map_or(new.len(), |(i, _)| i),
+                );
+            }
+        }
+    };
+    let old_tail = &old[old_start..];
+    let new_tail = &new[new_start..];
+    let mut old_rev = old_tail.char_indices().rev().peekable();
+    let mut new_rev = new_tail.char_indices().rev().peekable();
+    let (old_end, new_end) = loop {
+        match (old_rev.peek().copied(), new_rev.peek().copied()) {
+            (Some((_, oc)), Some((_, nc))) if oc == nc => {
+                old_rev.next();
+                new_rev.next();
+            }
+            (Some((ob, oc)), Some((nb, nc))) => {
+                break (ob + oc.len_utf8(), nb + nc.len_utf8());
+            }
+            (Some((ob, oc)), None) => break (ob + oc.len_utf8(), 0),
+            (None, Some((nb, nc))) => break (0, nb + nc.len_utf8()),
+            (None, None) => break (0, 0),
+        }
+    };
+    let old_mid_chars = old_tail[..old_end].chars().count();
+    let new_mid_chars = new_tail[..new_end].chars().count();
     Some((
         prefix as u32,
-        (a.len() - suffix) as u32,
-        (b.len() - suffix) as u32,
+        (prefix + old_mid_chars) as u32,
+        (prefix + new_mid_chars) as u32,
     ))
 }
 
@@ -102,5 +130,12 @@ mod tests {
         assert_eq!(diff("$ \n", "$ ls\n"), Some((2, 2, 4)));
         assert_eq!(diff("hello world", "hello"), Some((5, 11, 5)));
         assert_eq!(diff("aaa", "aaaa"), Some((3, 3, 4)));
+        assert_eq!(diff("", "abc"), Some((0, 0, 3)));
+        assert_eq!(diff("abc", ""), Some((0, 3, 0)));
+        assert_eq!(diff("ababa", "aba"), Some((3, 5, 3)));
+        assert_eq!(diff("aba", "ababa"), Some((3, 3, 5)));
+        assert_eq!(diff("ab你好cd", "ab你啊cd"), Some((3, 4, 4)));
+        assert_eq!(diff("🙂a🙂", "🙂b🙂"), Some((1, 2, 2)));
+        assert_eq!(diff("a🙂b", "a🙂🙂b"), Some((2, 2, 3)));
     }
 }

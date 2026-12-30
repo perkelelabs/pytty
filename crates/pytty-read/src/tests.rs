@@ -75,6 +75,42 @@ fn next(rx: &Receiver<Value>) -> (String, Vec<String>, bool) {
     }
 }
 
+#[test]
+fn it_goes_on_where_it_was_when_the_machine_is_back() {
+    let fake = Arc::new(Fake::default());
+    let mut text = line("one");
+    fake.set(LogCertainty::Sure, "a", &text);
+    let (_reader, rx) = open(Agent::Claude, &fake);
+    assert_eq!(next(&rx), ("log".into(), vec!["one".into()], true));
+    let link = |away: bool| loop {
+        let value = rx.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert_ne!(value["t"], "read", "the page keeps what it has");
+        if value["t"] == "read_link" {
+            assert_eq!(value["away"], away);
+            return;
+        }
+    };
+    lock(&fake.now).2 = true;
+    link(true);
+    // Much more than one step.
+    let many: Vec<String> = (0..3000).map(|n| format!("message {n}")).collect();
+    text.extend(many.iter().map(|text| line(text)));
+    fake.set(LogCertainty::Sure, "a", &text);
+    link(false);
+    let mut got = Vec::new();
+    let started = Instant::now();
+    while got.len() < many.len() {
+        let (state, texts, fresh) = next(&rx);
+        assert_eq!((state.as_str(), fresh), ("log", false));
+        got.extend(texts);
+    }
+    assert_eq!(got, many);
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "no wait between the steps"
+    );
+}
+
 fn line(text: &str) -> String {
     format!("{{\"type\":\"user\",\"message\":{{\"content\":\"{text}\"}}}}\n")
 }
@@ -119,12 +155,12 @@ fn a_likely_log_must_be_on_the_screen() {
     );
     let (reader, rx) = open(Agent::Codex, &fake);
     assert_eq!(next(&rx).0, "unknown");
-    reader.screen("• Something else\n\n› Ask", None, 40, false);
+    reader.screen("• Something else\n\n› Ask", None, 40, false, false);
     std::thread::sleep(Duration::from_millis(900));
     let read = rx.try_iter().find(|value| value["t"] == "read");
     assert_eq!(read, None);
     let shown = "• The tomatoes need two\n  litres each morning.\n\n› Ask";
-    reader.screen(shown, None, 40, false);
+    reader.screen(shown, None, 40, false, false);
     assert_eq!(next(&rx).0, "log");
 }
 
@@ -141,7 +177,7 @@ fn an_answer_goes_one_key_at_a_time_and_only_to_its_question() {
         };
         "Go on?\n".to_owned() + &row(1, "Yes") + &row(2, "Always") + &row(3, "No")
     };
-    let screen = |text: &str| reader.screen(text, None, 80, false);
+    let screen = |text: &str| reader.screen(text, None, 80, false, false);
     let texts = ["Yes", "Always", "No"];
     assert_eq!(screen(&ask(1)), None);
     assert_eq!(reader.answer(&["Yes", "No"], 1), None, "another question");
@@ -200,4 +236,67 @@ fn agent_named_is_case_insensitive_and_accepts_display_names() {
     assert_eq!(Agent::named("agy"), Some(Agent::Antigravity));
     assert_eq!(Agent::named("Antigravity"), Some(Agent::Antigravity));
     assert_eq!(Agent::named("zsh"), None);
+}
+
+fn claude_assistant(text: &str) -> String {
+    json!({
+        "type": "assistant",
+        "message": { "content": [{ "type": "text", "text": text }] }
+    })
+    .to_string()
+        + "\n"
+}
+
+fn next_status(rx: &Receiver<Value>) -> Value {
+    loop {
+        let value = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        if value["t"] == "read_status" {
+            return value;
+        }
+    }
+}
+
+#[test]
+fn live_stream_emits_updates_and_clears_when_log_commits() {
+    let fake = Arc::new(Fake::default());
+    let prompt = "Tell me about streaming";
+    fake.set(LogCertainty::Sure, "s1", &line(prompt));
+    let (reader, rx) = open(Agent::Claude, &fake);
+    assert_eq!(next(&rx).0, "log");
+    // Wait for the follow thread's initial read_status before pushing the first screen.
+    let _initial = next_status(&rx);
+
+    let screen1 = concat!(
+        "❯ Tell me about streaming\n",
+        "\n",
+        "● Streaming starts immediately as\n",
+        "\n",
+        "✻ Writing… (1s)\n",
+        "────────\n",
+        "❯ \n",
+        "────────\n",
+    );
+    reader.screen(screen1, None, 80, false, true);
+    let st1 = next_status(&rx);
+    assert_eq!(st1["stream"], "Streaming starts immediately as");
+    assert!(reader.is_streaming());
+
+    let reply = "Streaming starts immediately as tokens arrive on the screen.";
+    let screen2 = format!(
+        "❯ Tell me about streaming\n\n● {reply}\n\n✻ Writing… (2s)\n────────\n❯ \n────────\n"
+    );
+    reader.screen(&screen2, None, 80, false, true);
+    let st2 = next_status(&rx);
+    assert_eq!(st2["stream"], reply);
+    assert!(reader.is_streaming());
+
+    fake.set(
+        LogCertainty::Sure,
+        "s1",
+        &(line(prompt) + &claude_assistant(reply)),
+    );
+    assert_eq!(next(&rx), ("log".to_owned(), vec![reply.to_owned()], false));
+    let st3 = next_status(&rx);
+    assert!(st3["stream"].is_null(), "got stream: {}", st3["stream"]);
+    assert!(!reader.is_streaming());
 }

@@ -32,8 +32,10 @@ with a warning, and `just uninstall force` goes on.
 in Preferences > Window does. After a write, it adds the UUID to `enabled-extensions` and
 removes it from `disabled-extensions`, and tells you to log out and log in: GNOME Shell on
 Wayland loads a new extension only at login. When all files are the same, it says that the
-extension is up to date and does not change the lists. It first removes the extension of an older pytty
-(`hotkey-window@pytty.dev`) with `scripts/gnome-extension-uninstall.sh`. On a desktop that is
+extension is up to date, does not change the lists, and still tells you to log out and log in
+if GNOME Shell does not have the extension active. It first removes the extensions of an older
+kukka/pytty (`terminal-extensions@kukka.dev`, `hotkey-window@kukka.dev`) with
+`scripts/gnome-extension-uninstall.sh`. On a desktop that is
 not GNOME, it does nothing.
 `just ext-uninstall [uuid]` removes the GNOME Shell extension of pytty for the user
 (`scripts/gnome-extension-uninstall.sh`): its UUID from `enabled-extensions` and
@@ -52,8 +54,10 @@ To give it an argument, write the recipe name: `just windows build aarch64-pc-wi
 of the running pytty, and `just linux flatpak-info` shows the version, the Flatpak commit and
 the date of the installed package. `just linux flatpak-check` prints the git commit of the
 checkout (`HEAD`), then one line each for the installed package, the running app and the pty
-daemon of the Flatpak. Each of these lines starts with the Flatpak commit, which git does not
-know. The installed package and the app also show the git commit of their build (a release
+daemon of the Flatpak. Each of these three lines starts with the Flatpak commit, which git
+does not know. On GNOME, it also prints an `extension:` line that shows whether the installed
+extension files match the checkout and whether GNOME Shell has the extension active. The
+installed package and the app also show the git commit of their build (a release
 shows its version, and a build with changes that are not committed ends in `-dirty`). The
 newest commit is installed when the git commits of `HEAD` and `installed` are the same. An
 app with a different commit than the installed package is an older build and needs a quit and
@@ -371,15 +375,15 @@ For `just linux flatpak`, `PYTTY_FLATPAK_VOLUME` and `PYTTY_FLATPAK_SYSTEM_VOLUM
 for the volumes `pytty-flatpak` and `pytty-flatpak-system`.
 
 Behind a TLS-inspecting proxy, the containers do not trust the certificate of the proxy, and
-dnf, apt and curl stop with a certificate error. Set `PYTTY_EXTRA_CA_CERTS` to a PEM file with
-the certificates to trust, for example
-`export PYTTY_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt` (the CA bundle of a Debian
-or Ubuntu host that trusts the proxy). The scripts then add these certificates to the
-system trust store of a copy of each base image (`docker/extra-ca.Dockerfile`, local tags
-`pytty-base:<name>-<tag>`), and build the images and run the package install tests on these
-copies. Without the variable, the scripts use the base images as they are. The Dockerfiles
-give the full names of the base images (`docker.io/library/fedora:44`), because Podman can
-resolve a short name such as `fedora:44` to a registry other than Docker Hub.
+dnf, apt and curl stop with a certificate error. Set `SSL_CERT_FILE` to a PEM file with the
+certificates to trust, for example `export SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt`
+(the CA bundle of a Debian or Ubuntu host that trusts the proxy). The scripts then add these
+certificates to the system trust store of a copy of each base image
+(`docker/extra-ca.Dockerfile`, local tags `pytty-base:<name>-<tag>`), and build the images
+and run the package install tests on these copies. Without the variable, the scripts use the
+base images as they are. The Dockerfiles give the full names of the base images
+(`docker.io/library/fedora:44`), because Podman can resolve a short name such as `fedora:44`
+to a registry other than Docker Hub.
 
 | Task | Command |
 |---|---|

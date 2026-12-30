@@ -1,4 +1,4 @@
-// The box of an agent: a container that sees only its project, and asks the user for more (the
+// The koppi of an agent: a container that sees only its project, and asks the user for more (the
 // messages `read_box` of docs/read.md). Part of the view of a conversation.
 
 import { el, icon } from "./dom.js";
@@ -28,11 +28,11 @@ export class Box {
     this.what = el("input", { type: "text", ariaLabel: "Which One", autocapitalize: "off", autocomplete: "off", spellcheck: false });
     this.always = el("input", { type: "checkbox" });
     this.next = el("p.next", { hidden: true }, "It works from the next start of the agent.");
-    this.stop = el("button.pill.stop", { type: "button", onclick: () => this.end() }, "End the Box");
+    this.stop = el("button.pill.stop", { type: "button", onclick: () => this.end() }, "End the Koppi");
     const form = el("form", { onsubmit: (event) => { event.preventDefault(); this.give(); } },
       this.kind, this.what, el("label", {}, this.always, "Always for this project"), this.next, el("button.pill", { type: "submit" }, "Allow"));
     this.bar = el("details.box", { hidden: true, ontoggle: () => this.changed() },
-      el("summary", {}, el("b", {}, "Box"), this.name, icon("pan-down")),
+      el("summary", {}, el("b", {}, "Koppi"), this.name, icon("pan-down")),
       el("div.inside", {}, this.list, form, this.stop));
     this.pick();
   }
@@ -95,7 +95,7 @@ export class Box {
     if (this.stop.classList.contains("sure")) { this.send({ do: "kill" }); return; }
     this.stop.classList.add("sure");
     this.stop.textContent = "End It Now?";
-    setTimeout(() => { this.stop.classList.remove("sure"); this.stop.textContent = "End the Box"; }, 4000);
+    setTimeout(() => { this.stop.classList.remove("sure"); this.stop.textContent = "End the Koppi"; }, 4000);
   }
 
   send(message) {

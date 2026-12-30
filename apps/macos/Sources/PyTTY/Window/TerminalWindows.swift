@@ -79,6 +79,9 @@ final class TerminalWindows: CoreDelegate {
     private var tabDragSawMouseDown = false
     private var tabDragWindow: NSWindow?
     private var tabDragTab: UInt64?
+    /// The grabbed tab is known: AppKit selects a neighbour as the tab leaves the bar, so the
+    /// selected tab says nothing after that.
+    private var tabDragLocked = false
     private var tabDragTarget: (group: WindowGroup, space: UInt64)?
 
     init(core: Core) {
@@ -238,6 +241,7 @@ final class TerminalWindows: CoreDelegate {
         tabDragInitialWindows = []
         tabDragWindow = nil
         tabDragTab = nil
+        tabDragLocked = false
         groups.values.forEach { $0.close() }
         groups.removeAll()
         collectGarbage()
@@ -650,20 +654,27 @@ final class TerminalWindows: CoreDelegate {
     private func updateTabDragTarget() {
         guard let sourceID = trackingTabWindow else { return }
         let mouse = NSEvent.mouseLocation
+        let pointerMoved = hypot(mouse.x - tabDragOrigin.x, mouse.y - tabDragOrigin.y) >= 4
         // Before tear-off, all initial tabs share one tabGroup and AppKit selects the grabbed
-        // tab. After tear-off, the tabs split across groups: the grabbed tab is the one that
-        // moved away from the original window frame (or the previously tracked `tabDragWindow`).
+        // tab: once the pointer moves, that tab is the dragged one until the end. If the tabs
+        // split across groups before that was seen, the grabbed tab is the one that moved away
+        // from the original window frame (or the previously tracked `tabDragWindow`).
         let allStillGrouped = tabDragInitialWindows.count <= 1
             || tabDragInitialWindows.allSatisfy { $0.tabGroup === tabDragInitialWindows[0].tabGroup }
         let detached: NSWindow?
         if !allStillGrouped {
-            detached = tabDragInitialWindows.first { $0.frame.origin != tabDragInitialFrame.origin }
-                ?? tabDragWindow
-            tabDragWindow = detached
+            if !tabDragLocked {
+                tabDragWindow = tabDragInitialWindows.first { $0.frame.origin != tabDragInitialFrame.origin }
+                    ?? tabDragWindow
+                tabDragLocked = true
+            }
+            detached = tabDragWindow
         } else {
             detached = nil
-            if let selected = tabDragInitialWindows.first?.tabGroup?.selectedWindow {
+            if !tabDragLocked, let native = tabDragInitialWindows.first?.tabGroup, let selected = native.selectedWindow {
                 tabDragWindow = selected
+                // The tab overview does not select the tab that a drag takes.
+                tabDragLocked = pointerMoved && !native.isOverviewVisible
             }
         }
         tabDragTab = tabDragWindow.flatMap(tabID(of:))
@@ -676,7 +687,7 @@ final class TerminalWindows: CoreDelegate {
                 controller.hostSidebar(sourceGroup.sidebar)
             }
         }
-        let moved = detached != nil || hypot(mouse.x - tabDragOrigin.x, mouse.y - tabDragOrigin.y) >= 4
+        let moved = detached != nil || pointerMoved
         var found: (group: WindowGroup, space: UInt64)?
         if moved, let tab = tabDragTab {
             let draggedWindow = tabs[tab]?.window
@@ -721,6 +732,7 @@ final class TerminalWindows: CoreDelegate {
         tabDragSawMouseDown = false
         tabDragWindow = nil
         tabDragTab = nil
+        tabDragLocked = false
         trackingTabWindow = nil
         if let drop, let tab, core.moveTabToSpace(tab, space: drop.space) {
             smokeLog("tab \(tab) dropped on space \(drop.space)")

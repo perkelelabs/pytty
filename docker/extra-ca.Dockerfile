@@ -1,4 +1,4 @@
-# BASE with the certificates of PYTTY_EXTRA_CA_CERTS (extra-ca.pem in the build context) in its
+# BASE with the certificates of SSL_CERT_FILE (extra-ca.pem in the build context) in its
 # trust store, for base_image of scripts/ci/lib.sh. Fedora reads the ca-trust anchors. The
 # Ubuntu base images have no CA bundle: the file is the bundle until a later `apt-get install
 # ca-certificates` makes the bundle, which then contains the file of /usr/local/share.

@@ -63,12 +63,14 @@ use crate::geometry::{Rect, Scale};
 use crate::insert_path_model::{self, Nav, Row};
 use crate::pane_bar::{self, BarClickTracker, BarHit, BarPress, PaneBars, PaneDrag};
 use crate::profile_menu::{self, Opens};
+use crate::sidebar::SidebarHit;
 use crate::tab_model;
 use windows::Win32::UI::Accessibility::{
     IRawElementProviderSimple, UiaReturnRawElementProvider, UiaRootObjectId,
 };
 
 mod debug;
+mod sidebar;
 
 pub use debug::Script;
 
@@ -94,6 +96,8 @@ const WM_APP_ACTIVE: u32 = WM_APP + 5;
 const IDM_SETTINGS: usize = 0x0010;
 const IDM_ACTIVITY: usize = 0x0030;
 const IDM_SERVERS: usize = 0x0040;
+const IDM_NEW_SPACE: usize = 0x0050;
+const IDM_SIDEBAR: usize = 0x0060;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WindowKind {
@@ -153,6 +157,8 @@ struct State {
     theme: Theme,
     snapshot: Option<WindowSnapshot>,
     chrome: ChromeLayout,
+    /// The machines and spaces at the left edge, below the chrome.
+    sidebar: sidebar::Sidebar,
     show_tab_bar_buttons: bool,
     hover: ChromeHit,
     pressed: ChromeHit,
@@ -224,12 +230,15 @@ impl State {
         self.scale().px(PANE_GAP_DIP)
     }
 
+    /// Where the panes go, in the content area: the client area below the chrome. The
+    /// sidebar takes its left end, so the rectangles of the panes start after it.
     fn content_rect(&self) -> Rect {
         let top = self.chrome.height();
+        let left = self.sidebar.layout.width();
         Rect::new(
+            left,
             0.0,
-            0.0,
-            self.size.0 as f32,
+            (self.size.0 as f32 - left).max(0.0),
             (self.size.1 as f32 - top).max(0.0),
         )
     }
@@ -250,10 +259,14 @@ impl State {
             tab_count: count,
             selected,
             caption_buttons: kind == WindowKind::Normal,
-            show_new_tab: self.show_tab_bar_buttons,
+            show_buttons: self.show_tab_bar_buttons,
             visible: self.fullscreen.is_none(),
             banner: self.banner.as_ref().map(BannerButtons::of),
         });
+        // The sidebar is below the chrome, whose height just changed.
+        let height = (self.size.1 as f32 - self.chrome.height()).max(0.0);
+        self.sidebar
+            .relayout((self.size.0 as f32, height), self.scale());
     }
 
     /// Pane under a client-area point, with the point in that pane's surface pixels.
@@ -376,6 +389,7 @@ impl Window {
                 theme,
                 snapshot: None,
                 chrome: ChromeLayout::default(),
+                sidebar: sidebar::Sidebar::default(),
                 show_tab_bar_buttons,
                 hover: ChromeHit::None,
                 pressed: ChromeHit::None,
@@ -514,6 +528,12 @@ impl Window {
                         );
                         window.profile_menus.set(Some((tab, new_window)));
                         window.fill_profile_menus();
+                    }
+                    for (id, text) in [
+                        (IDM_NEW_SPACE, windows::core::w!("New Space")),
+                        (IDM_SIDEBAR, windows::core::w!("Show or Hide Sidebar")),
+                    ] {
+                        let _ = AppendMenuW(menu, MF_STRING, id, text);
                     }
                     let _ =
                         AppendMenuW(menu, MF_STRING, IDM_SERVERS, windows::core::w!("Servers…"));
@@ -656,9 +676,10 @@ impl Window {
             let mut st = self.state.borrow_mut();
             let before = st.focused_pane();
             st.snapshot = Some(snapshot);
-            st.relayout_chrome(self.kind);
             before != st.focused_pane()
         };
+        // Also lays out the chrome for the new tabs.
+        self.refresh_sidebar();
         if focus_moved && !self.state.borrow().preedit.text.is_empty() {
             self.set_preedit(Preedit::default());
             ime::cancel(self.hwnd());
@@ -747,10 +768,13 @@ impl Window {
                 title_bars,
             );
             let snap = ws.snapshot(self.core);
-            // Every pane of the window; the pinned one is in each tab's nodes.
-            let live: HashMap<PaneId, Arc<Session>> = snap
+            // Every pane of the window, also those of spaces that do not show: their views
+            // stay as those of other tabs do. The pinned one is in each tab's nodes.
+            let spaces = ws.spaces(self.core);
+            let live: HashMap<PaneId, Arc<Session>> = spaces
                 .iter()
-                .flat_map(|s| s.tabs.iter())
+                .flat_map(|w| w.spaces.iter())
+                .flat_map(|space| space.tabs.iter())
                 .flat_map(tab_model::panes)
                 .filter_map(|p| ws.session_handle(p).map(|s| (p, s)))
                 .collect();
@@ -986,7 +1010,7 @@ impl Window {
 
     /// First renderer of a new window: size it to the configured columns and rows.
     fn fit_to_grid(&self, cell_w: u32, cell_h: u32, pad: u32) {
-        let (cols, rows, strip, splits) = {
+        let (cols, rows, side, strip, splits) = {
             let ws = self.app.ws();
             let cfg = &ws.config().window;
             let st = self.state.borrow();
@@ -994,6 +1018,7 @@ impl Window {
             (
                 u32::from(cfg.columns),
                 u32::from(cfg.rows),
+                st.sidebar.layout.width() as i32,
                 // Above the grid: the tab strip and the pane's title bar
                 // (`pane_title_bars = "always"`).
                 (st.chrome.height() + st.bars.height()) as i32,
@@ -1003,7 +1028,7 @@ impl Window {
         if splits || self.state.borrow().maximized {
             return;
         }
-        let client_w = (cols * cell_w + 2 * pad) as i32;
+        let client_w = (cols * cell_w + 2 * pad) as i32 + side;
         let client_h = (rows * cell_h + 2 * pad) as i32 + strip;
         let hwnd = self.hwnd();
         // SAFETY: geometry queries and a resize of our own window; no borrows held.
@@ -1382,6 +1407,7 @@ impl Window {
                 },
             })
             .collect();
+        let side = &mut st.sidebar;
         gfx.tree.content.set_bounds(content)?;
         gfx.tree
             .content
@@ -1391,6 +1417,7 @@ impl Window {
                     &gfx.fonts,
                     &ContentView {
                         size: (content.w, content.h),
+                        left: side.layout.width(),
                         dividers: &dividers,
                         bars: &bars,
                         highlight,
@@ -1398,7 +1425,8 @@ impl Window {
                         accent,
                         palette: &palette,
                     },
-                )
+                )?;
+                side.draw(dc, &gpu.dwrite, scale, opacity, palette.divider)
             })?;
 
         // Overlays: dim inactive split panes (`window.dim_inactive_panes`), and the part of
@@ -2681,15 +2709,7 @@ impl Window {
             return;
         };
         match dropped {
-            Dropped::Paths(paths) => {
-                // A name that is not valid Unicode would reach the shell as another name.
-                let paths: Vec<&str> = paths.iter().filter_map(|p| p.to_str()).collect();
-                if !paths.is_empty() {
-                    let dropped = self.app.ws().dropped_paths(pane, paths);
-                    self.app
-                        .paste_confirmed(pane, &dropped.text, dropped.confirm);
-                }
-            }
+            Dropped::Paths(paths) => self.app.paste_files(pane, paths),
             Dropped::Text(text) => self.app.paste(pane, &text),
         }
         self.app.wake_renderer();
@@ -2836,6 +2856,7 @@ impl Window {
                 }
                 ChromeHit::TabClose(_)
                 | ChromeHit::NewTab
+                | ChromeHit::Settings
                 | ChromeHit::BannerFix
                 | ChromeHit::BannerButton => {
                     self.state.borrow_mut().pressed = hit;
@@ -2846,6 +2867,9 @@ impl Window {
             }
         }
         if hit != ChromeHit::None {
+            return;
+        }
+        if self.sidebar_press(button, x, y) {
             return;
         }
         if button == MouseButton::Left
@@ -3092,6 +3116,10 @@ impl Window {
         // ReleaseCapture sends WM_CAPTURECHANGED synchronously. Keep the drop target
         // in the displayed order until finish_tab_drag has reported it.
         let tab_drag = self.state.borrow_mut().tab_drag.take();
+        if button != MouseButton::Left && self.state.borrow().sidebar.pressed() {
+            return;
+        }
+        let sidebar_press = self.take_sidebar_press();
         // SAFETY: releasing our own capture.
         let _ = unsafe { ReleaseCapture() };
         if let Some(drag) = tab_drag {
@@ -3099,11 +3127,15 @@ impl Window {
             if drag.dragging && button == MouseButton::Left {
                 self.finish_tab_drag(drag.tab, lp);
             }
+            self.set_tab_drop(None);
             self.app.ws().set_tab_dragging(self.core, false);
             self.invalidate();
             return;
         }
         let (x, y) = Self::client_point(lp);
+        if let Some(press) = sidebar_press {
+            return self.sidebar_release(press, x, y);
+        }
         if self.state.borrow_mut().divider_drag.take().is_some() {
             return;
         }
@@ -3113,6 +3145,13 @@ impl Window {
         if button == MouseButton::Right && self.state.borrow().chrome.hit(x, y) == ChromeHit::NewTab
         {
             return self.show_tab_profile_menu(x, y);
+        }
+        // A press that a pane got also ends there.
+        if button == MouseButton::Right
+            && self.state.borrow().mouse_pane.is_none()
+            && self.sidebar_menu(x, y)
+        {
+            return;
         }
         if button == MouseButton::Left {
             let (pressed, hit) = {
@@ -3124,6 +3163,10 @@ impl Window {
                     return self.close_tab(a);
                 }
                 (ChromeHit::NewTab, ChromeHit::NewTab) => return self.perform("new_tab", None),
+                (ChromeHit::Settings, ChromeHit::Settings) => {
+                    self.invalidate();
+                    return self.app.open_settings();
+                }
                 (ChromeHit::BannerFix, ChromeHit::BannerFix) => {
                     self.invalidate();
                     let fix = self
@@ -3176,6 +3219,9 @@ impl Window {
             self.app.pump();
             return;
         }
+        if self.sidebar_drag(x, y) {
+            return;
+        }
         if self.bar_move(x, y) {
             return;
         }
@@ -3184,11 +3230,17 @@ impl Window {
         }
         let hit = self.state.borrow().chrome.hit(x, y);
         self.set_hover(match hit {
-            ChromeHit::Tab(_) | ChromeHit::TabClose(_) | ChromeHit::NewTab => hit,
+            ChromeHit::Tab(_)
+            | ChromeHit::TabClose(_)
+            | ChromeHit::NewTab
+            | ChromeHit::Settings => hit,
             ChromeHit::BannerFix | ChromeHit::BannerButton => hit,
             _ => ChromeHit::None,
         });
-        if hit != ChromeHit::None {
+        // A selection that a pane started goes on over the sidebar.
+        let selecting = self.state.borrow().mouse_pane.is_some();
+        let on_sidebar = !selecting && self.sidebar_hover(x, y);
+        if hit != ChromeHit::None || on_sidebar {
             return;
         }
         let keys = wp.0 as u32;
@@ -3262,11 +3314,16 @@ impl Window {
         let (x, y) = (pt.x as f32, pt.y as f32);
         let cursor = {
             let st = self.state.borrow();
+            let resizes = st.sidebar.resizes_at(x, y - st.chrome.height());
+            let divides = st.sidebar.divides_at(x, y - st.chrome.height());
             let divider = st.divider_drag.or_else(|| st.divider_at(x, y));
             match (divider, st.pane_drag.filter(PaneDrag::is_dragging)) {
                 // A dragged pane: whether it can land where the pointer is.
                 (_, Some(drag)) if drag.target().is_some() => IDC_SIZEALL,
                 (_, Some(_)) => IDC_NO,
+                _ if st.sidebar.refuses_drop() => IDC_NO,
+                _ if resizes && st.divider_drag.is_none() => IDC_SIZEWE,
+                _ if divides && st.divider_drag.is_none() => IDC_SIZENS,
                 (Some(d), _) if d.axis == pytty_core::Axis::Horizontal => IDC_SIZEWE,
                 (Some(_), _) => IDC_SIZENS,
                 (None, _) if st.chrome.hit(x, y) != ChromeHit::None => IDC_ARROW,
@@ -3302,6 +3359,9 @@ impl Window {
             drag.dragging = true;
             self.state.borrow_mut().tab_drag = Some(drag);
         }
+        if self.drag_tab_over_sidebar(drag.tab, x, y) {
+            return true;
+        }
         let (target, current) = {
             let st = self.state.borrow();
             let strip = st.chrome.strip_height();
@@ -3335,9 +3395,17 @@ impl Window {
             GetAncestor(WindowFromPoint(pt), GA_ROOT)
         };
         if target == self.hwnd() {
+            self.drop_tab_on_sidebar(tab, pt);
             return;
         }
-        let destination = match self.app.window_by_hwnd(target) {
+        let other = self.app.window_by_hwnd(target);
+        if other
+            .as_ref()
+            .is_some_and(|other| other.drop_tab_on_sidebar(tab, pt))
+        {
+            return;
+        }
+        let destination = match other {
             Some(other) => Some((other.core_id(), other.drop_index(pt))),
             None => {
                 let tabs = self
@@ -3441,6 +3509,9 @@ impl Window {
         let mut pt = POINT { x: sx, y: sy };
         // SAFETY: our own window.
         let _ = unsafe { ScreenToClient(self.hwnd(), &mut pt) };
+        if self.sidebar_wheel(pt.x as f32, pt.y as f32, delta, horizontal) {
+            return;
+        }
         let target = self.state.borrow().pane_at(pt.x as f32, pt.y as f32);
         let Some((pane, px, py)) = target else { return };
         if !horizontal {
@@ -3608,6 +3679,8 @@ impl Window {
             self.app.wake_renderer();
             self.invalidate();
         }
+        // The colours and the font of the terminal.
+        self.sidebar_changed();
     }
 
     /// The IME composition goes to the focused pane's session; the renderer draws
@@ -3793,6 +3866,14 @@ impl Window {
                 self.show_servers();
                 Some(LRESULT(0))
             }
+            WM_SYSCOMMAND if wp.0 & 0xFFF0 == IDM_NEW_SPACE => {
+                self.perform("new_space", None);
+                Some(LRESULT(0))
+            }
+            WM_SYSCOMMAND if wp.0 & 0xFFF0 == IDM_SIDEBAR => {
+                self.perform("toggle_sidebar", None);
+                Some(LRESULT(0))
+            }
             WM_SYSCOMMAND if self.profile_command(wp.0 & 0xFFF0) => Some(LRESULT(0)),
             WM_APP_ACTIVE => {
                 // SAFETY: plain query.
@@ -3892,6 +3973,7 @@ impl Window {
                 if !matches!(self.state.borrow().hover, ChromeHit::Button(_)) {
                     self.set_hover(ChromeHit::None);
                 }
+                self.set_sidebar_hover(SidebarHit::None);
                 let left_bar = std::mem::take(&mut self.state.borrow_mut().bar_hover);
                 if left_bar != BarHit::None {
                     self.invalidate();
@@ -3900,6 +3982,7 @@ impl Window {
             }
             WM_CAPTURECHANGED => {
                 self.stop_selection_autoscroll();
+                self.cancel_sidebar_press();
                 if self.state.borrow_mut().tab_drag.take().is_some() {
                     self.state.borrow_mut().pressed = ChromeHit::None;
                     self.app.ws().set_tab_dragging(self.core, false);
@@ -3942,8 +4025,13 @@ impl Window {
                 if vk == VK_CONTROL.0 {
                     self.update_link_hover();
                 }
-                // Escape ends a pane drag and is not typed.
+                // Escape ends a drag of a pane or in the sidebar and is not typed.
                 if vk == VK_ESCAPE.0 && self.cancel_pane_drag() {
+                    return Some(LRESULT(0));
+                }
+                if vk == VK_ESCAPE.0 && self.cancel_sidebar_press() {
+                    // SAFETY: releasing our own capture.
+                    let _ = unsafe { ReleaseCapture() };
                     return Some(LRESULT(0));
                 }
                 // Alt+F4 closes, Alt+Space opens the system menu: leave both to Windows.
@@ -4089,7 +4177,9 @@ impl Window {
                 Some(LRESULT(0))
             }
             WM_GETOBJECT if lp.0 as i32 == UiaRootObjectId => {
-                let provider = self.uia.borrow().clone().unwrap_or_else(|| {
+                // A statement of its own: the borrow must end before the closure stores the provider.
+                let known = self.uia.borrow().clone();
+                let provider = known.unwrap_or_else(|| {
                     let provider = uia::TerminalProvider::create(hwnd, self);
                     *self.uia.borrow_mut() = Some(provider.clone());
                     provider
@@ -4180,8 +4270,10 @@ impl Window {
                 }
                 Some(LRESULT(0))
             }
-            WM_QUERYENDSESSION | WM_ENDSESSION => {
-                // Logging off or shutting down: keep the session without asking.
+            // Logging off or shutting down: keep the session without asking. Not when Windows
+            // only asks (WM_QUERYENDSESSION): another program can still stop the shutdown, and
+            // the save leaves the shared sessions.
+            WM_ENDSESSION if wp.0 != 0 => {
                 self.app.save_session();
                 None
             }

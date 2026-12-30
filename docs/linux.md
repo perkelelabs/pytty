@@ -316,6 +316,17 @@ and the session resizes with it.
   the pinned pane show no highlight and refuse the drop (the core refuses them too).
   Hovering a tab in the tab bar selects it (`AdwTabBar` extra drop target), to drop on a
   pane of another tab.
+- **Drop of a tab on a pane**: the same drop target takes the only tab of a space
+  (`PyTTYSingleTabDrag`) and a row of the agents list. An `AdwTabPage` has a drop target on the
+  stack of the tab views (`setup_tab_drop`), which finds the pane under the pointer, because
+  libadwaita gives the pointer to no child of a tab view during a transfer. It is in the
+  capture phase: libadwaita has a drop target of its own on the tab view, which opens a new window. Both take the tab when `can_merge_tab` allows it, and the
+  drop calls `merge_tab`. libadwaita detaches the page of a dragged tab, so the drop goes
+  through `PyTTYApplication::space_drop` as a drop on a space row does (see "Spaces"): the
+  page returns to its view, `page-attached` calls `merge_tab`, and the next `sync` closes the
+  page and gives its pane views to the other tab. A pane that cannot take the tab refuses the
+  drop, and libadwaita opens a new window. "Move to Split" in the menu of a tab and of an
+  agent row does the same without a drag (the window action `tab-to-split`).
 
 ### Pinned pane
 
@@ -773,6 +784,7 @@ socket when an instance is running and falls back to GApplication activation oth
 | Close button / tab menu "Close" | `close_tab` (the page closes when the core says so) |
 | Drag to reorder | `move_tab_to(tab, Some(this window), index)` |
 | Drop on another window's tab bar | `page-attached` there: `move_tab_to(tab, Some(that window), index)` |
+| Tab menu "Favorite", agent row menu "Add to Favorites" | `set_tab_favorite(tab, ..)`; the title of the tab and the row have a star |
 | Tab menu "Rename Tab" | `set_tab_title(tab, Some(title))`, or `None` when left empty |
 | Tab menu "Move to Space" | `move_tab_to_space(tab, space)` for the space of the item (see "Spaces") |
 | Drop on a space row of the sidebar | `page-attached` in the view of that space: `move_tab_to_space(tab, space)` (see "Spaces") |
@@ -803,6 +815,10 @@ and no sidebar.
   pump. That number changes with the spaces (`spaces_revision`: also a new directory,
   which changes a name with no layout event), with a status of a pane, and when the
   worker of the core finds another program in a pane. A read never asks the PTY.
+- **Favicon** (`SpaceSnapshot::icon`): between the number and the name of a space, when all its
+  tabs are in one git repository that has a favicon ([core API](core-api.md)). When no space of
+  the list has one, the names start right after the numbers. The preset `sidebar-icons`
+  shows it and the icons of the agents.
 - **Machines** (ADR 0037): `PyTTYApplication` calls `Workspace::set_shows_machines(true)`
   after `set_shows_spaces`. The list has the rows of `Workspace::machines`, and hides when
   that is empty. A row has the state symbol of the machine, its name, and `offline` or `...`
@@ -812,7 +828,8 @@ and no sidebar.
   needs a `tyttyy` binary, see the file).
 - **Move to a machine** (ADR 0038): the drop target of the sidebar takes a tab or an agent row on a
   row of the machines list. The page of a dragged tab goes back to its view first (`drop_tab` with no
-  space), because the tab stays until the core sends `TabMove`. "Move to Space" of the tab menu has a
+  space), because the tab stays until the core sends `TabMove`. "Move to Machine" of the menu of an
+  agent row and "Move to Space" of the tab menu have a
   section for each other machine. `PyTTYWindow::tab_move` shows a toast until the move ends, then a
   toast with Show, or a dialog with the reason of a failure. The preset `machines-move` checks it.
 - **Look**: the sidebar looks like a part of the terminal, as the sidebar of herdr. The
@@ -931,10 +948,16 @@ and no sidebar.
 - **Order of the spaces**: a drag of a row (a `GtkDragSource` on the list) carries the id
   of the space as a private boxed type (`PyTTYSpaceDrag`), so no other drop target takes
   it. A drop on a row runs `move_space_to(space, index of that row)`; the window keeps the
-  space on screen. Only a space of the same window moves. During a drag, a row highlights
-  only when the drop on it does something: a space row of the same window, or a tab that
-  `move_tab_to_space_unavailable` lets move to that space (the drop target preloads the
-  value of the drag, so `motion` can read it).
+  space on screen. Only a space of the same window moves.
+- **What a drag shows** (`DropMarks`): while the pointer is over the sidebar, the rows that do
+  not take the drop are dim (`pytty-drop-refuses`), also the space that has the tab already,
+  and the selected rows keep only a trace of their colour. The row under the pointer has the
+  accent colour when the tab goes into it (`pytty-drop-into`), or a thick line at the edge
+  where a moved row lands (`pytty-drop-before`, `pytty-drop-after`). The core decides what a
+  row takes (`move_tab_to_space_unavailable` and the like); the drop target preloads the
+  value of the drag, so `motion` can read it. The picture of a dragged row is a small label
+  at the lower right of the pointer, so it does not hide the row. The frames that GTK draws
+  for `:drop(active)` are off. The preset `sidebar-drop` shows each case.
 - **Move a tab to another space**: the tab context menu has the submenu "Move to Space".
   The window fills it when the menu opens (`AdwTabView::setup-menu`): one item for each
   other space of the window (`<number> <name>`, the window action `tab-to-space` with the id
@@ -953,7 +976,7 @@ and no sidebar.
   of its own space, beside the rows, a tab of tmux) returns the view where the drag
   started, and the sync at the end of the drag puts the page back at its place. The drop
   target accepts each tab, because a refused drop makes libadwaita open a new window.
-  A drop with no move gives no reason text; the row did not highlight.
+  A drop with no move gives no reason text; the row was dim.
   This uses behaviour that libadwaita does not document: `create-window` documents only a
   new window, and libadwaita only checks that the result is a tab view
   (`detach_into_new_window` in `adw-tab-box.c`; tested with 1.5 and 1.9, the same code up
@@ -995,6 +1018,11 @@ agents" in the dim colour.
     windows use `Win <N> - ` (`Win 1 - Tab 2`, `Win 1 - pytty 1`, `Win 1 - Pinned`) and the
     hotkey window uses `Hotkey Window - `. Redundant self-titles (`agy` for `agy`,
     `Claude Code` for `claude`, or a tab directory matching the space name) are suppressed.
+- **Icon**: after the state symbol, the icon of the agent program (`AgentPane::icon`), in the
+  colour of the program or of the text (`SidebarLook::agent_icon_color`); a terminal for a
+  program with no icon. It is a `GtkSvg` of the file in `crates/pytty-core/icons/agents`, in
+  the CSS colour of its widget (`url(#gpa:foreground)`). The text of the row has the name of
+  the program, so a screen reader skips the icon.
 - **Heading row**: in the grouped order only, one row before the agent rows of each
   space (and of the pinned panes, `Pinned`): the name of the space in the dim colour, with
   `Window N` before it when two or more normal windows are open. It has no symbol and
@@ -1013,6 +1041,13 @@ agents" in the dim colour.
   activatable. The row of the focused pane of the window has the selection colour, as the
   row of the space on screen does (no row is selected when the focused pane is not an agent
   pane); heading rows are not selectable. The rows do not take the keyboard focus.
+- **Right-click menu** (`PyTTYWindow::agent_menu`): moves the tab of the row, also a tab that
+  does not show. "Move to Space" has the other spaces of this window on the machine of the
+  tab, or one dimmed item with the reason. "Move to Machine" shows only with other machines,
+  and has a section for each: its spaces, or the reason (for example no move command). The
+  window actions are `agent-to-space` and `agent-to-machine`, with the id of the tab in the
+  target. A tab of another window comes to this window, as with a drag of the row. A heading
+  row and the row of a pinned pane, which is in no tab, have no menu.
 - **Sort label**: at the right of the heading `agents`, a flat button with the text of
   `AgentsSort::label` for the window (`grouped` or `priority`), in the dim colour and the
   font of the sidebar. A click runs `toggle_agents_sort` (`win.do`), the same action as
@@ -1418,6 +1453,8 @@ the bell (the debug step `bells` counts the sounds), the two dialogs and the ind
 - **Links.** While the link modifier (`ws.link_modifier()`, Ctrl) is held, motion calls
   `set_hover(pane, cell)` so the link under the pointer is underlined (pressing or
   releasing Ctrl updates it in place); Ctrl-click calls `open_link` instead of selecting.
+  A right click on a file adds a section to the context menu (`menus::file_context`): Run in
+  Split Pane and Open in Text Editor. With Ctrl it opens also when the program reports the mouse.
   The core starts the program of a rule (`[[links.open]]`) and the editor. `OpenUrl` goes to
   `GtkUriLauncher`; `OpenFile` (the default application) goes to `GtkFileLauncher`, and inside
   Flatpak to `xdg-open` on the host. `ShowInFileManager` calls the D-Bus service
@@ -2024,9 +2061,11 @@ and placement, with different support on each desktop.
    and `just install-fast`) writes each of the four files of the source tree that is not the
    same as the installed file, also through a temporary file, so the row then shows the
    files as the same. After a write, it changes the two lists as Install does. When all
-   four files are the same, it says that the extension is up to date and does not change
-   the lists, so an extension that the user turned off stays off. It first removes the
-   extension of an older pytty (`hotkey-window@pytty.dev`) with
+   four files are the same, it says that the extension is up to date, does not change
+   the lists (so an extension that the user turned off stays off), and reminds the user
+   to log out and log in if GNOME Shell does not have the extension active. It first
+   removes the extensions of an older kukka/pytty (`terminal-extensions@kukka.dev`,
+   `hotkey-window@kukka.dev`) with
    `scripts/gnome-extension-uninstall.sh`. When `XDG_CURRENT_DESKTOP` does not contain
    `GNOME`, it writes one line and stops with exit status 0, so that `just install` also
    works on other desktops (preset `ext-install`). GNOME Shell reads the extension
@@ -2594,6 +2633,12 @@ COMPOSITOR=x11 scripts/linux.sh screenshot top-row-mouse  # drags with the mouse
                                              # tab of a second window onto the first, a tab
                                              # reorder, a pane over a tab; the wheel over 20
                                              # tabs; prints "top-row-mouse-check <name>: ok|FAIL"
+COMPOSITOR=x11 scripts/linux.sh screenshot tab-to-split  # a tab dropped on a pane with the mouse,
+                                             # and "Move to Split"; prints
+                                             # "tab-to-split-check <name>: ok|FAIL"
+COMPOSITOR=x11 scripts/linux.sh screenshot run-file  # a rule for executable files, and the items
+                                             # for a file in the context menu; prints
+                                             # "run-file-check <name>: ok|FAIL"
 COMPOSITOR=x11 scripts/linux.sh screenshot pane-menu  # the right-click menu of a pane, with the
                                              # mouse: full screen and back, the keys reach the
                                              # shell, a program with mouse reporting gets the
@@ -2633,6 +2678,13 @@ COMPOSITOR=x11 scripts/linux.sh screenshot agents-sidebar  # the agents list: ro
                                              # of in the settings window, a program that ends,
                                              # an OSC 21337 label;
                                              # prints "agents-sidebar-check <name>: ok|FAIL"
+COMPOSITOR=x11 scripts/linux.sh screenshot agents-menu  # the right-click menu of an agent row:
+                                             # "Move to Space" for a tab of a hidden space and
+                                             # of another window;
+                                             # prints "agents-menu-check <name>: ok|FAIL"
+COMPOSITOR=x11 scripts/linux.sh screenshot favorites  # the star of a favorite tab in the tab
+                                             # bar and the agents list, and its menu item;
+                                             # prints "favorites-check <name>: ok|FAIL"
 COMPOSITOR=x11 scripts/linux.sh screenshot navigation-mode  # navigation mode with real
                                              # keys: the sidebar of one space, the frame of the
                                              # selection and the text of the screen reader,
@@ -2653,6 +2705,10 @@ COMPOSITOR=x11 scripts/linux.sh screenshot spaces-order  # Move Up and Move Down
                                              # (spaces-order.steps2); each drag checks that the
                                              # window did not move; prints
                                              # "spaces-order<-relaunch>-check <name>: ok|FAIL"
+COMPOSITOR=x11 scripts/linux.sh screenshot sidebar-drop  # what the rows show during a
+                                             # drag, in sidebar-drop-drag-*.png
+COMPOSITOR=x11 scripts/linux.sh screenshot sidebar-icons  # the favicons of the spaces and the
+                                             # icons of the agent programs
 COMPOSITOR=x11 scripts/linux.sh screenshot spaces-restore  # two spaces, a name, Show
                                              # Sidebar off and the width of the sidebar come
                                              # back after a restart
@@ -3073,6 +3129,8 @@ none|pressed|released <tooltip>` (the Show Spaces button of the top row),
 ` / <title>` when the title shows, and ends with the state id, and `bold` when its heading
 is bold: `2 · alpha · codex / alpha (blocked, bold)`; the highlighted row of the focused
 pane is in brackets), `agent-label <what> <n> <label>`, `agent-click <n>`,
+`agent-menu <n> [<item>]`, `agent-menu-items <what> <n> = <submenus>`, `row-click space|machine|agent
+<n> <button>` (the X pointer),
 `navigation <what> none|space <n>: <text>|agent <n>: <text>` (the selection of navigation
 mode that the sidebar draws, and the text of the screen reader),
 `view-mark` / `view-same <what>` (a pane keeps its `TerminalWidget`),

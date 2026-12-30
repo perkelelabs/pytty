@@ -1,18 +1,22 @@
 //! Lightweight background watchdog that detects GTK main-thread stalls.
 //!
-//! Every [`PING_INTERVAL`] it posts a no-op callback to the default GLib main context.
-//! If the UI thread fails to execute it within [`STALL_THRESHOLD`], the watchdog records
-//! a [`pytty_core::Op::UiWatchdog`] stall with whatever lock-free phase the UI thread is
-//! currently inside, so even total hangs are captured in `diagnostics.log`.
+//! Every active [`PING_INTERVAL_ACTIVE`] (or [`PING_INTERVAL_IDLE`] when no UI pump or
+//! render activity occurred since the previous ping) it posts a no-op callback to the
+//! default GLib main context. If the UI thread fails to execute it within
+//! [`STALL_THRESHOLD`], the watchdog records a [`pytty_core::Op::UiWatchdog`] stall with
+//! whatever lock-free phase the UI thread is currently inside, so even total hangs are
+//! captured in `diagnostics.log`.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use gtk::glib;
 
-/// Interval between idle health checks (low frequency to avoid unnecessary wakeups).
-const PING_INTERVAL: Duration = Duration::from_secs(2);
+/// Interval between health checks while UI pump/render activity is occurring.
+const PING_INTERVAL_ACTIVE: Duration = Duration::from_secs(2);
+/// Backed-off interval while the UI has been idle since the previous ping.
+const PING_INTERVAL_IDLE: Duration = Duration::from_secs(10);
 /// Main-loop responsiveness budget before reporting a stall.
 const STALL_THRESHOLD: Duration = Duration::from_millis(500);
 /// While continuously stalled, log progress at most this often.
@@ -25,6 +29,12 @@ struct State {
 }
 
 static WATCHDOG: OnceLock<Arc<State>> = OnceLock::new();
+static ACTIVITY: AtomicU64 = AtomicU64::new(0);
+
+/// Record a UI pump or frame render so the watchdog uses the active ping interval.
+pub fn record_activity() {
+    ACTIVITY.fetch_add(1, Ordering::Relaxed);
+}
 
 /// Start the UI-thread watchdog once for the process.
 pub fn start() {
@@ -58,17 +68,27 @@ pub fn stop() {
 fn run(state: Arc<State>) {
     let context = glib::MainContext::default();
     let mut seq: u64 = 0;
+    let mut last_activity = ACTIVITY.load(Ordering::Relaxed);
+    let mut ping_interval = PING_INTERVAL_ACTIVE;
     loop {
         {
             let guard = state.lock.lock().unwrap_or_else(|e| e.into_inner());
             if state.stop.load(Ordering::Acquire) {
                 return;
             }
-            let _ = state.cv.wait_timeout(guard, PING_INTERVAL);
+            let _ = state.cv.wait_timeout(guard, ping_interval);
             if state.stop.load(Ordering::Acquire) {
                 return;
             }
         }
+
+        let now_activity = ACTIVITY.load(Ordering::Relaxed);
+        ping_interval = if now_activity != last_activity {
+            PING_INTERVAL_ACTIVE
+        } else {
+            PING_INTERVAL_IDLE
+        };
+        last_activity = now_activity;
 
         seq = seq.wrapping_add(1);
         let target = seq;
