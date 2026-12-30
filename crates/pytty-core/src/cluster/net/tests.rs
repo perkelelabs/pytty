@@ -398,7 +398,11 @@ fn a_device_without_a_pytty_is_a_stranger() {
             let dials = dials.clone();
             move |address: &str, _| {
                 dials.lock().push(address.to_owned());
-                TcpStream::connect(address)
+                // Windows needs seconds to refuse a connection to itself.
+                match address.ends_with(&format!(":{}", ports[1])) {
+                    true => Err(io::ErrorKind::ConnectionRefused.into()),
+                    false => TcpStream::connect(address),
+                }
             }
         })),
         dir: Some(dirs[0].0.clone()),
