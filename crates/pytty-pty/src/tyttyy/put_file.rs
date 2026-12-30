@@ -50,7 +50,7 @@ printf '\n%s\n' "$d/$1"
 /// user can be in a folder that only the login shell knows.
 const RUN: &str = r#"
 stty raw -echo 2>/dev/null
-PATH="$PATH:$HOME/.local/bin:/usr/local/bin:/opt/homebrew/bin"
+PATH="$HOME/.local/bin:$PATH:/usr/local/bin:/opt/homebrew/bin"
 out=$("$@" 2>&1 </dev/null)
 printf '%s\000%s\000' "$out" "$?"
 "#;
