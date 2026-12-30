@@ -50,6 +50,9 @@ struct MachinesView: View {
                             MachineHeader(model: model, machine: machine, dismiss: { if isSheet { dismiss() } })
                         }
                     }
+                    if model.machines.contains(where: { !$0.isOwn }) {
+                        Section { NavigationLink { UsbView() } label: { Label("USB Devices", systemImage: "cable.connector") } }
+                    }
                     TailnetSection()
                     #if !PYTTY_VM
                     if model.machines.isEmpty, Tailnet.shared.isRunning {

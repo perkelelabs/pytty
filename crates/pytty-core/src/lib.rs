@@ -33,6 +33,7 @@ mod timestamps;
 mod tmux;
 pub mod triggers;
 pub mod update;
+pub mod usb;
 pub mod window_placement;
 pub mod workspace;
 
