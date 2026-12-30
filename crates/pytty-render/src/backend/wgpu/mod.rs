@@ -19,6 +19,8 @@ use std::mem::size_of;
 use std::sync::Arc;
 
 use gpu::Gpu;
+#[cfg(test)]
+pub(crate) use gpu::test_lock;
 pub(crate) use gpu::window_adapter;
 
 /// GPU errors raised on this thread while the scope is open (see [`Backend::error_scope`]).

@@ -649,6 +649,7 @@ mod tests {
 
     #[test]
     fn reports_the_adapter_windows_use() {
+        let _gpu = crate::backend::wgpu::test_lock();
         let info = adapter_info().expect("an adapter");
         assert!(!info.name.is_empty(), "{info:?}");
         assert!(info.to_string().starts_with(&info.name), "{info}");
@@ -662,6 +663,7 @@ mod tests {
     /// as losing the device breaks it for everything else in the process.
     #[test]
     fn gpu_errors_fail_the_frame_and_the_renderer_starts_over() {
+        let _gpu = crate::backend::wgpu::test_lock();
         let font = FontConfig {
             thicken: Some(false),
             ..FontConfig::default()
