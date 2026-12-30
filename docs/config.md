@@ -135,7 +135,7 @@ offers Open Configuration.
 | `cursor` | colour | unset | Cursor colour; unset uses the colour of the text under it. |
 | `cursor_text` | colour | unset | Text under a block cursor; unset uses the background. |
 | `selection_foreground` | colour | unset | Selected text; unset keeps the text colour. |
-| `selection_background` | colour | unset | Selection background; default `#b3d7ff`. |
+| `selection_background` | colour | unset | Selection background; default `#1f3a5c` (dark) or `#b3d7ff` (light). |
 | `palette` | list of colours | `[]` | The 16 ANSI colours (0-7 normal, 8-15 bright); fewer entries set a prefix. |
 | `palette_overrides` | table | `{}` | Further palette entries by index, 0-255, e.g. `{ 208 = "#ff8700" }`. |
 | `search_match` | colour | unset | Search matches. |
@@ -152,7 +152,7 @@ offers Open Configuration.
 | `cursor` | colour | unset | Cursor colour; unset uses the colour of the text under it. |
 | `cursor_text` | colour | unset | Text under a block cursor; unset uses the background. |
 | `selection_foreground` | colour | unset | Selected text; unset keeps the text colour. |
-| `selection_background` | colour | unset | Selection background; default `#b3d7ff`. |
+| `selection_background` | colour | unset | Selection background; default `#1f3a5c` (dark) or `#b3d7ff` (light). |
 | `palette` | list of colours | `[]` | The 16 ANSI colours (0-7 normal, 8-15 bright); fewer entries set a prefix. |
 | `palette_overrides` | table | `{}` | Further palette entries by index, 0-255, e.g. `{ 208 = "#ff8700" }`. |
 | `search_match` | colour | unset | Search matches. |
@@ -169,24 +169,13 @@ offers Open Configuration.
 | `cursor` | colour | unset | Cursor colour; unset uses the colour of the text under it. |
 | `cursor_text` | colour | unset | Text under a block cursor; unset uses the background. |
 | `selection_foreground` | colour | unset | Selected text; unset keeps the text colour. |
-| `selection_background` | colour | unset | Selection background; default `#b3d7ff`. |
+| `selection_background` | colour | unset | Selection background; default `#1f3a5c` (dark) or `#b3d7ff` (light). |
 | `palette` | list of colours | `[]` | The 16 ANSI colours (0-7 normal, 8-15 bright); fewer entries set a prefix. |
 | `palette_overrides` | table | `{}` | Further palette entries by index, 0-255, e.g. `{ 208 = "#ff8700" }`. |
 | `search_match` | colour | unset | Search matches. |
 | `search_match_active` | colour | unset | The selected search match. |
 | `badge` | colour | unset | Badge text; unset uses the foreground. |
 | `cursor_guide` | colour | unset | The cursor guide (`terminal.cursor_guide`); default `#a6e8ff`. |
-
-## `[visor]` Quake Visor
-
-| Option | Type | Default | Description |
-|---|---|---|---|
-| `enabled` | bool | `true` | Enable the Quake visor toggle on the main PyTTY window. |
-| `shortcut` | shortcut | `"section"` | Global shortcut that drops PyTTY down from the top and hides it on the second press; empty disables. |
-| `show_ms` | integer, 0 to 1000 | `150` | Slide-down animation duration in milliseconds; 0 disables animation. |
-| `hide_ms` | integer, 0 to 1000 | `100` | Slide-up animation duration in milliseconds; 0 disables animation. |
-
-On GNOME on Wayland with PyTTY's GNOME Shell extension (`pytty@perkelelabs.com`), pressing `shortcut` (default `section`, the `§` key) slides the main PyTTY window down from the top edge of the monitor and slides it back up and hides it on the second press, with no separate visor window.
 
 ## `[hotkey]` Hotkey Window
 
@@ -204,7 +193,7 @@ On GNOME on Wayland with PyTTY's GNOME Shell extension (`pytty@perkelelabs.com`)
 
 `height` and `width` are a share of the screen as text with a `%` (`height = "40%"`) or a number of rows or columns (`width = 160`). Both apply at every position but `fullscreen`, and neither is ever more than the screen (its part without panels and docks): on a narrow screen a width of 160 columns becomes the width of the screen. A window that is smaller than the screen along its edge is at the centre of that edge. The number is the size of the whole window with its padding: with timestamps on, the times take 10 of the columns, and on Linux the tab bar, which shows with two tabs or more, takes rows from the terminal; the window keeps its size. The tab strip of Windows, which always shows, comes on top of the rows. pytty counts the rows and columns in the font of the hotkey window (its profile and zoom) at the scale of the screen where it opens.
 
-On Linux the desktop limits some options; the settings window says so on each row. On GNOME on Wayland, GNOME chooses where the window opens and on which screen: `position` sets only its shape (wide, tall, centred or full screen), and `screen`, `animation_ms` and `all_workspaces` have no effect, unless pytty's GNOME Shell extension is installed (Preferences > Window > GNOME Shell): then all of them work, but there is no slide: GNOME animates the window, and `animation_ms = 0` turns that off. On KDE Plasma, Sway and Hyprland, `pointer` and `focused` both let the desktop choose the screen, and the window is on every workspace. On X11 every option works. Details: [linux.md](linux.md#quick-terminal-and-global-hotkey).
+On Linux the desktop limits some options; the settings window says so on each row. On GNOME on Wayland, GNOME chooses where the window opens and on which screen: `position` sets only its shape (wide, tall, centred or full screen), and `screen`, `animation_ms` and `all_workspaces` have no effect, unless pytty's GNOME Shell extension is installed (Preferences > Window > GNOME Shell): then `position`, `screen` and `all_workspaces` work, and there is no animation: the hotkey window always shows and hides at once (`animation_ms` has no effect on GNOME). On KDE Plasma, Sway and Hyprland, `pointer` and `focused` both let the desktop choose the screen, and the window is on every workspace. On X11 every option works. Details: [linux.md](linux.md#quick-terminal-and-global-hotkey).
 
 ## `[notifications]` Notifications
 

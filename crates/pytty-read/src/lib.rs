@@ -6,6 +6,7 @@
 //! A [`Reader`] sends JSON messages for `apps/web/page/read.js`, and has no window and no web
 //! server, so each frontend can have the view (see `docs/read.md`).
 
+pub mod access;
 mod items;
 mod log;
 mod screen;
@@ -329,23 +330,12 @@ impl Reader {
 
     /// The user answers a question of the box, gives it a right or ends it: `message` of the page.
     pub fn change_box(&self, message: &Value) {
-        let mut request = json!({});
-        for key in ["do", "number", "yes", "always", "right", "what"] {
-            if let Some(value) = message.get(key) {
-                request[key] = value.clone();
-            }
-        }
-        // The state is only for `follow_box`.
-        if !matches!(request["do"].as_str(), Some("answer" | "give" | "kill")) {
+        if !access::is_change(message) {
             return;
         }
-        let shared = self.0.clone();
+        let (shared, message) = (self.0.clone(), message.clone());
         std::thread::spawn(move || {
-            let problem = match shared.ask_box(&request, Duration::ZERO) {
-                Ok(None) => Some("The koppi has ended.".to_owned()),
-                Ok(Some(answer)) => answer["error"].as_str().map(str::to_owned),
-                Err(err) => Some(err.to_string()),
-            };
+            let problem = access::change(&*shared.source, &message);
             (shared.send)(json!({
                 "t": "read_box_done", "pane": shared.pane, "problem": problem,
             }));
@@ -659,50 +649,11 @@ impl Shared {
         }
     }
 
-    /// `None`: the agent is in no box.
-    fn ask_box(&self, request: &Value, wait: Duration) -> io::Result<Option<Value>> {
-        let answer = self.source.control(&request.to_string(), wait)?;
-        if answer.is_empty() {
-            return Ok(None);
-        }
-        let answer: Value = serde_json::from_str(&answer)?;
-        Ok(answer.is_object().then_some(answer))
-    }
-
     /// Sends what the box of the agent asks and may do.
     fn follow_box(&self) {
-        let mut known = Value::Null;
-        while !self.ended() {
-            let wait = if known.is_null() {
-                Duration::ZERO
-            } else {
-                WAIT
-            };
-            let request = json!({ "do": "state", "known": known, "wait": wait.as_millis() as u64 });
-            let state = match self.ask_box(&request, wait) {
-                Ok(state) => state.filter(|state| state["is"].is_string()),
-                Err(err) => {
-                    ::log::debug!("the box of an agent: {err}");
-                    // Each question of the page can be old then.
-                    None
-                }
-            };
-            let is = state.as_ref().map_or(Value::Null, |s| s["is"].clone());
-            if is != known {
-                let mut state = state;
-                if let Some(state) = state.as_mut().and_then(Value::as_object_mut) {
-                    state.remove("is");
-                }
-                (self.send)(json!({ "t": "read_box", "pane": self.pane, "box": state }));
-                known = is;
-            }
-            // An agent can go into a box later.
-            self.rest(if known.is_null() {
-                BOX_PAUSE
-            } else {
-                SHORT_WAIT / 4
-            });
-        }
+        access::follow(&*self.source, &self.ended, false, |state| {
+            (self.send)(json!({ "t": "read_box", "pane": self.pane, "box": state }));
+        });
     }
 
     fn send_older(&self) {

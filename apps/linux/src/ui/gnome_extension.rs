@@ -16,9 +16,8 @@ use std::sync::Mutex;
 
 use adw::prelude::*;
 use gtk::{gio, glib};
-use pytty_core::KeyChord;
 use pytty_core::WindowId;
-use pytty_core::config::{HotkeyConfig, VisorConfig};
+use pytty_core::config::HotkeyConfig;
 use pytty_core::hotkey_frame::Length;
 use pytty_core::window_placement::{PlaceReport, WindowScreen, WindowTarget};
 use pytty_core::workspace::{WindowFrame, WindowState};
@@ -41,8 +40,9 @@ const INTERFACE: &str = "com.perkelelabs.PyTTY.ShellExtension";
 /// a `Hello` without this `contract`.
 const CONTRACT: u32 = 3;
 /// The version of the bundled extension (`VERSION` in extension.js). 3: contract 3 and the
-/// terminal windows. 4: it undoes a maximize of the hotkey window. 6: Quake visor.
-const VERSION: u32 = 6;
+/// terminal windows. 4: it undoes a maximize of the hotkey window. 7: remove Quake visor,
+/// always instant hotkey show/hide.
+const VERSION: u32 = 7;
 /// The major versions of GNOME Shell in metadata.json.
 const SHELL_VERSIONS: &[u32] = &[46, 47, 48, 49, 50];
 /// The files of the extension, in the binary until the user selects Install.
@@ -441,9 +441,9 @@ pub fn placement_changed() {
     });
 }
 
-/// The placement of the hotkey window and visor settings now.
+/// The placement of the hotkey window now.
 fn placement() -> glib::Variant {
-    let (config, visor) = with_ws(|ws| (ws.config().hotkey.clone(), ws.config().visor.clone()));
+    let config = with_ws(|ws| ws.config().hotkey.clone());
     let window = PyTTYApplication::get()
         .and_then(|app| {
             let path = app.dbus_object_path()?;
@@ -451,16 +451,14 @@ fn placement() -> glib::Variant {
             Some(window_path(&path, id))
         })
         .unwrap_or_default();
-    placement_variant(&config, &visor, &window, quick::lengths_now())
+    placement_variant(&config, &window, quick::lengths_now())
 }
 
 /// The `a{sv}` of `GetHotkey` and `HotkeyChanged`: `window` is the GTK object path of
 /// the hotkey window (empty when there is none); `height` and `width` are `a{sv}` with
-/// `share` (`d`, of the work area) or `pixels` (`d`, logical pixels of the rows or columns);
-/// `visor_*` configure the slide-down Quake visor on the main PyTTY window.
+/// `share` (`d`, of the work area) or `pixels` (`d`, logical pixels of the rows or columns).
 fn placement_variant(
     config: &HotkeyConfig,
-    visor: &VisorConfig,
     window: &str,
     (height, width): Lengths,
 ) -> glib::Variant {
@@ -472,16 +470,6 @@ fn placement_variant(
         }
         dict.end()
     };
-    let visor_shortcut = if visor.enabled && !visor.shortcut.trim().is_empty() {
-        visor
-            .shortcut
-            .parse::<KeyChord>()
-            .ok()
-            .and_then(|c| super::keys::accel(&c))
-            .unwrap_or_default()
-    } else {
-        String::new()
-    };
     let dict = glib::VariantDict::new(None);
     dict.insert("window", window);
     dict.insert("position", config.position.as_str());
@@ -490,10 +478,6 @@ fn placement_variant(
     dict.insert_value("width", &length(width));
     dict.insert("animation_ms", config.animation_ms);
     dict.insert("all_workspaces", config.all_workspaces);
-    dict.insert("visor_enabled", visor.enabled);
-    dict.insert("visor_shortcut", visor_shortcut.as_str());
-    dict.insert("visor_show_ms", visor.show_ms);
-    dict.insert("visor_hide_ms", visor.hide_ms);
     dict.end()
 }
 
@@ -1577,10 +1561,8 @@ mod tests {
     #[test]
     fn placement_content() {
         let config = HotkeyConfig::default();
-        let visor = VisorConfig::default();
         let lengths = (Length::Share(0.4), Length::Pixels(1286.0));
-        let placement =
-            placement_variant(&config, &visor, "/com/perkelelabs/PyTTY/window/2", lengths);
+        let placement = placement_variant(&config, "/com/perkelelabs/PyTTY/window/2", lengths);
         let dict = glib::VariantDict::new(Some(&placement));
         let get = |key: &str| dict.lookup_value(key, None).expect(key);
         assert_eq!(
@@ -1600,10 +1582,6 @@ mod tests {
         assert_eq!(get("height").type_().as_str(), "a{sv}");
         assert_eq!(get("animation_ms").get::<u32>().unwrap(), 150);
         assert!(get("all_workspaces").get::<bool>().unwrap());
-        assert!(get("visor_enabled").get::<bool>().unwrap());
-        assert_eq!(get("visor_shortcut").get::<String>().unwrap(), "section");
-        assert_eq!(get("visor_show_ms").get::<u32>().unwrap(), 150);
-        assert_eq!(get("visor_hide_ms").get::<u32>().unwrap(), 100);
         assert_eq!(placement.type_().as_str(), "a{sv}");
     }
 

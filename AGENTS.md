@@ -5,6 +5,7 @@
 - Everything that is not platform UI belongs in `crates/` (core); frontends in `apps/` stay thin
 - `pytty-frame` is the core <-> renderer contract; change it deliberately, update both sides
 - Frontends: macOS = Swift 6 + AppKit via `pytty-ffi` C ABI; iOS = Swift 6 + UIKit via the same C ABI, with a Linux in QEMU (ADR 0040); Windows = Rust + windows-rs; Linux = Rust + gtk4-rs/libadwaita; web = `apps/web` (a server with the core, the renderer as WebAssembly, plain JavaScript)
+- Platform parity: when you implement a feature on only some frontends (for example, Linux only), open a GitHub issue for the remaining frontends where the feature applies. Name the missing frontends, state what is already done (core, FFI, completed frontends), and list the remaining work. Check open issues first and update a matching issue instead of opening a duplicate
 - Several agents share one working tree: it must compile at every save. Land cross-crate changes in one compiling step (add new API first, switch callers, then remove old)
 - No async runtime in the core; never block the UI thread on a PTY
 - On macOS, never `fork()` from the (multithreaded) app: spawn with `posix_spawn` (macOS can kill a fork child before `exec` while another thread initialises a system library; ADR 0015). Code that runs only on Linux can fork

@@ -187,6 +187,7 @@ impl Workspace {
     /// shows already. An error, with [`WorkspaceEvent::MachineUnreachable`], when it needs a
     /// new tab and does not answer.
     pub fn select_machine(&mut self, window: WindowId, machine: Option<&str>) -> Result<bool> {
+        self.end_first_agent_cycle();
         let Some(w) = self.window(window).filter(|_| self.has_machines(window)) else {
             return Ok(false);
         };

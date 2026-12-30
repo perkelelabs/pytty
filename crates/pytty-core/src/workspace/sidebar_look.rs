@@ -160,6 +160,31 @@ mod tests {
     }
 
     #[test]
+    fn pytty_dark_states_are_readable_on_selected_rows() {
+        let (look, _) = look_of(Appearance::Dark, &Config::default());
+        assert!(
+            look.selected_foreground.contrast(look.selected) >= STATE_CONTRAST,
+            "selected_foreground {:?}",
+            look.selected_foreground
+        );
+        for state in [
+            AgentPaneState::Blocked,
+            AgentPaneState::Error,
+            AgentPaneState::Done,
+            AgentPaneState::Working,
+            AgentPaneState::Idle,
+        ] {
+            let color = look.state_color(state);
+            let ratio = color.contrast(look.selected);
+            assert!(
+                ratio >= STATE_CONTRAST,
+                "{state:?} {color:?} on {:?}: {ratio}",
+                look.selected
+            );
+        }
+    }
+
+    #[test]
     fn the_icon_of_a_program_has_its_colour_or_that_of_the_text() {
         for (index, icon) in AgentIcon::ALL.into_iter().enumerate() {
             assert_eq!(icon as usize, index, "{icon:?}");

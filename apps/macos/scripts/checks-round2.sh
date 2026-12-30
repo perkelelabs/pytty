@@ -210,7 +210,7 @@ check_color_overrides() {
 # --- A12, A7: the hotkey animation help and the repeat mark switch -------------------------
 b12() {
   texts > "$tmp/h-texts.txt"
-  ui type 4 0  # Animation (ms) = 0 (after 2 fields of the visor, the height and the width)
+  ui type 2 0  # Animation (ms) = 0 (after the height and the width)
   cfg animation_ms > "$tmp/h-animation.txt"
 }
 check round2 hotkey-animation
@@ -226,8 +226,8 @@ check_hotkey_animation() {
 # ADR 0001: the number fields of height and width write a percentage as a string when the
 # row shows a share (the default: 80 % both ways, ADR 0025; typing it writes nothing).
 bh() {
-  ui type 2 30; cfg height > "$tmp/h-height.txt"
-  ui type 3 60; cfg width > "$tmp/h-width.txt"
+  ui type 0 30; cfg height > "$tmp/h-height.txt"
+  ui type 1 60; cfg width > "$tmp/h-width.txt"
 }
 check round2 hotkey-percent
 check_hotkey_percent() {

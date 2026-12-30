@@ -701,7 +701,16 @@ pytty keeps a list of the panes where an agent program runs, the agent panes. **
 then Shift+A; also Alt+Shift+Up, ⌥⇧↑ on macOS) go to the next or previous agent pane, also
 in another window. **First Agent by Priority** (Ctrl+F, then Space) goes to the agent pane
 that is first in the Priority order (needs you, failed, finished, then the others), also
-when the list shows the Grouped order. They are in the command palette, in the Window menu on macOS and in the
+when the list shows the Grouped order or `Agents of = This space`. Press it again to cycle
+through the remaining panes in priority order: while any pane needs attention (Needs you,
+Failed or Finished), the cycle visits only those panes, marks each Finished pane as seen,
+and stops when the last Finished pane clears (or when the only pane that needs attention
+already has the focus). When no pane needs attention at the start of a fresh cycle, it
+cycles through all agent panes. Any other key, click or action resets the cycle to the top.
+You can press Ctrl+F, then Space repeatedly, hold Ctrl+F (or hold Ctrl after tapping F, or
+hold a single-key prefix) and tap Space repeatedly, or hold Space down to repeat; while the
+prefix or its modifier stays held, the prefix indicator remains visible on screen and
+follows focus across windows until you release it. They are in the command palette, in the Window menu on macOS and in the
 Window menu of the menu bar on Linux.
 
 Programs in the terminal do not get Alt+Shift+Down and Alt+Shift+Up, also when no agent
@@ -720,6 +729,16 @@ A pane is an agent pane when one of these is true:
   stays: a report of work, of a question or of `idle` ends at the next prompt, a report of
   a result when you see it (see below), a report of an error when you type in the pane.
   An OSC 21337 status stays until the program removes it.
+
+### Questions of an agent in a koppi
+
+An agent that runs in a [koppi](https://github.com/perkelelabs/koppi) asks before it reaches more than its project. On Linux
+the question shows as a card over its terminal, with **Allow**, **Always Allow** (it goes to the `koppi.toml` of the project)
+and **Do Not Allow**. For a command, the card has all of the command, and there is no Always Allow. The pane is *Needs you* in the
+sidebar, and you get a notification when the pane is not in view. The conversation view has the same cards. The session needs
+`tyttyy` 1.7 or later; `koppi allow` works too.
+
+### More about agent panes
 
 Progress alone (OSC 9;4, for example of a build tool) does not make an agent pane. pytty
 does not read the screen of a pane.
@@ -757,10 +776,12 @@ Failed, Finished) is bold. **Order of agents** (`agents_sort`) puts the list in 
 the windows, spaces and tabs (Grouped, `spaces`, the default) or puts the panes that need
 you first (Priority, `priority`): Needs you, then Failed, Finished, Working and Idle, and in each
 of these the one whose work began or ended last. A finished pane leaves the top when you look
-at it: then its place among the idle ones is by the time when it finished. But when you go there
-with First Agent by Priority, or when the agent finishes while you are in its pane, it stays
-the first row until you send something and the agent starts to work, or until you go to
-another pane. **Sort Agents by Priority** (`toggle_agents_sort`) changes
+at it: then its place among the idle ones is by the time when it finished. But when you go to a
+finished pane with First Agent by Priority, or when the agent finishes while you are in its
+pane, it keeps its Finished position (below Needs you and Failed, above Working) until you
+send something and the agent starts to work, or until you go to another pane. Cycling
+between Needs you, Failed, or Working panes moves only the selection and keeps the list
+order unchanged. **Sort Agents by Priority** (`toggle_agents_sort`) changes
 the order of the list of one window only. The label at the right of the `agents` heading
 shows the order of the window (`grouped` or `priority`): click it to change the order. Sort
 Agents by Priority is also in the main menu on Linux, in the View menu of the menu bar and
@@ -872,7 +893,7 @@ each option that has no effect on your desktop.
   chosen screen and slides in, but not from an edge where another screen is.
 - **KDE Plasma, Sway, Hyprland**: the window opens at the chosen edge and slides in, but
   not from an edge where another screen is. It is
-  on every workspace. With "Screen with the Pointer" or "Screen with the Focused Window",
+  on every workspace. With "Screen with Pointer" or "Screen with Focused Window",
   the desktop chooses the screen.
 - **GNOME on Wayland**: GNOME chooses where a new window opens, on the screen with the
   pointer, so the position sets only the shape of the window: wide for Top and Bottom, tall
@@ -887,8 +908,8 @@ each option that has no effect on your desktop.
   While the hotkey window is enabled and the extension is not active, the Hotkey Window
   page has a row with a Show button that opens that row. After Install, log out and log in
   again once: GNOME starts a new extension only at login. The row then says "The extension
-  places the windows of pytty." There is no slide: GNOME animates the hotkey window on its
-  screen, and with Animation "Off" it shows and hides at once.
+  places the windows of pytty." There is no animation: the hotkey window always shows and
+  hides at once, regardless of the Animation setting.
   Remove takes the extension away again; you can also turn
   it off in GNOME's Extensions app. pytty installs nothing by itself, and the extension
   does nothing on other desktops. Relaunch to Update updates an installed extension (see

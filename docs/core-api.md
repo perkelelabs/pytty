@@ -351,6 +351,13 @@ While a sequence waits:
 - A key for another pane, a mouse press, a paste, `set_window_focused(window, false)`, a
   change of the focused pane, a config reload and `perform` (menus, the palette, scripts)
   end the wait.
+- Held-prefix cycling for `first_agent`: when `prefix` (or its modifier, such as `Ctrl` in
+  `ctrl+f`) stays down while the user presses `first_agent`'s second key (default `space`,
+  also matching `prefix+ctrl+space` when that chord has no separate binding), `key` keeps
+  the prefix indicator on screen (`prefix_pending() == true`, moving `PrefixPending` across
+  windows) and lets each further press of that second key repeat `first_agent` until the
+  prefix key or modifier is released, another key is pressed, or focus leaves the cycle.
+  `first_agent` also repeats while its second key stays held (`Action::repeats`).
 
 `send_prefix` types the key event of the last press of the prefix (before the first
 press: an event made from the chord, US layout) in the pane and its broadcast group. It is
@@ -496,7 +503,7 @@ out, so that a user cannot give a shortcut to an action that cannot run. `action
 | `navigate_sidebar` | Navigate Sidebar | Starts [navigation mode](#navigation-mode) in the window of the pane (`SidebarNavigation`), or ends it as Esc does when it is on there (`ActionInfo::checked`). It shows the sidebar while the mode is on. A space action: not in the hotkey window, and only where the frontend shows spaces. `prefix+w` |
 | `focus_pane:left/right/up/down` `focus_next_pane` `focus_previous_pane` | Focus Pane Left... | `LayoutChanged` |
 | `focus_last_pane` | Last Focused Pane | The pane that had the focus before (`last_pane`), in any tab or window: a second use comes back. A pane of another window gets the focus as with `activate_pane` (`LayoutChanged`, `ActivateWindow`). Disabled with `NoLastPane` when no other open pane had the focus. `prefix+prefix` |
-| `first_agent` | First Agent by Priority | The first pane of the agents list of the window of the pane in the `priority` order, also when the list shows the `spaces` order. A pane of another window gets the focus as with `activate_pane` (`LayoutChanged`, `ActivateWindow`). Disabled with `NoAgentPane` when no pane is in the list or the pane is the first one. The pane stays the first row of the `priority` order until its program works again or the focus leaves it (see `agent_panes`). `prefix+space` |
+| `first_agent` | First Agent by Priority | Cycle through the agent panes in `priority` order, also when the list shows the `spaces` order (and across all windows when `agents_scope = "space"`). While any pane needs attention (`Blocked`, `Error`, `Done`), the cycle visits only attention panes and stops once the last `Done` pane clears or when the sole attention pane already has focus; a fresh cycle with zero attention panes cycles through all agent panes. Any other user action resets the cycle to the top. A pane of another window gets the focus as with `activate_pane` (`LayoutChanged`, `ActivateWindow`). Disabled with `NoAgentPane` when no candidate other than the focused pane exists. If `first_agent` lands on a `Done` pane, it keeps its `Done` place in the `priority` order after the result is seen until its program starts new work or the focus leaves it (see `agent_panes`), while `Blocked`, `Error`, `Working`, `Idle` and `Unknown` rows keep their order without jumping to the top. Repeats while held (`Action::repeats`), and supports held-prefix cycling. `prefix+space` |
 | `next_agent` `previous_agent` | Next Agent, Previous Agent | The next (previous) pane of the agents list of the window of the pane (`agent_panes`), round the end of the list; from a pane that is not in the list, the first (last) row. A pane of another window gets the focus as with `activate_pane` (`LayoutChanged`, `ActivateWindow`). Disabled with `NoAgentPane` when no other pane is in the list. `prefix+a` / `prefix+shift+a`; also `alt+shift+down` / `alt+shift+up` |
 | `resize_pane:left/right/up/down` `equalize_panes` | Resize Pane Left... | `LayoutChanged`. A resize of a split outside the zoom root, and `equalize_panes`, end the zoom |
 | `toggle_zoom` | Zoom Pane | `LayoutChanged`: the pane is the zoom root, or, when it is the zoom root already, the zoom ends. With a split zoom root, the first use zooms the pane alone. Checked only while the pane is the zoom root |
@@ -928,11 +935,14 @@ ws.agent_panes_revision() -> u64   // changes when the list can change
   window after its tabs. `priority` orders by state first, and in each state the pane
   whose work began or ended last is first. A result that the user saw keeps the time of its
   end. `session.toml` keeps the times (`agent_since`, with `agent_state`), so the order is the
-  same after a restart; panes with no known time come last, in the order of `spaces`. The
-  pane where `first_agent` went, or whose program finished while the pane had the focus, is
-  the first row, whatever its state, until its program
-  works again, another pane or window gets the focus, or it closes. `first_agent` itself
-  ignores this, so on that pane it goes on to the next agent. `place` is where the pane is: `<tab number> <tab title>` or `Pinned` (the tab
+  same after a restart; panes with no known time come last, in the order of `spaces`. A
+  `Done` pane whose result was just seen via `first_agent`, or whose program finished while
+  the pane had the focus, keeps its `Done` sort key in the `priority` list (staying below
+  `Blocked` and `Error` and above `Working`) until its program starts new work, enters
+  another active state, another pane or window gets the focus, or it closes. `first_agent`
+  itself ignores this held row and tracks a consecutive priority cycle so repeated presses move
+  through all panes that need attention (`Blocked`, `Error`, `Done`) before wrapping around,
+  stopping when the last `Done` pane clears until another user action resets the cycle. `place` is where the pane is: `<tab number> <tab title>` or `Pinned` (the tab
   number is the number in its space); before it `<space> · ` when the window has two or
   more spaces, and before that `Window <number> · ` when two or more normal windows are
   open (so only with `agents_scope = "all"`). The hotkey window keeps its number then.
@@ -2030,7 +2040,7 @@ A key repeat of a bound key performs the action again only when `Action::repeats
 
 | Repeats while held | Acts once per press |
 |---|---|
-| `focus_pane:*`, `focus_next_pane`, `focus_previous_pane`, `resize_pane:*`, `move_tab:*`, `move_space:*`, `paste_selection`, `find_next`, `find_previous`, `scroll_line_*`, `scroll_page_*`, `scroll_to_prompt:*`, `send_prefix`, `increase_font_size`, `decrease_font_size` | everything else: `select_tab:*`, `next_tab`, `previous_tab`, `paste`, new and close (window, tab, pane), `split:*`, every toggle (`toggle_zoom`, `pin_pane`, `broadcast_*`, `copy_mode`, `toggle_timestamps`, `toggle_fullscreen`), `scroll_to_top`, `scroll_to_bottom`, `reset_font_size`, the windows an action opens (settings, palette, find) |
+| `focus_pane:*`, `focus_next_pane`, `focus_previous_pane`, `first_agent`, `resize_pane:*`, `move_tab:*`, `move_space:*`, `paste_selection`, `find_next`, `find_previous`, `scroll_line_*`, `scroll_page_*`, `scroll_to_prompt:*`, `send_prefix`, `increase_font_size`, `decrease_font_size` | everything else: `select_tab:*`, `next_tab`, `previous_tab`, `paste`, new and close (window, tab, pane), `split:*`, every toggle (`toggle_zoom`, `pin_pane`, `broadcast_*`, `copy_mode`, `toggle_timestamps`, `toggle_fullscreen`), `scroll_to_top`, `scroll_to_bottom`, `reset_font_size`, the windows an action opens (settings, palette, find) |
 
 The rule: stepping within what is on screen repeats; a held key must not flip a toggle
 back and forth, open a row of tabs, run through the tabs, paste again and again, or keep

@@ -7,6 +7,7 @@ A frontend can show what a coding agent says as text to read, next to its termin
 | `tyttyy` 1.5 | Finds the log of the agent in a session, on the machine of the session, and reads it |
 | `crates/pytty-read` | Makes messages for the page from the log and from the screen of the terminal |
 | `apps/web/page/read.js`, `read.css`, `markdown.js`, `box.js` | Draws them |
+| `crates/pytty-read/src/access.rs` | The questions of an agent in a koppi, also without this view |
 | `apps/web/page/reading.js` | Decides in the web page which panes show it |
 | `apps/web/page/read.html` | The same view alone, for the web view of an app |
 
@@ -63,7 +64,14 @@ A program can keep an agent in a container that sees only its project, a koppi
 ([koppi](https://github.com/perkelelabs/koppi/blob/main/docs/isolation.md) has the format). Its process has `TYTTYY_CONTROL` in its
 environment, a socket that tells what the agent asks for and may do. `tyttyy` 1.7 carries one line to it and
 one back. Then the view has a bar with the project and the rights, where the user gives more or ends the koppi, and each question
-is a card: allow, always allow, do not allow. pytty decides nothing by itself. Without such a program, or with an older `tyttyy`,
+is a card: allow, always allow, do not allow. pytty decides nothing by itself. `pytty_read::access` has the words
+of each question. A command (`run`) shows its reason and all of its text, and cannot be allowed for good.
+
+A frontend can show the questions without this view: `access::Access` follows the koppi of one session. The Linux app does it
+for each agent pane, with a card over the terminal. The pane then counts as *Needs you* in the lists, and a pane that is not in
+view gives a desktop notification.
+
+Without such a program, or with an older `tyttyy`,
 nothing of this shows.
 
 ## In an app
