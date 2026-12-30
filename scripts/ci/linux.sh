@@ -6,7 +6,8 @@
 #   scripts/ci/linux.sh test                 workspace tests (not the render goldens) + desktop file
 #   scripts/ci/linux.sh clippy               clippy for pytty-linux (the lint workflow does the rest)
 #   scripts/ci/linux.sh goldens              render goldens (crates/pytty-render/tests/golden/linux)
-#   scripts/ci/linux.sh screenshots          every preset in apps/linux/screenshots -> build/linux
+#   scripts/ci/linux.sh screenshots [i/n]    every preset in apps/linux/screenshots -> build/linux
+#                                            (i/n: only shard i of n, for example 1/2)
 #   scripts/ci/linux.sh package rpm|deb|flatpak   install-tested package -> dist/
 #   scripts/ci/linux.sh finish               (CI) hands the cached directories back to the runner
 # On GitHub Actions `image` pulls the image from GHCR, tagged with its Dockerfile's hash (built
@@ -84,13 +85,18 @@ step_clippy() { "$linux" cargo clippy -p pytty-linux --all-targets -- -D warning
 step_goldens() { "$linux" cargo test -p pytty-render --test golden; }
 
 # Every preset, each in the environment its header comment names; all run even when one fails.
+# With `i/n` every nth preset, from the ith.
 step_screenshots() {
-  local steps name style failed=()
+  local steps name style failed=() shard=${1:-1/1} index=0
+  [[ $shard =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]] || usage
+  local part=${BASH_REMATCH[1]} parts=${BASH_REMATCH[2]}
+  ((part <= parts)) || usage
   # The preset `web` shows the page. The container makes its folders as root: make the one that
   # the presets write to first.
   mkdir -p "$ROOT/build/linux"
   "$linux" web
   for steps in "$ROOT"/apps/linux/screenshots/*.steps; do
+    ((index++ % parts == part - 1)) || continue
     name=$(basename "$steps" .steps)
     # again: the variables of a second run, for a preset that checks two desktops.
     local vars=(COMPOSITOR=weston) again=()
