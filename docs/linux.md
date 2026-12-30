@@ -42,6 +42,7 @@ config; GTK mirrors it:
 | `src/ui/touch_scroll.rs` | `TouchScroll` and `TouchpadPinch`: pure state machines for direct touchscreen scrolling, kinetic flick glide, tap, one- or two-finger horizontal tab swipes, and touchscreen/touchpad two-finger pinch font zoom |
 | `src/ui/pinned.rs` | `PinnedSplit`: the window's content area; places the shared group at `Workspace::pinned_rects`, the tab view in the rest |
 | `src/ui/pane.rs` | `PaneView`: one pane's view (title bar with close and pin buttons and drag handle, terminal in a `GtkGraphicsOffload`), drop target for dragged panes |
+| `src/ui/access.rs` | `AccessCard`: what the agent in a koppi asks for, over its terminal, and the watch of each agent pane that finds it ([read.md](read.md)) |
 | `src/ui/split.rs` | `Divider` (line + grip, drags set split ratios) and the allocation maths, shared by the two |
 | `src/ui/terminal.rs` | `TerminalWidget`: one pane; keys through the IME, mouse, scroll, drop, frame-clock rendering, pre-edit |
 | `src/ui/render.rs` | `PaneRenderer`: `pytty-render` dmabuf target into `GdkDmabufTexture`, offscreen + `GdkMemoryTexture` fallback |
@@ -2674,6 +2675,8 @@ COMPOSITOR=x11 scripts/linux.sh screenshot spaces-sidebar  # spaces: the New Spa
                                              # that is fully inside the window, so
                                              # `space-menu-shot` saves the open context menu by
                                              # itself (spaces-sidebar-row-menu.png)
+scripts/linux.sh screenshot access           # the questions of an agent in a koppi, over its
+                                             # terminal; needs tyttyy 1.7 (see the preset)
 COMPOSITOR=x11 scripts/linux.sh screenshot agents-sidebar  # the agents list: rows of two
                                              # spaces and two windows with their states,
                                              # the idle state of a space, a click that goes to a

@@ -1,0 +1,34 @@
+# The questions, see access.steps.
+do new_tab
+type PS1='$ '; clear; /tmp/agent/claude\n
+expect Water the roots
+exec sleep 6
+shot command
+do toggle_sidebar
+agents command [2 ~ · claude (blocked, bold)]
+shot sidebar
+do toggle_sidebar
+# The conversation has the same card.
+read-button
+exec sleep 5
+shot conversation
+read-button
+exec sleep 1
+access-button Allow
+expect answer-1-True-False
+exec sleep 1
+shot address
+access-button Always Allow
+exec sleep 1
+shot problem
+access-button Do Not Allow
+expect answer-2-False-False
+exec sleep 1
+do split:right
+exec sleep 1
+shot narrow
+do focus_pane:left
+access-button Always Allow
+expect answer-3-True-True
+exec sleep 1
+shot done

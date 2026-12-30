@@ -14,6 +14,7 @@ use gtk::subclass::prelude::*;
 use gtk::{gdk, glib, graphene};
 use pytty_core::{Action, Axis, Direction, PaneId, PaneRect, Rect, TabId};
 
+use super::access::AccessCard;
 use super::app::{PyTTYApplication, with_ws};
 use super::composer::ComposerBar;
 use super::menus;
@@ -148,6 +149,7 @@ fn accepts_drop(target: PaneId, value: Option<&glib::Value>) -> bool {
 fn bar_actions(terminal: &TerminalWidget) -> Option<gtk::Box> {
     let bar = terminal
         .parent()?
+        .parent()?
         .prev_sibling()
         .and_downcast::<gtk::CenterBox>()?;
     bar.end_widget().and_downcast()
@@ -176,6 +178,7 @@ pub fn pane_bounds(
     terminal
         .parent()
         .and_then(|offload| offload.parent())
+        .and_then(|screen| screen.parent())
         .and_then(|column| column.parent())
         .and_then(|root| root.compute_bounds(relative_to))
         .unwrap_or_else(graphene::Rect::zero)
@@ -244,7 +247,9 @@ pub struct PaneView {
     actions: gtk::Box,
     close: gtk::Button,
     pin: gtk::ToggleButton,
-    offload: gtk::GraphicsOffload,
+    /// The terminal, and over it what its agent asks for.
+    screen: gtk::Overlay,
+    _access: Rc<AccessCard>,
     strip: VerticalStrip,
     composer: RefCell<Option<Rc<ComposerBar>>>,
     read_view: RefCell<Option<Rc<ReadView>>>,
@@ -278,6 +283,12 @@ impl PaneView {
         if !graphics_offload_enabled() {
             offload.set_enabled(gtk::GraphicsOffloadEnabled::Disabled);
         }
+        let access = AccessCard::new(id);
+        let screen = gtk::Overlay::builder()
+            .child(&offload)
+            .vexpand(true)
+            .build();
+        screen.add_overlay(access.root());
 
         let title = gtk::Label::builder()
             .ellipsize(gtk::pango::EllipsizeMode::End)
@@ -318,7 +329,7 @@ impl PaneView {
 
         let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
         column.append(&bar);
-        column.append(&offload);
+        column.append(&screen);
         column.append(&strip);
         // Over the half of the pane a dragged pane would take.
         let highlight = gtk::Box::builder()
@@ -338,7 +349,8 @@ impl PaneView {
             actions,
             close,
             pin,
-            offload,
+            screen,
+            _access: access,
             strip,
             highlight,
             drop_side: Rc::default(),
@@ -699,7 +711,7 @@ impl PaneView {
                 view
             };
             drop(slot);
-            self.offload.set_visible(false);
+            self.screen.set_visible(false);
             if let Some(bar) = self.composer.borrow().as_ref() {
                 bar.set_visible(false);
             }
@@ -710,7 +722,7 @@ impl PaneView {
                 self.column.remove(&view.root);
             }
             if self.collapsed.get().is_none() {
-                self.offload.set_visible(true);
+                self.screen.set_visible(true);
             }
             self.sync_composer();
         }
@@ -797,7 +809,7 @@ impl PaneView {
                 self.bar.set_visible(title_bar);
                 self.bar.set_tooltip_text(None);
                 let reading = self.reading.get() && self.read_view.borrow().is_some();
-                self.offload.set_visible(!reading);
+                self.screen.set_visible(!reading);
                 if let Some(view) = self.read_view.borrow().as_ref() {
                     view.root.set_visible(reading);
                 }
@@ -807,7 +819,7 @@ impl PaneView {
                 self.bar.add_css_class("collapsed");
                 self.bar.set_vexpand(true);
                 self.bar.set_visible(true);
-                self.offload.set_visible(false);
+                self.screen.set_visible(false);
                 if let Some(view) = self.read_view.borrow().as_ref() {
                     view.root.set_visible(false);
                 }
@@ -817,7 +829,7 @@ impl PaneView {
                 self.bar.remove_css_class("collapsed");
                 self.bar.set_vexpand(false);
                 self.bar.set_visible(false);
-                self.offload.set_visible(false);
+                self.screen.set_visible(false);
                 if let Some(view) = self.read_view.borrow().as_ref() {
                     view.root.set_visible(false);
                 }

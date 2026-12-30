@@ -730,6 +730,16 @@ A pane is an agent pane when one of these is true:
   a result when you see it (see below), a report of an error when you type in the pane.
   An OSC 21337 status stays until the program removes it.
 
+### Questions of an agent in a koppi
+
+An agent that runs in a [koppi](https://github.com/perkelelabs/koppi) asks before it reaches more than its project. On Linux
+the question shows as a card over its terminal, with **Allow**, **Always Allow** (it goes to the `koppi.toml` of the project)
+and **Do Not Allow**. For a command, the card has all of the command, and there is no Always Allow. The pane is *Needs you* in the
+sidebar, and you get a notification when the pane is not in view. The conversation view has the same cards. The session needs
+`tyttyy` 1.7 or later; `koppi allow` works too.
+
+### More about agent panes
+
 Progress alone (OSC 9;4, for example of a build tool) does not make an agent pane. pytty
 does not read the screen of a pane.
 

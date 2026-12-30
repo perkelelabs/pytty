@@ -1,0 +1,5 @@
+# What an agent in a koppi asks for, as cards over its terminal (docs/read.md): a command, then
+# an address whose "always" fails, then a file. Needs a tyttyy 1.7 at
+# /target/tyttyy-bin/tyttyy in the target volume.
+# This launch installs tyttyy, which pytty looks for at its start; access.steps2 has the checks.
+exec mkdir -p ~/.local/bin /tmp/agent && cp /target/tyttyy-bin/tyttyy ~/.local/bin/ && cp /src/apps/linux/screenshots/access.py /tmp/agent/claude
