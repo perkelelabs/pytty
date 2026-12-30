@@ -42,6 +42,7 @@ fn tab(id: &str, names: &[&str]) -> SharedTab {
     SharedTab {
         id: id.to_owned(),
         title: None,
+        favorite: false,
         nodes,
     }
 }

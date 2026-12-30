@@ -1,48 +1,54 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
   <defs>
     <linearGradient id="body" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#2e3d70"/>
-      <stop offset="1" stop-color="#192140"/>
+      <stop offset="0" stop-color="#303b57"/>
+      <stop offset="1" stop-color="#192033"/>
     </linearGradient>
     <linearGradient id="screen" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#141b30"/>
-      <stop offset="1" stop-color="#0d1222"/>
+      <stop offset="0" stop-color="#131929"/>
+      <stop offset="1" stop-color="#0c101c"/>
     </linearGradient>
     <linearGradient id="wood" x1="0" y1="0" x2="1" y2="0">
       <stop offset="0" stop-color="#8b5424"/>
-      <stop offset="0.30" stop-color="#d89755"/>
+      <stop offset="0.30" stop-color="#df9f5d"/>
       <stop offset="0.62" stop-color="#c47f3d"/>
       <stop offset="1" stop-color="#75451d"/>
     </linearGradient>
-    <linearGradient id="hoop" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0" stop-color="#374151"/>
-      <stop offset="0.42" stop-color="#838c99"/>
-      <stop offset="1" stop-color="#374151"/>
+    <linearGradient id="woodInside" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3c200b"/>
+      <stop offset="1" stop-color="#6b3d17"/>
     </linearGradient>
-    <clipPath id="bodyClip">
-      <rect x="8" y="8" width="112" height="104" rx="16"/>
+    <linearGradient id="water" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#2c5d8f"/>
+      <stop offset="0.45" stop-color="#67b7e8"/>
+      <stop offset="1" stop-color="#28507a"/>
+    </linearGradient>
+    <linearGradient id="handleWood" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#8f5522"/>
+      <stop offset="0.35" stop-color="#df9f5d"/>
+      <stop offset="0.70" stop-color="#c47f3d"/>
+      <stop offset="1" stop-color="#75451d"/>
+    </linearGradient>
+    <linearGradient id="hoop" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#2a313d"/>
+      <stop offset="0.36" stop-color="#7b8797"/>
+      <stop offset="0.70" stop-color="#556070"/>
+      <stop offset="1" stop-color="#252c36"/>
+    </linearGradient>
+    <clipPath id="innerRimClip">
+      <ellipse cx="77.0" cy="51.2" rx="20.8" ry="4.2"/>
     </clipPath>
-    <clipPath id="bucketClip">
-      <path d="M63 67 L102 67 L97.5 98.5 C97 101.8 90.5 104 82.5 104 C74.5 104 68 101.8 67.5 98.5 Z"/>
-    </clipPath>
-    <clipPath id="capClip">
-      <path d="M62 63 C62 46 75 37 88 38 C98 39 105 47 106 60 L106 63 Z"/>
+    <clipPath id="bucketFrontClip">
+      <path d="M53.0 51.0 A24.0 6.2 0 0 0 101.0 51.0 L95.2 95.5 A18.2 4.7 0 0 1 58.8 95.5 Z"/>
     </clipPath>
   </defs>
 
   <!-- Soft bottom shadow -->
   <rect x="8" y="13" width="112" height="104" rx="16" fill="#090d19"/>
 
-  <!-- Rounded terminal body with subtle vertical pyjama stripes -->
+  <!-- Clean dark terminal body -->
   <rect x="8" y="8" width="112" height="104" rx="16" fill="url(#body)"/>
-  <g clip-path="url(#bodyClip)" opacity="0.38">
-    <rect x="18" y="8" width="6" height="104" fill="#4b60a8"/>
-    <rect x="34" y="8" width="6" height="104" fill="#4b60a8"/>
-    <rect x="50" y="8" width="6" height="104" fill="#4b60a8"/>
-    <rect x="66" y="8" width="6" height="104" fill="#4b60a8"/>
-    <rect x="82" y="8" width="6" height="104" fill="#4b60a8"/>
-    <rect x="98" y="8" width="6" height="104" fill="#4b60a8"/>
-  </g>
+  <rect x="8.75" y="8.75" width="110.5" height="102.5" rx="15.25" fill="none" stroke="#4c5c85" stroke-width="1.2" opacity="0.45"/>
 
   <!-- Inner terminal screen -->
   <rect x="14" y="14" width="100" height="92" rx="10" fill="url(#screen)"/>
@@ -52,50 +58,44 @@
   <circle cx="34" cy="24" r="2.6" fill="#fde68a"/>
   <circle cx="43" cy="24" r="2.6" fill="#8ce99a"/>
 
-  <!-- Prompt chevron and cozy mint underscore cursor with clear breathing room -->
-  <path d="M24 46 L38.5 57.5 L24 69" fill="none" stroke="#f7f3e3" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/>
-  <rect x="41" y="66" width="13.5" height="6" rx="3" fill="#8ce99a"/>
+  <!-- Prompt chevron -->
+  <path d="M24.5 52 L41.5 65 L24.5 78" fill="none" stroke="#f7f3e3" stroke-width="7.2" stroke-linecap="round" stroke-linejoin="round"/>
 
-  <!-- Sleepy crescent moon in top-right -->
-  <path d="M98 20.5 A6.8 6.8 0 1 0 106 28 A5.2 5.2 0 1 1 98 20.5 Z" fill="#fde68a"/>
-
-  <!-- Wooden pytty (sauna bucket) -->
+  <!-- Wooden Finnish sauna kiulu (pytty) with tall handle, water, and slim dark hoops -->
   <g>
-    <ellipse cx="82.5" cy="103" rx="17" ry="3" fill="#060911" opacity="0.75"/>
-    <!-- Bucket body -->
-    <path d="M63 67 L102 67 L97.5 98.5 C97 101.8 90.5 104 82.5 104 C74.5 104 68 101.8 67.5 98.5 Z" fill="url(#wood)"/>
+    <ellipse cx="77.0" cy="100.8" rx="19.0" ry="3.4" fill="#060911" opacity="0.8"/>
+
+    <!-- Tall upright stave handle on right -->
+    <path d="M90.3 51 L93.0 28.6 C93.4 25.6 95.8 23.8 98.8 24.0 C101.8 24.2 103.8 26.6 103.5 29.6 L101.0 51 Z" fill="url(#handleWood)"/>
+    <ellipse cx="97.8" cy="33.4" rx="2.2" ry="3.8" transform="rotate(6.5 97.8 33.4)" fill="#0f1422"/>
+    <ellipse cx="97.8" cy="33.4" rx="2.2" ry="3.8" transform="rotate(6.5 97.8 33.4)" fill="none" stroke="#693b16" stroke-width="0.95" opacity="0.7"/>
+
+    <!-- Open rim & interior with water surface -->
+    <ellipse cx="77.0" cy="51" rx="24.0" ry="6.2" fill="#d99a59"/>
+    <ellipse cx="77.0" cy="51.2" rx="20.8" ry="4.2" fill="url(#woodInside)"/>
+    <g clip-path="url(#innerRimClip)">
+      <ellipse cx="77.0" cy="53.2" rx="19.8" ry="3.4" fill="url(#water)"/>
+      <path d="M65.5 52.3 Q73 51.3 80.5 52.3" fill="none" stroke="#bce3fa" stroke-width="1.2" stroke-linecap="round" opacity="0.75"/>
+    </g>
+
+    <!-- Bucket front body with matching elliptical top and bottom curvature -->
+    <path d="M53.0 51.0 A24.0 6.2 0 0 0 101.0 51.0 L95.2 95.5 A18.2 4.7 0 0 1 58.8 95.5 Z" fill="url(#wood)"/>
+
     <!-- Stave seams -->
-    <g clip-path="url(#bucketClip)" stroke="#693b16" stroke-width="1.5" opacity="0.55">
-      <line x1="71" y1="67" x2="72.5" y2="103"/>
-      <line x1="78.5" y1="67" x2="79.2" y2="104"/>
-      <line x1="86.5" y1="67" x2="85.8" y2="104"/>
-      <line x1="94" y1="67" x2="92.5" y2="103"/>
+    <g clip-path="url(#bucketFrontClip)" stroke="#693b16" stroke-width="1.5" opacity="0.45">
+      <line x1="62.6" y1="55" x2="64.8" y2="101.5"/>
+      <line x1="72.0" y1="56" x2="73.0" y2="102.6"/>
+      <line x1="82.0" y1="56" x2="81.0" y2="102.6"/>
+      <line x1="91.4" y1="55" x2="89.2" y2="101.5"/>
     </g>
-    <!-- Two steel hoops -->
-    <g clip-path="url(#bucketClip)">
-      <path d="M62 76 Q82.5 80.5 103 76 L103 80.2 Q82.5 84.7 62 80.2 Z" fill="url(#hoop)"/>
-      <path d="M65 90.5 Q82.5 94.5 100 90.5 L100 94.7 Q82.5 98.7 65 94.7 Z" fill="url(#hoop)"/>
-    </g>
-    <!-- Subtle shadow right under the nightcap cuff -->
-    <path d="M62.5 67 L102.5 67 L102.1 70.5 Q82.5 72.5 62.9 70.5 Z" fill="#4f2b0f" opacity="0.65"/>
-  </g>
 
-  <!-- Cozy red-and-cream striped pyjama nightcap (yomyssy) perched cleanly inside screen -->
-  <g>
-    <!-- Cap body: rich coral-red base with balanced cream pyjama stripes -->
-    <path d="M62 63 C62 46 75 37 88 38 C98 39 105 47 106 60 L106 63 Z" fill="#d94f43"/>
-    <g clip-path="url(#capClip)">
-      <path d="M58 50 L87 34 L90.5 40 L61.5 56 Z" fill="#f7f3e3"/>
-      <path d="M64 60 L96 42 L99.5 48 L67.5 66 Z" fill="#f7f3e3"/>
-      <path d="M77 67 L105 51 L108.5 57 L80.5 73 Z" fill="#f7f3e3"/>
+    <!-- Front rim highlight lip -->
+    <path d="M53.2 51.2 A23.8 6.15 0 0 0 100.8 51.2" fill="none" stroke="#eab87d" stroke-width="1.9" stroke-linecap="round"/>
+
+    <!-- Two slim graphite hoops matching the bucket's elliptical curvature -->
+    <g clip-path="url(#bucketFrontClip)">
+      <path d="M54.4 63.2 A22.6 5.84 0 0 0 99.6 63.2 L99.2 66.2 A22.2 5.73 0 0 1 54.8 66.2 Z" fill="url(#hoop)"/>
+      <path d="M56.9 82.2 A20.1 5.19 0 0 0 97.1 82.2 L96.7 85.2 A19.7 5.09 0 0 1 57.3 85.2 Z" fill="url(#hoop)"/>
     </g>
-    <!-- Subtle darker border along cap silhouette -->
-    <path d="M62 63 C62 46 75 37 88 38 C98 39 105 47 106 60 L106 63 Z" fill="none" stroke="#a63329" stroke-width="1" opacity="0.4"/>
-    <!-- Fluffy cream cuff/brim -->
-    <rect x="60" y="60.5" width="45" height="8.5" rx="4.25" fill="#f7f3e3"/>
-    <rect x="60" y="65.5" width="45" height="3.5" rx="1.75" fill="#e2dac0"/>
-    <!-- Warm cream/gold pom-pom inside screen boundary -->
-    <circle cx="105.5" cy="59.5" r="5.6" fill="#fde68a"/>
-    <circle cx="103.9" cy="57.7" r="1.8" fill="#fef9c3"/>
   </g>
 </svg>

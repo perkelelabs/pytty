@@ -15,9 +15,9 @@ use pytty_core::config::{ProblemBanner, ProblemFix};
 use pytty_core::window_placement::{PlaceReport, WindowPlace};
 use pytty_core::workspace::WindowState;
 use pytty_core::{
-    Action, Appearance, KeyAction, LayoutNode, LayoutNodeKind, MenuBarMode, PaneId, SearchCase,
-    SearchQuery, SearchStatus, SpaceId, SpaceSnapshot, TabId, TabMoveState, TabSnapshot,
-    Unavailable, WindowId, WindowSpaces, Workspace,
+    Action, Appearance, Direction, KeyAction, LayoutNode, LayoutNodeKind, MenuBarMode, PaneId,
+    SearchCase, SearchQuery, SearchStatus, SpaceId, SpaceSnapshot, TabId, TabMoveState,
+    TabSnapshot, Unavailable, WindowId, WindowSpaces, Workspace,
 };
 
 use super::app::{PyTTYApplication, with_ws};
@@ -28,7 +28,9 @@ use super::notice_rows::{NoticeRows, RowActions};
 use super::pane::PaneView;
 use super::pane_status::{self, StatusMark};
 use super::pinned::PinnedSplit;
-use super::sidebar::{Sidebar, SpaceDrop, SpaceDropTarget};
+use super::sidebar::{
+    Sidebar, SpaceDrop, SpaceDropTarget, dragged_tab, drop_tab_on_pane, move_tab_to_space_async,
+};
 use super::split::{GAP, allocation};
 use super::swipe_overlay::{PaneVisual, SwipeOverlay, TabVisual};
 use super::tab::TabContent;
@@ -88,6 +90,8 @@ mod imp {
         /// The submenu "Move to Space" of the tab context menu of all tab views. It gets
         /// its items when the menu opens (`fill_move_to_space`).
         pub move_to_space: OnceCell<gio::Menu>,
+        /// The submenu "Move to Split" of the tab context menu, filled with it.
+        pub move_to_split: OnceCell<gio::Menu>,
         /// The toasts of the tabs that move to another machine.
         pub moving: RefCell<HashMap<TabId, adw::Toast>>,
         /// The size of the session when the window was made, for the log at the map.
@@ -100,6 +104,8 @@ mod imp {
         pub swipe_tick: RefCell<Option<gtk::TickCallbackId>>,
         /// Per-session conversation mode choice (defaults to false on desktop).
         pub reading_choices: RefCell<HashMap<String, bool>>,
+        pub reading_choices_version: Cell<u64>,
+        pub last_reading_sync: Cell<Option<(Option<PaneId>, u64, u64)>>,
     }
 
     #[glib::object_subclass]
@@ -552,13 +558,6 @@ impl PyTTYWindow {
             .collect()
     }
 
-    /// The page of `tab`, in any space.
-    fn page_of(&self, tab: TabId) -> Option<adw::TabPage> {
-        self.all_pages()
-            .into_iter()
-            .find(|p| tab_of(p) == Some(tab))
-    }
-
     /// A new tab view for a space, with the handlers of the tab views.
     fn new_view(&self) -> adw::TabView {
         let view = adw::TabView::new();
@@ -574,7 +573,10 @@ impl PyTTYWindow {
 
     /// The context menu of a tab, with the shortcuts of the config.
     fn tab_menu(&self) -> gio::Menu {
-        menus::tab_context(self.imp().move_to_space.get_or_init(gio::Menu::new))
+        menus::tab_context(
+            self.imp().move_to_space.get_or_init(gio::Menu::new),
+            self.imp().move_to_split.get_or_init(gio::Menu::new),
+        )
     }
 
     /// The tab view of `space`.
@@ -732,13 +734,14 @@ impl PyTTYWindow {
         for view in &spare {
             view.detach();
         }
-        let tabs = self.tab_contents();
         let mut lost_panes = Vec::new();
-        for tab in &tabs {
-            for pane in &snapshot.pinned {
-                if let Some(view) = tab.take_pane(*pane) {
-                    lost_panes.push(tab.tab());
-                    spare.push(view);
+        if !snapshot.pinned.is_empty() {
+            for tab in &self.tab_contents() {
+                for pane in &snapshot.pinned {
+                    if let Some(view) = tab.take_pane(*pane) {
+                        lost_panes.push(tab.tab());
+                        spare.push(view);
+                    }
                 }
             }
         }
@@ -747,11 +750,21 @@ impl PyTTYWindow {
         // A tab that moved to another space: its page closes, and the page in the view of
         // its new space gets its pane views. The view of a space that closed has such a
         // page too, when the only tab of the space moved; that view goes below.
+        // A tab that became a split of another tab is gone, but its panes are not.
         let moved = |page: &adw::TabPage| {
             let tab = tab_of(page);
-            all.spaces
+            let content = page.child().downcast::<TabContent>().ok();
+            let panes: Vec<PaneId> = content
                 .iter()
-                .any(|s| s.tabs.iter().any(|t| Some(t.id) == tab))
+                .flat_map(TabContent::terminals)
+                .filter_map(|terminal| terminal.pane())
+                .collect();
+            all.spaces.iter().flat_map(|s| &s.tabs).any(|t| {
+                Some(t.id) == tab
+                    || t.nodes.iter().any(
+                        |n| matches!(n.kind, LayoutNodeKind::Pane(pane) if panes.contains(&pane)),
+                    )
+            })
         };
         let closed: Vec<adw::TabView> = imp
             .views
@@ -780,6 +793,12 @@ impl PyTTYWindow {
             // The tab that moved goes first: the loop below would move each tab that it
             // passed instead, and the tab bar scrolls only to a selected tab that moves.
             let pages = pages_of(view);
+            let mut by_tab: HashMap<TabId, adw::TabPage> = HashMap::with_capacity(pages.len());
+            for page in &pages {
+                if let Some(id) = tab_of(page) {
+                    by_tab.insert(id, page.clone());
+                }
+            }
             let positions: Option<Vec<usize>> = space
                 .tabs
                 .iter()
@@ -794,14 +813,21 @@ impl PyTTYWindow {
                 }
             }
             for (index, tab) in space.tabs.iter().enumerate() {
-                let page = pages_of(view)
-                    .into_iter()
-                    .find(|p| tab_of(p) == Some(tab.id))
-                    .unwrap_or_else(|| view.insert(&TabContent::new(tab.id), index as i32));
+                let page = match by_tab.get(&tab.id) {
+                    Some(page) => page.clone(),
+                    None => {
+                        let page = view.insert(&TabContent::new(tab.id), index as i32);
+                        by_tab.insert(tab.id, page.clone());
+                        page
+                    }
+                };
                 if view.page_position(&page) != index as i32 {
                     view.reorder_page(&page, index as i32);
                 }
-                page.set_title(&tab.title);
+                let title = page_title(&tab.title, tab.favorite);
+                if page.title().as_str() != title {
+                    page.set_title(&title);
+                }
                 // A tab that gained or lost panes shows the status of the ones it has now.
                 if let Ok(content) = page.child().downcast::<TabContent>() {
                     let (own, _) = subtrees(tab, &snapshot.pinned);
@@ -812,11 +838,13 @@ impl PyTTYWindow {
                     }
                 }
             }
-            let selected = space.tabs.get(space.active_tab);
-            if let Some(page) =
-                selected.and_then(|t| pages_of(view).into_iter().find(|p| tab_of(p) == Some(t.id)))
+            if let Some(page) = space
+                .tabs
+                .get(space.active_tab)
+                .and_then(|t| by_tab.get(&t.id))
+                && view.selected_page().as_ref() != Some(page)
             {
-                view.set_selected_page(&page);
+                view.set_selected_page(page);
             }
         }
         if let Some(view) = views.get(all.active_space) {
@@ -854,7 +882,9 @@ impl PyTTYWindow {
             imp.view_stack.get().expect("built").remove(&view);
         }
         imp.syncing.set(false);
-        self.sync_titles();
+        if self.title().as_deref() != Some(active.title.as_str()) {
+            self.set_title(Some(&active.title));
+        }
         self.sync_toggles();
         self.refresh_sidebar();
         // The searched pane closed: the find panel closes too. It moved between a tab and the
@@ -870,8 +900,6 @@ impl PyTTYWindow {
             }
         }
         // Focus once new pane views are mapped; keep it in the find panel, composer, or read view.
-        self.sync_composer();
-        self.sync_reading();
         glib::idle_add_local_once(glib::clone!(
             #[weak(rename_to = win)]
             self,
@@ -910,6 +938,65 @@ impl PyTTYWindow {
         }
     }
 
+    /// Resolves `pane`'s `TabContent` and enclosing `AdwTabPage` (if not pinned) in O(1)
+    /// via GTK ancestor lookup instead of scanning every tab page.
+    fn content_and_page_of(&self, pane: PaneId) -> Option<(TabContent, Option<adw::TabPage>)> {
+        let term = PyTTYApplication::get()?.terminal(pane)?;
+        if term.root().and_downcast::<Self>().as_ref() != Some(self) {
+            return None;
+        }
+        let content = term
+            .ancestor(TabContent::static_type())
+            .and_downcast::<TabContent>()?;
+        let page = content
+            .tab()
+            .and_then(|_| content.ancestor(adw::TabView::static_type()))
+            .and_downcast::<adw::TabView>()
+            .map(|view| view.page(&content));
+        Some((content, page))
+    }
+
+    /// Updates `pane`'s title bar, its tab page title, and (if active) the window title
+    /// without scanning all tabs or panes.
+    pub fn sync_pane_title(&self, pane: PaneId) {
+        let Some((content, page)) = self.content_and_page_of(pane) else {
+            return;
+        };
+        content.refresh_title(pane);
+        let Some(tab_id) = content.tab() else {
+            return;
+        };
+        let tab_info = self.id().and_then(|id| {
+            with_ws(|ws| {
+                if let Some(snapshot) = ws.snapshot(id)
+                    && let Some(tab) = snapshot.tabs.iter().find(|t| t.id == tab_id)
+                {
+                    let is_active =
+                        snapshot.tabs.get(snapshot.active_tab).map(|t| t.id) == Some(tab_id);
+                    return Some((tab.title.clone(), tab.favorite, is_active));
+                }
+                let spaces = ws.spaces(id)?;
+                for space in &spaces.spaces {
+                    if let Some(tab) = space.tabs.iter().find(|t| t.id == tab_id) {
+                        return Some((tab.title.clone(), tab.favorite, false));
+                    }
+                }
+                None
+            })
+        });
+        if let Some((title, favorite, is_active)) = tab_info {
+            let shown = page_title(&title, favorite);
+            if let Some(page) = page
+                && page.title().as_str() != shown
+            {
+                page.set_title(&shown);
+            }
+            if is_active && self.title().as_deref() != Some(title.as_str()) {
+                self.set_title(Some(&title));
+            }
+        }
+    }
+
     /// Tab titles follow the focused pane's terminal title (or a user-set title); pane title
     /// bars show their own pane's.
     pub fn sync_titles(&self) {
@@ -922,12 +1009,23 @@ impl PyTTYWindow {
         if let Some(group) = self.pinned_split().group() {
             group.refresh_titles();
         }
-        for tab in &snapshot.tabs {
-            if let Some(page) = self.page_of(tab.id) {
-                page.set_title(&tab.title);
+        let mut by_tab: HashMap<TabId, adw::TabPage> = HashMap::new();
+        for page in self.all_pages() {
+            if let Some(id) = tab_of(&page) {
+                by_tab.insert(id, page);
             }
         }
-        if let Some(active) = snapshot.tabs.get(snapshot.active_tab) {
+        for tab in &snapshot.tabs {
+            let title = page_title(&tab.title, tab.favorite);
+            if let Some(page) = by_tab.get(&tab.id)
+                && page.title().as_str() != title
+            {
+                page.set_title(&title);
+            }
+        }
+        if let Some(active) = snapshot.tabs.get(snapshot.active_tab)
+            && self.title().as_deref() != Some(active.title.as_str())
+        {
             self.set_title(Some(&active.title));
         }
     }
@@ -936,14 +1034,7 @@ impl PyTTYWindow {
     /// in view), so it marks none. The sidebar shows it at the end of the pump: a status
     /// changes `agent_panes_revision`.
     pub fn refresh_pane_status(&self, pane: PaneId) {
-        // In all spaces: the tab of a hidden space shows the status when its space comes back.
-        let page = self.all_pages().into_iter().find(|p| {
-            p.child()
-                .downcast::<TabContent>()
-                .ok()
-                .is_some_and(|c| c.terminal(pane).is_some())
-        });
-        if let Some(page) = page {
+        if let Some((_, Some(page))) = self.content_and_page_of(pane) {
             self.refresh_page_status(&page);
         }
     }
@@ -954,18 +1045,17 @@ impl PyTTYWindow {
         let Ok(content) = page.child().downcast::<TabContent>() else {
             return;
         };
-        let panes: Vec<PaneId> = content
-            .terminals()
-            .iter()
-            .filter_map(TerminalWidget::pane)
-            .collect();
+        let panes: Vec<PaneId> = content.pane_ids();
         let mark = with_ws(|ws| pane_status::most_urgent(ws, &panes));
+        let needs_attention =
+            mark.as_ref().is_some_and(StatusMark::needs_attention) && !page.is_selected();
+        if !content.update_status_mark(mark.clone(), needs_attention) {
+            return;
+        }
         page.set_loading(false);
         page.set_indicator_icon(mark.as_ref().map(|m| gio::ThemedIcon::new(m.icon)).as_ref());
         page.set_indicator_tooltip(mark.as_ref().map_or("", |m| m.tooltip.as_str()));
-        page.set_needs_attention(
-            mark.as_ref().is_some_and(StatusMark::needs_attention) && !page.is_selected(),
-        );
+        page.set_needs_attention(needs_attention);
     }
 
     /// The row at the top: window controls, buttons, and the tabs.
@@ -1046,7 +1136,8 @@ impl PyTTYWindow {
 
     /// Prepares the tab context menu for tab `number` (from 1) of the space on screen, as a
     /// right click on it does, and with `item` runs the item of "Move to Space" with this
-    /// label (debug scripts). `false` when there is no such tab or enabled item.
+    /// label, or with `split right|below <n>` item `n` of "Move to Split" (debug
+    /// scripts). `false` when there is no such tab or enabled item.
     pub fn debug_tab_menu(&self, number: usize, item: Option<&str>) -> bool {
         let Some(page) = number
             .checked_sub(1)
@@ -1058,8 +1149,22 @@ impl PyTTYWindow {
         self.imp().menu_page.replace(Some(page));
         let done = match item {
             Some(label) => {
-                let menu = self.imp().move_to_space.get_or_init(gio::Menu::new);
-                super::sidebar::activate_item(self, menu.upcast_ref(), label)
+                let imp = self.imp();
+                let words: Vec<&str> = label.split(' ').collect();
+                if let ["split", side @ ("right" | "below"), item] = words[..] {
+                    let menu = imp.move_to_split.get_or_init(gio::Menu::new);
+                    let tabs = menu.item_link(i32::from(side == "below"), gio::MENU_LINK_SUBMENU);
+                    let target = tabs.zip(item.parse::<i32>().ok()).and_then(|(tabs, item)| {
+                        tabs.item_attribute_value(item - 1, gio::MENU_ATTRIBUTE_TARGET, None)
+                    });
+                    target.is_some_and(|target| {
+                        let action = format!("win.{}", menus::TAB_TO_SPLIT);
+                        WidgetExt::activate_action(self, &action, Some(&target)).is_ok()
+                    })
+                } else {
+                    let menu = imp.move_to_space.get_or_init(gio::Menu::new);
+                    super::sidebar::activate_item(self, menu.upcast_ref(), label)
+                }
             }
             None => true,
         };
@@ -1379,9 +1484,7 @@ impl PyTTYWindow {
     }
 
     pub fn notify_read_screen(&self, pane: PaneId) {
-        if let Some(content) = self.content_of(pane) {
-            content.notify_read_screen(pane);
-        }
+        super::read_view::notify_screen(pane);
     }
 
     fn reading_key(pane: PaneId) -> String {
@@ -1417,14 +1520,28 @@ impl PyTTYWindow {
 
     pub fn set_reading_for(&self, pane: PaneId, enabled: bool) {
         let key = Self::reading_key(pane);
-        self.imp().reading_choices.borrow_mut().insert(key, enabled);
+        let imp = self.imp();
+        imp.reading_choices.borrow_mut().insert(key, enabled);
+        imp.reading_choices_version
+            .set(imp.reading_choices_version.get().wrapping_add(1));
         self.sync_reading();
         self.focus_terminal();
     }
 
     pub fn sync_reading(&self) {
         let focused = self.focused_pane();
+        let agent_rev = with_ws(|ws| ws.agent_panes_revision());
+        let choices_ver = self.imp().reading_choices_version.get();
+        let sync_key = (focused, agent_rev, choices_ver);
+        if self.imp().last_reading_sync.get() == Some(sync_key) {
+            return;
+        }
+        self.imp().last_reading_sync.set(Some(sync_key));
+
         let focused_agent = focused.and_then(Self::readable_agent);
+        if focused_agent.is_some() {
+            super::read_view::schedule_prewarm();
+        }
         let top_row = self.top_row();
         if let Some(pane) = focused
             && focused_agent.is_some()
@@ -1445,6 +1562,9 @@ impl PyTTYWindow {
             top_row.read_button.set_active(false);
         }
 
+        if self.imp().reading_choices.borrow().is_empty() && !super::read_view::has_open_views() {
+            return;
+        }
         let choices = self.imp().reading_choices.borrow().clone();
         let mut contents = self.tab_contents();
         if let Some(group) = self.pinned_split().group() {
@@ -1644,6 +1764,7 @@ impl PyTTYWindow {
         self.set_content(Some(&overview));
         self.track_tab_drags(&overview, &top_row.tab_bar);
         self.setup_single_tab_drag(&top_row.tab_bar, &view_stack);
+        self.setup_tab_drop(&view_stack);
         Self::show_selected_tab(&top_row.tab_bar);
 
         // Shortcuts while focus is outside a terminal (buttons and tabs of the top row, text
@@ -1831,7 +1952,9 @@ impl PyTTYWindow {
                 if view.is_transferring_page() {
                     win.set_tab_dragging(true);
                     // A drop on a space row of an earlier drag that did not land.
-                    if let Some(app) = PyTTYApplication::get() {
+                    if let Some(app) = PyTTYApplication::get()
+                        && !app.space_drop().is_some_and(|drop| drop.transfer)
+                    {
                         app.set_space_drop(None);
                     }
                     // Reconcile selection and any layout updates once the transfer ends,
@@ -2956,6 +3079,55 @@ impl PyTTYWindow {
         view_stack.add_controller(view_drop);
     }
 
+    /// A tab dragged from a tab bar becomes a split of the pane that it drops on. The target is
+    /// on the stack of the tab views: during a transfer libadwaita gives the pointer to no child
+    /// of a tab view, so a pane cannot take the page itself.
+    fn setup_tab_drop(&self, view_stack: &gtk::Stack) {
+        let drop = gtk::DropTarget::new(adw::TabPage::static_type(), gdk::DragAction::MOVE);
+        // Before the drop target of libadwaita on the tab view, which opens a new window.
+        drop.set_propagation_phase(gtk::PropagationPhase::Capture);
+        // The value of a local drag is there during the motion, so the window can ask the core.
+        drop.set_preload(true);
+        let side_at = glib::clone!(
+            #[weak(rename_to = win)]
+            self,
+            #[weak]
+            view_stack,
+            #[upgrade_or]
+            None,
+            move |at: Option<(TabId, f64, f64)>| {
+                let page = win.tab_view().selected_page()?;
+                let content = page.child().downcast::<TabContent>().ok()?;
+                content.drop_at(at, view_stack.upcast_ref())
+            }
+        );
+        let hover = side_at.clone();
+        drop.connect_motion(move |target, x, y| {
+            let tab = target.value().as_ref().and_then(dragged_tab);
+            match hover(tab.map(|tab| (tab, x, y))) {
+                Some(_) => gdk::DragAction::MOVE,
+                None => gdk::DragAction::empty(),
+            }
+        });
+        let leave = side_at.clone();
+        drop.connect_leave(move |_| {
+            leave(None);
+        });
+        drop.connect_drop(move |_, value, x, y| {
+            let Some(tab) = dragged_tab(value) else {
+                return false;
+            };
+            let to = side_at(Some((tab, x, y)));
+            side_at(None);
+            if let Some((pane, side)) = to {
+                drop_tab_on_pane(value, tab, pane, side);
+            }
+            // Also a drop that no pane takes: libadwaita then opens a new window.
+            true
+        });
+        view_stack.add_controller(drop);
+    }
+
     /// Scrolls the tab bar to the selected tab each time the bar comes on screen. libadwaita
     /// scrolls to each tab that opens, but not to a tab that is selected before it has a place
     /// in the bar: a restored window would show its last tab.
@@ -3038,6 +3210,9 @@ impl PyTTYWindow {
                 }
                 Some(SpaceDropTarget::Tab(target_tab)) => {
                     with_ws(|ws| ws.reorder_tab_to_tab(tab, target_tab));
+                }
+                Some(SpaceDropTarget::Pane(target, side)) => {
+                    with_ws(|ws| ws.merge_tab(tab, target, side));
                 }
                 None => {}
             },
@@ -3197,31 +3372,38 @@ impl PyTTYWindow {
         ) else {
             return;
         };
-        let machines = with_ws(|ws| machine_moves(ws, id, tab));
-        let (spaces, reason) = with_ws(|ws| {
-            let all = ws.spaces(id)?;
-            let has_tab = |space: &&SpaceSnapshot| space.tabs.iter().any(|t| t.id == tab);
-            let here = all.spaces.iter().find(has_tab)?;
-            let others: Vec<(String, u64)> = all
-                .spaces
-                .iter()
-                .filter(|space| space.id != here.id && space.machine == here.machine)
-                .map(|space| (format!("{} {}", space.number, space.name), space.id.get()))
-                .collect();
-            // With one space, the reason of Move Tab to Space 2: the window needs a second
-            // space, or cannot have one (the hotkey window).
-            let reason = match others.first() {
-                Some(&(_, space)) => {
-                    ws.move_tab_to_space_unavailable(tab, SpaceId::from_raw(space))
-                }
-                None => ws.action_info(Action::MoveTabToSpace(2), pane).unavailable,
-            };
-            Some((others, reason.map(|r| r.to_string())))
-        })
-        .unwrap_or_default();
+        let ((spaces, reason), machines) =
+            with_ws(|ws| (space_moves(ws, id, tab, pane), machine_moves(ws, id, tab)));
         let menu = self.imp().move_to_space.get_or_init(gio::Menu::new);
-        menus::fill_move_to_space(menu, &spaces, reason.as_deref());
-        menus::append_machine_moves(menu, &machines);
+        menus::fill_move_to_space(menu, &spaces, reason.as_deref(), None);
+        menus::append_machine_moves(menu, &machines, None);
+        let menu = self.imp().move_to_split.get_or_init(gio::Menu::new);
+        menus::fill_move_to_split(menu, tab.get(), &with_ws(|ws| split_moves(ws, id, tab)));
+    }
+
+    /// The context menu of the row of `pane`, in `tab`, of the agents list of this window. The
+    /// tab can be in another window: it moves to a space or a machine of this one, as a drag
+    /// of the row does.
+    pub fn agent_menu(&self, tab: TabId, pane: PaneId) -> Option<gio::Menu> {
+        let id = self.id()?;
+        let ((spaces, reason), machines, favorite, splits) = with_ws(|ws| {
+            let spaces = space_moves(ws, id, tab, pane);
+            let splits = split_moves(ws, id, tab);
+            (
+                spaces,
+                machine_moves(ws, id, tab),
+                ws.is_tab_favorite(tab),
+                splits,
+            )
+        });
+        Some(menus::agent_context(
+            tab.get(),
+            favorite,
+            &spaces,
+            reason.as_deref(),
+            &machines,
+            &splits,
+        ))
     }
 
     /// The tab of the open tab context menu (else of the selected page) goes to `machine`.
@@ -3415,6 +3597,23 @@ impl PyTTYWindow {
                     }
                 })
                 .build(),
+            Entry::builder("tab-favorite")
+                .activate(|win: &Self, _, _| {
+                    let page = win.imp().menu_page.borrow().clone();
+                    let page = page.or_else(|| win.tab_view().selected_page());
+                    if let Some(tab) = page.as_ref().and_then(tab_of) {
+                        with_ws(|ws| ws.set_tab_favorite(tab, !ws.is_tab_favorite(tab)));
+                    }
+                })
+                .build(),
+            Entry::builder(menus::AGENT_FAVORITE)
+                .parameter_type(Some(glib::VariantTy::UINT64))
+                .activate(|_: &Self, _, param| {
+                    if let Some(tab) = param.and_then(|p| p.get::<u64>()).map(TabId::from_raw) {
+                        with_ws(|ws| ws.set_tab_favorite(tab, !ws.is_tab_favorite(tab)));
+                    }
+                })
+                .build(),
             Entry::builder("tab-rename")
                 .activate(|win: &Self, _, _| {
                     let page = win
@@ -3471,6 +3670,46 @@ impl PyTTYWindow {
                         let machine = Some(machine).filter(|m| !m.is_empty());
                         let space = (space != 0).then(|| SpaceId::from_raw(space));
                         win.move_menu_tab_to_machine(machine, space);
+                    }
+                })
+                .build(),
+            // The items of "Move to Split" of a tab and of a row of the agents list.
+            Entry::builder(menus::TAB_TO_SPLIT)
+                .parameter_type(Some(&<(u64, u64, bool)>::static_variant_type()))
+                .activate(|_: &Self, _, param| {
+                    let target = param.and_then(|p| p.get::<(u64, u64, bool)>());
+                    if let Some((tab, pane, below)) = target {
+                        let side = if below {
+                            Direction::Down
+                        } else {
+                            Direction::Right
+                        };
+                        let (tab, pane) = (TabId::from_raw(tab), PaneId::from_raw(pane));
+                        if with_ws(|ws| ws.merge_tab(tab, pane, side))
+                            && let Some(app) = PyTTYApplication::get()
+                        {
+                            app.pump();
+                        }
+                    }
+                })
+                .build(),
+            // The items of the context menu of a row of the agents list.
+            Entry::builder(menus::AGENT_TO_SPACE)
+                .parameter_type(Some(&<(u64, u64)>::static_variant_type()))
+                .activate(|_: &Self, _, param| {
+                    if let Some((tab, space)) = param.and_then(|p| p.get::<(u64, u64)>()) {
+                        move_tab_to_space_async(TabId::from_raw(tab), SpaceId::from_raw(space));
+                    }
+                })
+                .build(),
+            Entry::builder(menus::AGENT_TO_MACHINE)
+                .parameter_type(Some(&<(u64, String, u64)>::static_variant_type()))
+                .activate(|win: &Self, _, param| {
+                    let target = param.and_then(|p| p.get::<(u64, String, u64)>());
+                    if let Some((tab, machine, space)) = target {
+                        let machine = Some(machine).filter(|m| !m.is_empty());
+                        let space = (space != 0).then(|| SpaceId::from_raw(space));
+                        win.move_tab_to_machine(TabId::from_raw(tab), machine, space);
                     }
                 })
                 .build(),
@@ -3631,6 +3870,12 @@ fn pages_of(view: &adw::TabView) -> Vec<adw::TabPage> {
         .collect()
 }
 
+/// The title of a tab with the star of a favorite.
+pub fn page_title(title: &str, favorite: bool) -> String {
+    let star = if favorite { "\u{2605} " } else { "" };
+    format!("{star}{title}")
+}
+
 fn tab_of(page: &adw::TabPage) -> Option<TabId> {
     page.child().downcast::<TabContent>().ok()?.tab()
 }
@@ -3657,14 +3902,67 @@ fn start_tab_move(tab: TabId, window: WindowId, machine: Option<&str>, space: Op
     }
 }
 
-/// The other machines in "Move to Space" for `tab`, with their spaces. A machine with no space
-/// that has the name of the space of the tab also has an item that makes one.
-fn machine_moves(ws: &Workspace, window: WindowId, tab: TabId) -> Vec<menus::MachineMoves> {
-    let Some(all) = ws.spaces(window) else {
-        return Vec::new();
+/// The space of `tab`, in the window of the tab.
+fn space_with_tab(ws: &Workspace, tab: TabId) -> Option<SpaceSnapshot> {
+    let (window, id) = ws.space_of_tab(tab)?;
+    let spaces = ws.spaces(window)?.spaces;
+    spaces.into_iter().find(|space| space.id == id)
+}
+
+/// The other spaces of `window` on the machine of `tab` (the labels and the ids), and the
+/// reason why the tab, with `pane` in it, cannot move there.
+fn space_moves(
+    ws: &Workspace,
+    window: WindowId,
+    tab: TabId,
+    pane: PaneId,
+) -> (Vec<(String, u64)>, Option<String>) {
+    let (Some(all), Some(here)) = (ws.spaces(window), space_with_tab(ws, tab)) else {
+        return Default::default();
     };
-    let has_tab = |space: &&SpaceSnapshot| space.tabs.iter().any(|t| t.id == tab);
-    let Some(here) = all.spaces.iter().find(has_tab) else {
+    let others: Vec<(String, u64)> = all
+        .spaces
+        .iter()
+        .filter(|space| space.id != here.id && space.machine == here.machine)
+        .map(|space| (format!("{} {}", space.number, space.name), space.id.get()))
+        .collect();
+    let reason = match others.first() {
+        Some(&(_, space)) => ws.move_tab_to_space_unavailable(tab, SpaceId::from_raw(space)),
+        // With one space, the reason of Move Tab to Space 2: the window needs a second space,
+        // or cannot have one (the hotkey window). A tab of another window can have no reason
+        // there: then this window shows only spaces of other machines.
+        None => ws
+            .action_info(Action::MoveTabToSpace(2), pane)
+            .unavailable
+            .or(Some(Unavailable::OtherMachine)),
+    };
+    (others, reason.map(|r| r.to_string()))
+}
+
+/// The tabs on screen in `window` that `tab` can become a split of: the label and the pane
+/// that it goes next to, the focused one of the tab.
+fn split_moves(ws: &Workspace, window: WindowId, tab: TabId) -> Vec<(String, u64)> {
+    let tabs = ws.snapshot(window).map(|w| w.tabs).unwrap_or_default();
+    tabs.iter()
+        .enumerate()
+        .filter_map(|(index, other)| {
+            // The focused pane can be the pinned one, which takes no pane next to it.
+            let mut panes = other.nodes.iter().filter_map(|node| match node.kind {
+                LayoutNodeKind::Pane(pane) => Some(pane),
+                LayoutNodeKind::Split { .. } => None,
+            });
+            let pane = Some(other.focused)
+                .filter(|&pane| ws.can_merge_tab(tab, pane))
+                .or_else(|| panes.find(|&pane| ws.can_merge_tab(tab, pane)))?;
+            Some((format!("{} {}", index + 1, other.title), pane.get()))
+        })
+        .collect()
+}
+
+/// The other machines in "Move to Space" for `tab`, with their spaces in `window`. A machine
+/// with no space that has the name of the space of the tab also has an item that makes one.
+fn machine_moves(ws: &Workspace, window: WindowId, tab: TabId) -> Vec<menus::MachineMoves> {
+    let (Some(all), Some(here)) = (ws.spaces(window), space_with_tab(ws, tab)) else {
         return Vec::new();
     };
     let others = ws.machines(window).into_iter();
@@ -3701,10 +3999,14 @@ fn machine_moves(ws: &Workspace, window: WindowId, tab: TabId) -> Vec<menus::Mac
 /// at position 0 (`detach_into_new_window` in `adw-tab-box.c`, the same from 1.5 to 1.9).
 /// Check this hook when the libadwaita of the Flatpak runtime changes.
 fn drop_view(app: &PyTTYApplication, source: &adw::TabView, drop: SpaceDrop) -> adw::TabView {
+    if let Some(SpaceDropTarget::Pane(..)) = drop.to {
+        return source.clone();
+    }
     let target = drop.to.and_then(|to| {
         let (window, space) = match to {
             SpaceDropTarget::Space(space) => (with_ws(|ws| ws.window_of_space(space))?, space),
             SpaceDropTarget::Tab(target_tab) => with_ws(|ws| ws.space_of_tab(target_tab))?,
+            SpaceDropTarget::Pane(..) => return None,
         };
         app.window(window)?.view_of_space(space)
     });
@@ -3841,6 +4143,8 @@ pub(super) fn transfer_single_tab_to_target(
         SpaceDropTarget::Tab(target_tab) => {
             with_ws(|ws| ws.can_reorder_tab_to_tab(tab, target_tab))
         }
+        // No page moves for a split: the core moves the panes.
+        SpaceDropTarget::Pane(..) => false,
     };
     if !allowed {
         return;
@@ -3860,8 +4164,11 @@ pub(super) fn transfer_single_tab_to_target(
     app.set_space_drop(Some(SpaceDrop {
         page: page.clone(),
         to: Some(target),
+        transfer: true,
     }));
     source_view.transfer_page(&page, &dest_view, dest_view.n_pages());
+    // The page landed (`on_page_attached`), which takes the drop.
+    app.set_space_drop(None);
 }
 
 /// Drains workspace events on the next main-loop turn (from inside view signal handlers).

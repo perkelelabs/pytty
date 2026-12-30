@@ -12,8 +12,8 @@
 //! Flatpak each question is a call to the host agent with no time limit (ADR 0019, ADR 0021).
 
 use std::cmp::Reverse;
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
@@ -158,15 +158,18 @@ pub struct AgentPaneRow {
     pub space: Option<SpaceId>,
     /// The tab of the pane; `None` for a pinned pane, which shows in every tab of its window.
     pub tab: Option<TabId>,
+    /// The tab is a favorite of the user.
+    pub favorite: bool,
     /// The location or tab label of the row. In the `spaces` order (and in `priority` with
     /// one space in the current window) it is `<tab number> <tab name>` (the user-set tab
-    /// title or the directory basename; or the title alone without a directory), or the title
-    /// of a pinned pane in `spaces`. In `priority` with a separate task title and a single
-    /// space in the current window, it uses `Tab <tab number>` when `<tab name>` repeats the
-    /// agent program name. In `priority` with two or more spaces or another window, it uses a
-    /// compact location: `<space> <tab number>` or `Pinned` in the current window, with
-    /// `Win <N> - ` before it for another normal window (`Win <N> - Tab <tab number>` when
-    /// that window has one space) and `Hotkey Window - ` for the hotkey window.
+    /// title or the directory basename), `Tab <tab number>` when the pane has a program title
+    /// but no directory, or the title of a pinned pane in `spaces`. In `priority` with a
+    /// separate task title and a single space in the current window, it uses
+    /// `Tab <tab number>` also when `<tab name>` repeats the agent program name. In
+    /// `priority` with two or more spaces or another window, it uses a compact location:
+    /// `<space> <tab number>` or `Pinned` in the current window, with `Win <N> - ` before it
+    /// for another normal window (`Win <N> - Tab <tab number>` when that window has one
+    /// space) and `Hotkey Window - ` for the hotkey window.
     pub heading: String,
     /// The optional task title of the row: the program title of the pane when it adds
     /// information beyond the agent program name (empty titles, the agent program name, and
@@ -251,6 +254,15 @@ fn group_title(space: Option<&str>, window: Option<usize>, hotkey: bool) -> Stri
         .flatten()
         .collect();
     parts.join(" \u{b7} ")
+}
+
+/// The first line of a row that names its tab: `<tab number> <tab name>`, or
+/// `Tab <tab number>` without a name.
+fn tab_heading(number: &str, name: Option<&str>) -> String {
+    match name {
+        Some(name) => format!("{number} {name}"),
+        None => format!("Tab {number}"),
+    }
 }
 
 /// Whether a candidate task title adds no information beyond the agent program: empty,
@@ -371,6 +383,27 @@ struct Attention {
     since: u64,
 }
 
+/// State of a consecutive `first_agent` priority cycle.
+struct PriorityCycle {
+    /// Panes already visited in the current consecutive cycle pass.
+    visited: HashSet<PaneId>,
+    /// True when this cycle started with (or saw) at least one attention pane (`Blocked`,
+    /// `Error`, or `Done`). Once all attention panes clear, the cycle stops instead of
+    /// falling back to `Working`, `Idle`, or `Unknown` until reset.
+    triage_only: bool,
+    /// The window that holds the pane this cycle last focused, so the focus-loss event on
+    /// the old window during a cross-window jump does not reset the cycle.
+    window: WindowId,
+}
+
+/// The candidate picked by [`Workspace::first_agent_pick`] and how it updates the cycle.
+struct FirstAgentPick {
+    pane: PaneId,
+    triage_only: bool,
+    wrapped: bool,
+    current_in_candidates: bool,
+}
+
 /// The program names of the panes, the worker that reads them, and the work in the panes.
 #[derive(Default)]
 pub(super) struct AgentPanes {
@@ -386,14 +419,23 @@ pub(super) struct AgentPanes {
     /// until its program works again or the focus leaves it
     /// ([`Workspace::release_first_agent`]).
     held: Option<PaneId>,
+    /// Active consecutive `first_agent` cycle, cleared by any other user action.
+    cycle: Option<PriorityCycle>,
     /// Counts the changes of the list ([`Workspace::agent_panes_revision`]).
     revision: u64,
     watcher: Option<Watcher>,
+    /// Pane count as last synced to `watcher` (catches unhooked park/unpark mutations).
+    synced_pane_count: usize,
     /// The worker thread did not start: the list has only the panes that report a state.
     no_thread: bool,
 }
 
 impl AgentPanes {
+    /// The window that holds the pane the active `first_agent` cycle last focused.
+    pub(super) fn cycle_window(&self) -> Option<WindowId> {
+        self.cycle.as_ref().map(|cycle| cycle.window)
+    }
+
     /// The config of the list changed.
     pub(super) fn config_changed(&mut self) {
         self.revision += 1;
@@ -541,31 +583,33 @@ impl Watcher {
         Ok(Self { shared })
     }
 
-    /// Give the worker the panes of the workspace and the panes to read at once (a new pane
-    /// is read at once), and take the program names that changed.
+    /// Give the worker the panes of the workspace (when `panes` is `Some`) and the panes
+    /// to read at once (a new pane is read at once), and take the program names that changed.
     fn sync(
         &self,
-        panes: impl Iterator<Item = (PaneId, Weak<Session>, bool)>,
+        panes: Option<Vec<(PaneId, Weak<Session>, bool)>>,
         asked: &[PaneId],
     ) -> Vec<(PaneId, Option<Vec<String>>)> {
         let mut inbox = self.shared.inbox.lock();
         let inbox = &mut *inbox;
-        let mut seen = Vec::new();
-        for (pane, session, prompts) in panes {
-            seen.push(pane);
-            match inbox.panes.entry(pane) {
-                Entry::Occupied(mut entry) => entry.get_mut().prompts = prompts,
-                Entry::Vacant(entry) => {
-                    entry.insert(Watched {
-                        session,
-                        prompts,
-                        posted: None,
-                    });
-                    inbox.asked.push(pane);
+        if let Some(panes) = panes {
+            let mut seen = HashSet::with_capacity(panes.len());
+            for (pane, session, prompts) in panes {
+                seen.insert(pane);
+                match inbox.panes.entry(pane) {
+                    Entry::Occupied(mut entry) => entry.get_mut().prompts = prompts,
+                    Entry::Vacant(entry) => {
+                        entry.insert(Watched {
+                            session,
+                            prompts,
+                            posted: None,
+                        });
+                        inbox.asked.push(pane);
+                    }
                 }
             }
+            inbox.panes.retain(|pane, _| seen.contains(pane));
         }
-        inbox.panes.retain(|pane, _| seen.contains(pane));
         inbox.asked.extend(
             asked
                 .iter()
@@ -765,31 +809,50 @@ impl Workspace {
                 if scope == AgentsScope::Space && at != w.layout.active_space_index() {
                     continue;
                 }
-                let space_name = self.full_name_of_space(&w.layout, at);
-                // The place names the space only when the window has two or more, or when it
-                // is on another machine. Rows that are all of the space on screen do not.
-                let names_space =
-                    scope != AgentsScope::Space && (spaces.len() > 1 || space.machine().is_some());
-                let name = names_space.then_some(space_name.as_str());
-                let shown_space = name.filter(|_| !hotkey);
+                let mut space_meta: Option<(String, bool)> = None;
                 let mut group = Group {
                     heading: AgentsHeading {
                         window: w.id,
                         space: Some(space.id()),
-                        title: group_title(Some(&space_name), number, hotkey),
+                        title: String::new(),
                     },
                     rows: Vec::new(),
                 };
                 for (index, tab) in space.tabs().iter().enumerate() {
-                    let tab_number = (index + 1).to_string();
-                    let tab_title = self.tab_title(tab);
-                    let numbered = format!("{tab_number} {tab_title}");
-                    let place = place_text(number, [name, Some(&numbered)]);
+                    let mut tab_meta: Option<(String, String)> = None;
                     for pane in tab.panes() {
                         let Some(agent) = self.agent_pane(pane) else {
                             continue;
                         };
-                        let (tab_name, raw_agent_title) = self.agent_tab_title(tab, pane);
+                        let (space_name, names_space) = match &mut space_meta {
+                            Some((sname, nspace)) => (sname.as_str(), *nspace),
+                            slot @ None => {
+                                let sname = self.full_name_of_space(&w.layout, at);
+                                // The place names the space only when the window has two or more,
+                                // or when it is on another machine. Rows that are all of the space
+                                // on screen do not.
+                                let nspace = scope != AgentsScope::Space
+                                    && (spaces.len() > 1 || space.machine().is_some());
+                                group.heading.title = group_title(Some(&sname), number, hotkey);
+                                let (s, n) = slot.insert((sname, nspace));
+                                (s.as_str(), *n)
+                            }
+                        };
+                        let name = names_space.then_some(space_name);
+                        let shown_space = name.filter(|_| !hotkey);
+                        let (tab_name, raw_agent_title, computed_tab_title) =
+                            self.agent_tab_parts(tab, pane, tab_meta.is_none());
+                        let (tab_number, place) = match &mut tab_meta {
+                            Some((num, place)) => (num.as_str(), place.as_str()),
+                            slot @ None => {
+                                let num = (index + 1).to_string();
+                                let ttitle = computed_tab_title.unwrap_or_default();
+                                let numbered = format!("{num} {ttitle}");
+                                let p = place_text(number, [name, Some(&numbered)]);
+                                let (n, p) = slot.insert((num, p));
+                                (n.as_str(), p.as_str())
+                            }
+                        };
                         let agent_title = raw_agent_title
                             .filter(|title| !is_redundant_agent_title(title, &agent.name));
                         let (line, title) = if priority {
@@ -797,66 +860,72 @@ impl Workspace {
                                 let heading = priority_location(
                                     window_prefix.as_deref(),
                                     shown_space,
-                                    &tab_number,
+                                    tab_number,
                                 );
                                 let title = agent_title.or_else(|| {
-                                    let matches_space = shown_space.is_some_and(|space| {
-                                        tab_name.trim().eq_ignore_ascii_case(space)
-                                    });
-                                    (!matches_space
-                                        && !is_redundant_agent_title(&tab_name, &agent.name))
-                                    .then_some(tab_name)
+                                    tab_name.filter(|name| {
+                                        !shown_space.is_some_and(|space| {
+                                            name.trim().eq_ignore_ascii_case(space)
+                                        }) && !is_redundant_agent_title(name, &agent.name)
+                                    })
                                 });
                                 (heading, title)
                             } else {
-                                let heading = if agent_title.is_some()
-                                    && is_redundant_agent_title(&tab_name, &agent.name)
-                                {
-                                    format!("Tab {tab_number}")
-                                } else {
-                                    format!("{tab_number} {tab_name}")
-                                };
-                                (heading, agent_title)
+                                let name = tab_name.filter(|name| {
+                                    agent_title.is_none()
+                                        || !is_redundant_agent_title(name, &agent.name)
+                                });
+                                (tab_heading(tab_number, name.as_deref()), agent_title)
                             }
                         } else {
-                            (format!("{tab_number} {tab_name}"), agent_title)
+                            (tab_heading(tab_number, tab_name.as_deref()), agent_title)
                         };
                         group.rows.push(AgentPaneRow {
                             pane,
                             window: w.id,
                             space: Some(space.id()),
                             tab: Some(tab.id()),
+                            favorite: tab.favorite,
                             heading: line,
                             title,
-                            place: place.clone(),
+                            place: place.to_owned(),
                             agent,
                         });
                     }
                 }
                 groups.push(group);
             }
-            let place = place_text(number, [None, Some("Pinned")]);
+            let mut pinned_meta: Option<(String, String)> = None;
             let mut pinned = Group {
                 heading: AgentsHeading {
                     window: w.id,
                     space: None,
-                    title: group_title(None, number, hotkey),
+                    title: String::new(),
                 },
                 rows: Vec::new(),
-            };
-            let pinned_heading = match &window_prefix {
-                Some(prefix) => format!("{prefix} - Pinned"),
-                None => "Pinned".to_owned(),
             };
             for pane in w.layout.pinned().into_iter().flat_map(Pinned::panes) {
                 let Some(agent) = self.agent_pane(pane) else {
                     continue;
                 };
+                let (place, pinned_heading) = match &mut pinned_meta {
+                    Some((p, h)) => (p.as_str(), h.as_str()),
+                    slot @ None => {
+                        let p = place_text(number, [None, Some("Pinned")]);
+                        let h = match &window_prefix {
+                            Some(prefix) => format!("{prefix} - Pinned"),
+                            None => "Pinned".to_owned(),
+                        };
+                        pinned.heading.title = group_title(None, number, hotkey);
+                        let (p, h) = slot.insert((p, h));
+                        (p.as_str(), h.as_str())
+                    }
+                };
                 let pane_title = self.pane_title(pane);
                 let (line, title) = if priority {
                     let title =
                         (!is_redundant_agent_title(&pane_title, &agent.name)).then_some(pane_title);
-                    (pinned_heading.clone(), title)
+                    (pinned_heading.to_owned(), title)
                 } else {
                     (pane_title, None)
                 };
@@ -865,9 +934,10 @@ impl Workspace {
                     window: w.id,
                     space: None,
                     tab: None,
+                    favorite: false,
                     heading: line,
                     title,
-                    place: place.clone(),
+                    place: place.to_owned(),
                     agent,
                 });
             }
@@ -998,24 +1068,61 @@ impl Workspace {
         cycle(&rows, current, forward)
     }
 
-    /// The pane where `first_agent` goes from `current`: the first row of the agents list of
-    /// its window in the `priority` order, also when the list shows the `spaces` order.
-    /// When the list is of the space on screen only, it looks in all windows: it is the way to
-    /// an agent that needs the user in a space or on a machine that does not show.
-    /// The held row has no effect here, so the action on it goes on to the next agent.
-    /// `None` when that is `current`.
+    /// The pane where `first_agent` goes from `current`: the next unvisited agent pane in
+    /// the `priority` order, also when the list shows the `spaces` order. When the list is of
+    /// the space on screen only, it looks in all windows: it is the way to an agent that
+    /// needs the user in a space or on a machine that does not show. The held row has no
+    /// effect here, so the action on it goes on to the next agent. While any pane needs
+    /// attention (or once a triage cycle started), candidates are limited to attention panes;
+    /// otherwise a fresh cycle includes all agent panes. `None` when no candidate other than
+    /// `current` exists.
     fn first_agent_pane(&self, current: PaneId) -> Option<PaneId> {
+        self.first_agent_pick(current).map(|pick| pick.pane)
+    }
+
+    /// Candidate selection for [`Workspace::first_agent_pane`] and
+    /// [`Workspace::go_to_first_agent_pane`].
+    fn first_agent_pick(&self, current: PaneId) -> Option<FirstAgentPick> {
         let window = self.window_of(current)?;
         let scope = match self.agents_scope() {
             AgentsScope::Space => AgentsScope::All,
             scope => scope,
         };
-        self.agent_groups(window, scope)
+        let mut rows: Vec<AgentPaneRow> = self
+            .agent_groups(window, scope)
             .into_iter()
             .flat_map(|group| group.rows)
-            .min_by_key(|row| self.priority_key(row))
-            .map(|row| row.pane)
-            .filter(|&pane| pane != current)
+            .collect();
+        rows.sort_by_key(|row| self.priority_key(row));
+        let triage_only = self
+            .agent_panes
+            .cycle
+            .as_ref()
+            .is_some_and(|c| c.triage_only)
+            || rows.iter().any(|r| r.agent.state.needs_attention());
+        if triage_only {
+            rows.retain(|r| r.agent.state.needs_attention());
+        }
+        if rows.iter().all(|r| r.pane == current) {
+            return None;
+        }
+        let current_in_candidates = rows.iter().any(|r| r.pane == current);
+        let (pane, wrapped) = match &self.agent_panes.cycle {
+            Some(cycle) => match rows
+                .iter()
+                .find(|r| r.pane != current && !cycle.visited.contains(&r.pane))
+            {
+                Some(row) => (row.pane, false),
+                None => (rows.iter().find(|r| r.pane != current)?.pane, true),
+            },
+            None => (rows.iter().find(|r| r.pane != current)?.pane, false),
+        };
+        Some(FirstAgentPick {
+            pane,
+            triage_only,
+            wrapped,
+            current_in_candidates,
+        })
     }
 
     /// The sort key of `row` in the `priority` order.
@@ -1031,21 +1138,69 @@ impl Workspace {
         }
     }
 
+    /// Reset the consecutive `first_agent` priority cycle and any held-prefix cycling state.
+    pub(super) fn end_first_agent_cycle(&mut self) {
+        self.agent_panes.cycle = None;
+        self.end_held_prefix_cycle();
+    }
+
     /// `first_agent`, `next_agent` or `previous_agent` on `current`. A pane in another window
     /// gets the focus as with `pytty focus --pane`: its window comes to the front
     /// ([`Workspace::activate_pane`]).
     pub(super) fn go_to_agent_pane(&mut self, action: Action, current: PaneId) -> bool {
-        let Some(pane) = self.agent_pane_for(action, current) else {
+        if action == Action::FirstAgent {
+            return self.go_to_first_agent_pane(current);
+        }
+        let Some(pane) = self.next_agent_pane(current, action == Action::NextAgent) else {
             return false;
         };
-        let went = if self.window_of(pane) == self.window_of(current) {
+        if self.window_of(pane) == self.window_of(current) {
             self.focus_pane(pane)
         } else {
             self.activate_pane(pane)
+        }
+    }
+
+    /// Perform `first_agent`, preserving and updating the consecutive priority cycle across
+    /// the internal focus or window activation.
+    fn go_to_first_agent_pane(&mut self, current: PaneId) -> bool {
+        let Some(pick) = self.first_agent_pick(current) else {
+            return false;
         };
-        if went && action == Action::FirstAgent {
+        let pane = pick.pane;
+        let target_window = self.window_of(pane);
+        let went = if target_window == self.window_of(current) {
+            self.focus_pane_inner(pane)
+        } else {
+            self.activate_pane_inner(pane)
+        };
+        if went {
             self.agent_panes.held = Some(pane);
             self.agent_panes.revision += 1;
+            if let Some(window) = target_window {
+                match &mut self.agent_panes.cycle {
+                    Some(cycle) => {
+                        cycle.triage_only |= pick.triage_only;
+                        cycle.window = window;
+                        if pick.wrapped {
+                            cycle.visited.clear();
+                        }
+                        cycle.visited.insert(pane);
+                    }
+                    None => {
+                        let mut visited = HashSet::new();
+                        if pick.current_in_candidates {
+                            visited.insert(current);
+                        }
+                        visited.insert(pane);
+                        self.agent_panes.cycle = Some(PriorityCycle {
+                            visited,
+                            triage_only: pick.triage_only,
+                            window,
+                        });
+                    }
+                }
+            }
         }
         went
     }
@@ -1083,35 +1238,57 @@ impl Workspace {
     /// list.
     pub(super) fn update_agent_panes(&mut self) {
         let mut changed = self.events.iter().any(activity::changes_list);
+        let mut refresh_panes = HashSet::new();
         for event in &self.events {
             if let WorkspaceEvent::Pane { pane, event } = event {
                 self.agent_panes.pane_event(*pane, event);
+                if matches!(event, Event::StatusChanged(_)) {
+                    refresh_panes.insert(*pane);
+                }
             }
         }
+        let mut dirty_membership =
+            self.agent_watcher_dirty || self.panes.len() != self.agent_panes.synced_pane_count;
         if self.config.sidebar.agent_programs.is_empty() {
             // No name can match: the worker has no work.
             self.agent_panes.watcher = None;
             changed |= !self.agent_panes.programs.is_empty();
             self.agent_panes.programs.clear();
-        } else if self.start_agent_panes_watcher()
-            && let Some(watcher) = &self.agent_panes.watcher
-        {
-            let asked: Vec<PaneId> = self.events.iter().filter_map(asks_for_program).collect();
-            let panes = self.panes.iter().map(|(&pane, state)| {
-                let prompts = self.prompt_panes.contains(&pane);
-                (pane, Arc::downgrade(&state.session), prompts)
+        } else if self.start_agent_panes_watcher() {
+            dirty_membership |= self.agent_watcher_dirty;
+            let sync_panes = dirty_membership.then(|| {
+                self.panes
+                    .iter()
+                    .map(|(&pane, state)| {
+                        let prompts = self.prompt_panes.contains(&pane);
+                        (pane, Arc::downgrade(&state.session), prompts)
+                    })
+                    .collect()
             });
-            let read = watcher.sync(panes, &asked);
-            for (pane, names) in read {
-                changed = true;
-                let programs = &self.config.sidebar.agent_programs;
-                self.agent_panes.program_read(pane, names, programs);
+            if let Some(watcher) = &self.agent_panes.watcher {
+                let asked: Vec<PaneId> = self.events.iter().filter_map(asks_for_program).collect();
+                let read = watcher.sync(sync_panes, &asked);
+                self.agent_watcher_dirty = false;
+                self.agent_panes.synced_pane_count = self.panes.len();
+                for (pane, names) in read {
+                    changed = true;
+                    refresh_panes.insert(pane);
+                    let programs = &self.config.sidebar.agent_programs;
+                    self.agent_panes.program_read(pane, names, programs);
+                }
             }
-            let programs = &mut self.agent_panes.programs;
-            programs.retain(|pane, _| self.panes.contains_key(pane));
+            if dirty_membership {
+                let programs = &mut self.agent_panes.programs;
+                programs.retain(|pane, _| self.panes.contains_key(pane));
+            }
         }
-        let records = &mut self.agent_panes.records;
-        records.retain(|pane, _| self.panes.contains_key(pane));
+        if dirty_membership {
+            let records = &mut self.agent_panes.records;
+            records.retain(|pane, _| self.panes.contains_key(pane));
+            if let Some(cycle) = &mut self.agent_panes.cycle {
+                cycle.visited.retain(|pane| self.panes.contains_key(pane));
+            }
+        }
         changed |= self.release_first_agent();
         if changed {
             let panes = self.panes.keys();
@@ -1120,9 +1297,8 @@ impl Workspace {
                 .collect();
             self.agent_panes.update_attention(states.into_iter());
             self.agent_panes.revision += 1;
-            for &pane in self.panes.keys() {
-                self.refresh_timestamps(pane);
-                self.refresh_prompt_marks(pane);
+            for pane in refresh_panes {
+                self.refresh_agent_decorations(pane);
             }
         }
     }
@@ -1139,7 +1315,10 @@ impl Workspace {
                 }
             };
             match Watcher::start(notify) {
-                Ok(watcher) => agent_panes.watcher = Some(watcher),
+                Ok(watcher) => {
+                    agent_panes.watcher = Some(watcher);
+                    self.agent_watcher_dirty = true;
+                }
                 Err(err) => {
                     log::warn!("the agents list knows no program names: {err}");
                     agent_panes.no_thread = true;
@@ -1210,6 +1389,7 @@ mod tests {
             window: WindowId::from_raw(1),
             space: None,
             tab: None,
+            favorite: false,
             heading: "1 zsh".to_owned(),
             title: None,
             place: "pytty \u{b7} 1 zsh".to_owned(),

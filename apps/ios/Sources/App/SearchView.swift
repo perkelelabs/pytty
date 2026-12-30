@@ -11,10 +11,7 @@ struct SearchView: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                section("Tabs", items.filter { $0.kind == .tab })
-                section("Commands", items.filter { $0.kind == .action })
-            }
+            List { SearchResults(model: model, items: items, choose: choose) }
             .listStyle(.plain)
             .overlay { if items.isEmpty { ContentUnavailableView.search(text: query) } }
             .navigationTitle("Search")
@@ -36,20 +33,40 @@ struct SearchView: View {
         model.run(item)
         dismiss()
     }
+}
+
+/// What the palette found, in sections: rows for a list or a stack.
+struct SearchResults: View {
+    let model: AppModel
+    let items: [Core.PaletteItem]
+    /// A list gives its rows a height; a stack does not.
+    var rowHeight: CGFloat?
+    let choose: (Core.PaletteItem) -> Void
+
+    var body: some View {
+        section("Tabs", items.filter { $0.kind == .tab })
+        section("Commands", items.filter { $0.kind == .action })
+    }
 
     @ViewBuilder private func section(_ title: LocalizedStringKey, _ items: [Core.PaletteItem]) -> some View {
         if !items.isEmpty {
-            Section(title) {
+            Section {
                 ForEach(items) { item in
                     Button { choose(item) } label: { row(item) }.buttonStyle(.plain)
                 }
+            } header: {
+                Text(title).font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
             }
         }
     }
 
     private func row(_ item: Core.PaletteItem) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: item.kind == .tab ? "terminal" : "command").foregroundStyle(.secondary).frame(width: 22)
+            if item.kind == .tab, let agent = model.agent(of: item) {
+                AgentIcon(state: agent.state).frame(width: 22)
+            } else {
+                Image(systemName: item.kind == .tab ? "terminal" : "command").foregroundStyle(.secondary).frame(width: 22)
+            }
             VStack(alignment: .leading, spacing: 2) {
                 Text(title(of: item)).lineLimit(1).truncationMode(.middle)
                 if item.kind == .tab {
@@ -58,6 +75,7 @@ struct SearchView: View {
             }
             Spacer(minLength: 0)
         }
+        .frame(minHeight: rowHeight)
         .contentShape(.rect)
     }
 

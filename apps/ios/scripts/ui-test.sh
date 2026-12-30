@@ -1,18 +1,21 @@
 #!/usr/bin/env bash
 # Runs the tests with touches (docs/ios.md) on the build of `build.sh sim`, without a window.
-#   ui-test.sh [test ...]
+#   ui-test.sh [test ...]    a test of UseTests, or <class>/<test>
 set -euo pipefail
 cd "$(dirname "$0")/.."
 simulator=${PYTTY_UI_SIMULATOR:-pytty-ui}
 shots=${PYTTY_UI_SHOTS:-$PWD/build/ui-shots}
 rm -rf "$shots"
 mkdir -p "$shots"
-for name in PYTTY_UI_MACHINE PYTTY_UI_SLEEP PYTTY_TAILNET_SERVER; do
+for name in PYTTY_UI_BUNDLE PYTTY_UI_MACHINE PYTTY_UI_SLEEP PYTTY_TAILNET_SERVER; do
   [[ -z ${!name:-} ]] || export "TEST_RUNNER_$name=${!name}"
 done
 export TEST_RUNNER_PYTTY_UI_SHOTS=$shots
 only=()
-for test in "$@"; do only+=("-only-testing:UITests/UseTests/$test"); done
+for test in "$@"; do
+  [[ $test == */* ]] || test=UseTests/$test
+  only+=("-only-testing:UITests/$test")
+done
 
 xcrun simctl boot "$simulator" 2>/dev/null || true
 xcrun simctl bootstatus "$simulator" >/dev/null

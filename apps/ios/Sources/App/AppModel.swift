@@ -12,8 +12,30 @@ final class AppModel {
     private(set) var machines: [Core.Machine] = []
     private(set) var spaces: [Core.Space] = []
     private(set) var activeSpace: Core.Space?
+    /// The agents by tab.
+    private(set) var agents: [UInt64: Core.Agent] = [:]
+    var sortsByPriority = Preferences.sortsByPriority {
+        didSet {
+            Preferences.sortsByPriority = sortsByPriority
+            core?.setSortsByPriority(sortsByPriority)
+            needsRefresh = true
+            core?.poll()
+        }
+    }
+    /// A move to another machine that waits for a yes: it ends a program that works.
+    struct TabMove {
+        let tab: Core.Tab
+        let machine: Core.Machine
+        let space: Core.Space?
+        let question: String
+    }
+    var asksMove: TabMove?
+    /// The title and the machine of a tab on its way.
+    private(set) var moving: (title: String, machine: String)?
     /// A new terminal waits for the Linux in the app.
     private(set) var isWaitingForLinux = false
+    /// Brief foreground-resume indicator while stale remote connections recover.
+    private(set) var isReconnecting = false
     enum SettingsPage { case devices }
     var settingsPath: [SettingsPage] = []
     var showsSettings = debugFlag("PYTTY_SETTINGS") {
@@ -51,6 +73,15 @@ final class AppModel {
     @ObservationIgnored private let notificationDelegate = NotificationDelegate()
     /// The spaces and the agents of the core as `refresh` saw them last.
     @ObservationIgnored private var revision: (UInt64, UInt64) = (0, 0)
+    @ObservationIgnored private var needsRefresh = false
+    @ObservationIgnored private var needsReadingRefresh = false
+    @ObservationIgnored private var needsTitleRefresh = false
+    @ObservationIgnored private var titleRefreshWork: DispatchWorkItem?
+    @ObservationIgnored private var reconnectClearTask: Task<Void, Never>?
+    @ObservationIgnored private var lastActiveMachineLink: PyTTYMachineLink?
+    @ObservationIgnored private var hasWarmedUp = false
+    /// The terminal of the last time, until its machine tells of it or the user goes elsewhere.
+    @ObservationIgnored private var returning: (session: String, until: Date)?
 
     var tabs: [Core.Tab] { activeSpace?.tabs ?? [] }
     var activeTab: Core.Tab? {
@@ -74,18 +105,46 @@ final class AppModel {
         self.core = core
         core.onEvent = { [weak self] in self?.handle($0) }
         core.onOutput = { [weak self] panes in
-            for pane in panes { self?.views[pane]?.outputDidChange() }
+            guard let self else { return }
+            if let activePane = activeTab?.pane, panes.contains(activePane) {
+                clearReconnecting()
+            }
+            for pane in panes { views[pane]?.outputDidChange() }
         }
         core.onPolled = { [weak self] in self?.refreshIfChanged() }
         appearanceChanged(dark: UITraitCollection.current.userInterfaceStyle == .dark)
         core.setNetwork(Tailnet.shared.status)
         if Preferences.notifyAgentFinished { requestNotifications() }
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.handleMemoryWarning() }
+        }
+        returning = Preferences.lastSession.map { ($0, .now + 20) }
         pytty_app_restore_on_launch(core.handle)
         core.poll()
         refresh()
+        warmUpIfNeeded()
         #if DEBUG
         if let steps = ProcessInfo.processInfo.environment["PYTTY_STEPS"] { run(steps: steps) }
         #endif
+    }
+
+    private func warmUpIfNeeded() {
+        guard !hasWarmedUp, let core, UIApplication.shared.applicationState != .background else { return }
+        hasWarmedUp = true
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scale = (scenes.first { $0.activationState == .foregroundActive } ?? scenes.first)?.screen.scale ?? 3.0
+        pytty_app_warm_up(core.handle, Float(scale))
+    }
+
+    private func handleMemoryWarning() {
+        let previewViews = views.values.filter { $0.isPreview }
+        for view in previewViews { release(view) }
+        for view in views.values { view.trimMemory() }
+        if let core { pytty_app_memory_pressure(core.handle) }
     }
 
     // MARK: Tabs and spaces
@@ -99,6 +158,7 @@ final class AppModel {
 
     /// The user goes to another terminal. Linux starts all the same.
     private func stopWaiting() {
+        returning = nil
         opening?.cancel()
         isWaitingForLinux = false
     }
@@ -155,8 +215,8 @@ final class AppModel {
         } else {
             opened = pytty_app_select_machine(core.handle, window, machine)
         }
+        needsRefresh = true
         core.poll()
-        refresh()
         return opened && activeTab != nil
     }
 
@@ -171,86 +231,157 @@ final class AppModel {
         guard let core else { return }
         guard spaces.contains(where: { $0.machine == machine.id }) else { return newTab(on: machine.id) }
         stopWaiting()
-        _ = pytty_app_select_machine(core.handle, window, machine.id)
+        if pytty_app_select_machine(core.handle, window, machine.id) { needsRefresh = true }
         core.poll()
-        refresh()
     }
 
     func select(_ space: Core.Space) {
         guard let core else { return }
         stopWaiting()
-        _ = pytty_app_select_space(core.handle, space.id)
+        if pytty_app_select_space(core.handle, space.id) { needsRefresh = true }
         core.poll()
-        refresh()
     }
 
     func select(_ tab: Core.Tab, in space: Core.Space) {
         guard let core else { return }
         stopWaiting()
-        if space.id != activeSpace?.id { _ = pytty_app_select_space(core.handle, space.id) }
-        _ = pytty_app_select_tab(core.handle, window, tab.id)
+        let spaceChanged = space.id != activeSpace?.id && pytty_app_select_space(core.handle, space.id)
+        let tabChanged = pytty_app_focus_pane(core.handle, tab.pane)
+        if spaceChanged || tabChanged { needsRefresh = true }
         core.poll()
-        refresh()
     }
 
     func find(_ query: String) -> [Core.PaletteItem] { core?.palette(query) ?? [] }
+
+    /// The agent of a tab that the search found: `tab:<id>`, or `pane:<id>` in a split tab.
+    func agent(of item: Core.PaletteItem) -> Core.Agent? {
+        let parts = item.id.split(separator: ":")
+        guard parts.count == 2, let id = UInt64(parts[1]) else { return nil }
+        if parts[0] == "pane" { return agents[id] }
+        guard let space = spaces.first(where: { $0.order.contains(id) }) else { return nil }
+        // The row of a split tab is that of its focused pane, which only its title tells.
+        let tabs = space.tabs.filter { $0.tab == id }
+        return agents[(tabs.first { $0.title == item.title } ?? tabs[0]).pane]
+    }
 
     func run(_ item: Core.PaletteItem) {
         guard let core else { return }
         stopWaiting()
         core.run(item)
+        needsRefresh = true
         core.poll()
-        refresh()
     }
 
+    /// Only what the page shows: the other panes of a split tab have pages of their own.
     func close(_ tab: Core.Tab) {
         guard let core else { return }
-        for pane in tab.panes { pytty_app_close_pane(core.handle, pane) }
+        pytty_app_close_pane(core.handle, tab.pane)
         core.poll()
     }
 
     func rename(_ space: Core.Space, to name: String) {
         guard let core else { return }
-        _ = pytty_app_rename_space(core.handle, space.id, name)
+        if pytty_app_rename_space(core.handle, space.id, name) { needsRefresh = true }
         core.poll()
-        refresh()
     }
 
     func move(_ tab: Core.Tab, to index: Int) {
         guard let core else { return }
-        _ = pytty_app_move_tab(core.handle, tab.id, window, index)
+        if pytty_app_move_tab(core.handle, tab.tab, window, index) != 0 { needsRefresh = true }
         core.poll()
-        refresh()
     }
 
     func move(_ tab: Core.Tab, to space: Core.Space) {
         guard let core else { return }
-        _ = pytty_app_move_tab_to_space(core.handle, tab.id, space.id)
+        if pytty_app_move_tab_to_space(core.handle, tab.tab, space.id) { needsRefresh = true }
         core.poll()
-        refresh()
+    }
+
+    /// Puts `tab` into a space of the same machine, after the tab `above` or first. An order by hand
+    /// is an order of the tabs, so the list shows that one then.
+    func drop(_ tab: Core.Tab, in space: Core.Space, below above: Core.Tab?) {
+        // The list can be older than the drop.
+        guard let from = spaces.first(where: { $0.order.contains(tab.tab) }),
+              let space = spaces.first(where: { $0.id == space.id }) else { return }
+        if from.id == space.id {
+            // Where it was.
+            let others = sorted(space).map(\.tab), place = others.firstIndex(of: tab.tab)!
+            if above?.tab == tab.tab || above?.tab == (place > 0 ? others[place - 1] : nil) { return }
+            sortsByPriority = false
+        } else if canMove(tab, to: space) {
+            move(tab, to: space)
+        } else {
+            problem = "The tab cannot move to “\(space.name)”."
+            return
+        }
+        let others = space.order.filter { $0 != tab.tab }
+        move(tab, to: above.flatMap { others.firstIndex(of: $0.tab) }.map { $0 + 1 } ?? 0)
     }
 
     func canMove(_ tab: Core.Tab, to space: Core.Space) -> Bool {
         guard let core else { return false }
-        guard let reason = pytty_app_move_tab_to_space_unavailable(core.handle, tab.id, space.id) else {
+        guard let reason = pytty_app_move_tab_to_space_unavailable(core.handle, tab.tab, space.id) else {
             return true
         }
         pytty_string_free(reason)
         return false
     }
 
+    /// The tabs of a space as the list shows them: those with an agent first, in the order of the
+    /// agents list of a computer.
+    func sorted(_ space: Core.Space) -> [Core.Tab] {
+        guard sortsByPriority else { return space.tabs }
+        let withAgent = space.tabs.filter { agents[$0.id] != nil }.sorted { agents[$0.id]!.rank < agents[$1.id]!.rank }
+        return withAgent + space.tabs.filter { agents[$0.id] == nil }
+    }
+
+    /// Why the tab cannot move to the machine; nil when it can.
+    func moveProblem(_ tab: Core.Tab, to machine: Core.Machine) -> String? {
+        core?.moveProblem(tab.tab, in: window, to: machine.id)
+    }
+
+    /// Without `space` the tab goes to the space with the same name there, which can be new.
+    func move(_ tab: Core.Tab, to machine: Core.Machine, space: Core.Space?) {
+        guard let core else { return }
+        if let question = core.moveQuestion(tab.tab, to: machine.id) {
+            asksMove = TabMove(tab: tab, machine: machine, space: space, question: question)
+        } else {
+            move(TabMove(tab: tab, machine: machine, space: space, question: ""))
+        }
+    }
+
+    func move(_ move: TabMove) {
+        guard let core else { return }
+        if !pytty_app_move_tab_to_machine(core.handle, move.tab.tab, window, move.machine.id, move.space?.id ?? 0) {
+            problem = core.moveProblem(move.tab.tab, in: window, to: move.machine.id) ?? "The tab cannot move now."
+        }
+        needsRefresh = true
+        core.poll()
+    }
+
+    func setFavorite(_ tab: Core.Tab, _ favorite: Bool) {
+        guard let core else { return }
+        if pytty_app_set_tab_favorite(core.handle, tab.tab, favorite) { needsRefresh = true }
+        core.poll()
+    }
+
     func rename(_ tab: Core.Tab, to title: String) {
         guard let core else { return }
-        _ = pytty_app_set_tab_title(core.handle, tab.id, title)
+        if pytty_app_set_tab_title(core.handle, tab.tab, title) { needsRefresh = true }
         core.poll()
-        refresh()
     }
 
     func move(_ space: Core.Space, by delta: Int) {
         guard let core else { return }
-        _ = pytty_app_move_space_by(core.handle, space.id, Int32(delta))
+        if pytty_app_move_space_by(core.handle, space.id, Int32(delta)) { needsRefresh = true }
         core.poll()
-        refresh()
+    }
+
+    /// `index`: the place among the spaces of its machine.
+    func move(_ space: Core.Space, to index: Int) {
+        guard let core else { return }
+        if pytty_app_move_space_to(core.handle, space.id, index) { needsRefresh = true }
+        core.poll()
     }
 
     func canMove(_ space: Core.Space, by delta: Int) -> Bool {
@@ -264,9 +395,8 @@ final class AppModel {
 
     func undoClose() {
         guard let core, let pane = activeTab?.pane else { return }
-        _ = core.perform("undo_close", pane: pane)
+        if core.perform("undo_close", pane: pane) { needsRefresh = true }
         core.poll()
-        refresh()
     }
 
     /// The name, the login or the devices of the tailnet changed.
@@ -299,12 +429,12 @@ final class AppModel {
     }
 
     func open(pane: UInt64) {
-        guard let space = spaces.first(where: { $0.tabs.contains { $0.panes.contains(pane) } }),
-              let tab = space.tabs.first(where: { $0.panes.contains(pane) }) else { return }
+        guard let space = spaces.first(where: { $0.tabs.contains { $0.pane == pane } }),
+              let tab = space.tabs.first(where: { $0.pane == pane }) else { return }
         select(tab, in: space)
     }
 
-    private func setKeyboard(_ shows: Bool) {
+    func setKeyboard(_ shows: Bool) {
         guard let view = activeTab.flatMap({ views[$0.pane] }) else { return }
         if !shows { return view.hideKeyboard() }
         if !view.isReading, TerminalView.wantsKeyboard { _ = view.becomeFirstResponder() }
@@ -315,10 +445,12 @@ final class AppModel {
     /// Remembered for the session: the number of a pane is only for a while.
     @ObservationIgnored private var choices: [UInt64: Bool] = [:]
 
-    private func choiceKey(_ pane: UInt64) -> String? {
+    private func choiceKey(_ pane: UInt64) -> String? { session(pane).map { "read:" + $0 } }
+
+    private func session(_ pane: UInt64) -> String? {
         guard let core, let session = pytty_app_pane_session(core.handle, pane) else { return nil }
         defer { pytty_string_free(session) }
-        return "read:" + String(cString: session)
+        return String(cString: session)
     }
 
     private func readAgent(_ pane: UInt64) -> String? {
@@ -408,6 +540,11 @@ final class AppModel {
     }
 
     func activeChanged(_ isActive: Bool) {
+        if isActive {
+            warmUpIfNeeded()
+        } else {
+            clearReconnecting()
+        }
         guard let core, window != 0 else { return }
         // A program in the background can then send a notification.
         pytty_app_set_window_focused(core.handle, window, isActive)
@@ -415,10 +552,32 @@ final class AppModel {
         core.poll()
     }
 
-    func view(for pane: UInt64) -> TerminalView? {
+    /// Shows a brief reconnecting spinner and refreshes visible views after returning from background.
+    func resumedFromBackground(after sleep: TimeInterval) {
+        guard sleep >= 2.0 else { return }
+        let reopen = sleep > 15.0
+        views.values.forEach { $0.resumedFromBackground(reopen: reopen) }
+        guard let machine = activeMachine, !machine.isOwn else { return }
+        isReconnecting = true
+        reconnectClearTask?.cancel()
+        reconnectClearTask = Task { [weak self] in
+            guard (try? await Task.sleep(for: .seconds(5))) != nil else { return }
+            guard !Task.isCancelled else { return }
+            self?.clearReconnecting()
+        }
+    }
+
+    private func clearReconnecting() {
+        reconnectClearTask?.cancel()
+        reconnectClearTask = nil
+        if isReconnecting { isReconnecting = false }
+    }
+
+    func view(for pane: UInt64, preview: Bool = false) -> TerminalView? {
         guard let core else { return nil }
         if let view = views[pane] { return view }
         let view = TerminalView(pane: pane, core: core)
+        view.isPreview = preview
         views[pane] = view
         updateReading(view)
         return view
@@ -434,7 +593,7 @@ final class AppModel {
     func open(_ url: URL, from pane: UInt64) {
         guard ["http", "https", "mailto"].contains(url.scheme?.lowercased()) else { return }
         guard let core, let host = url.host(), Page.isLoopback(host), ["http", "https"].contains(url.scheme?.lowercased()),
-              let space = spaces.first(where: { $0.tabs.contains { $0.panes.contains(pane) } }), space.machine != Core.machine else {
+              let space = spaces.first(where: { $0.tabs.contains { $0.pane == pane } }), space.machine != Core.machine else {
             return UIApplication.shared.open(url)
         }
         let port = url.port ?? (url.scheme?.lowercased() == "https" ? 443 : 80)
@@ -449,11 +608,42 @@ final class AppModel {
 
     private func refreshIfChanged() {
         guard let core else { return }
-        let new = (pytty_app_spaces_revision(core.handle), pytty_app_agent_panes_revision(core.handle))
-        if new != revision { refresh() }
+        let spacesRev = pytty_app_spaces_revision(core.handle)
+        let agentsRev = pytty_app_agent_panes_revision(core.handle)
+        if agentsRev != revision.1 { needsReadingRefresh = true }
+        let spacesChanged = spacesRev != revision.0
+        if needsRefresh || spacesChanged || needsReadingRefresh {
+            cancelTitleRefresh()
+            let updateReadings = needsReadingRefresh
+            needsRefresh = false
+            needsReadingRefresh = false
+            needsTitleRefresh = false
+            refresh(updateReadings: updateReadings)
+        } else if needsTitleRefresh {
+            needsTitleRefresh = false
+            scheduleTitleRefresh()
+        }
     }
 
-    private func refresh() {
+    private func scheduleTitleRefresh() {
+        titleRefreshWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.titleRefreshWork = nil
+                self.refresh(updateReadings: false)
+            }
+        }
+        titleRefreshWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
+    }
+
+    private func cancelTitleRefresh() {
+        titleRefreshWork?.cancel()
+        titleRefreshWork = nil
+    }
+
+    private func refresh(updateReadings: Bool = true) {
         guard let core else { return }
         revision = (pytty_app_spaces_revision(core.handle), pytty_app_agent_panes_revision(core.handle))
         let (spaces, active) = core.spaces(of: window)
@@ -461,31 +651,61 @@ final class AppModel {
         let machines = core.machines(of: window)
         if spaces != self.spaces { self.spaces = spaces }
         if shown != activeSpace { activeSpace = shown }
+        let agents = core.agents(of: window)
+        if agents != self.agents { self.agents = agents }
         if machines != self.machines { self.machines = machines }
-        let open = Set(spaces.flatMap(\.tabs).flatMap(\.panes))
+        let newLink = activeMachine?.link
+        if let active = activeMachine, active.isUnreachable {
+            clearReconnecting()
+        } else if newLink == PY_TTY_MACHINE_LINK_CONNECTED,
+                  lastActiveMachineLink == PY_TTY_MACHINE_LINK_CONNECTING || lastActiveMachineLink == PY_TTY_MACHINE_LINK_OFFLINE {
+            clearReconnecting()
+        }
+        lastActiveMachineLink = newLink
+        let open = Set(spaces.flatMap(\.tabs).map(\.pane))
         for (pane, view) in views where !open.contains(pane) {
             view.teardown()
             views[pane] = nil
             choices[pane] = nil
         }
-        views.values.forEach(updateReading)
+        if updateReadings { views.values.forEach(updateReading) }
         readingChanged()
+        followTerminal()
+    }
+
+    /// Goes back to the terminal of the last time, else remembers the one that shows. iOS ends the
+    /// app without a word, so this is not for the end.
+    private func followTerminal() {
+        if let (last, until) = returning {
+            guard until > .now else { return returning = nil }
+            for space in spaces {
+                if let tab = space.tabs.first(where: { session($0.pane) == last }) { return select(tab, in: space) }
+            }
+        } else if let session = activeTab.flatMap({ session($0.pane) }), session != Preferences.lastSession {
+            Preferences.lastSession = session
+        }
     }
 
     private func handle(_ event: Core.Event) {
         switch event.kind {
-        case PY_TTY_EVENT_KIND_LAYOUT_CHANGED, PY_TTY_EVENT_KIND_TITLE_CHANGED:
-            refresh()
+        case PY_TTY_EVENT_KIND_LAYOUT_CHANGED:
+            needsRefresh = true
+        case PY_TTY_EVENT_KIND_TITLE_CHANGED:
+            needsTitleRefresh = true
         case PY_TTY_EVENT_KIND_WINDOW_OPENED:
             // The first tabs that another pytty sent open it too.
             if window == 0 { window = event.window }
-            refresh()
+            needsRefresh = true
         case PY_TTY_EVENT_KIND_WINDOW_CLOSED:
             // The last terminal ended.
             if event.window == window { window = 0 }
-            refresh()
+            needsRefresh = true
         case PY_TTY_EVENT_KIND_MACHINE_UNREACHABLE:
             if event.text != Core.machine { problem = "\(event.text) does not answer" }
+        case PY_TTY_EVENT_KIND_TAB_MOVE:
+            moving = event.code == 0 ? (event.title, event.text) : nil
+            if event.code == 2 { problem = "“\(event.title)” did not move: \(event.text)" }
+            needsRefresh = true
         case PY_TTY_EVENT_KIND_FONT_SIZE_CHANGED, PY_TTY_EVENT_KIND_CONFIG_RELOADED, PY_TTY_EVENT_KIND_PANE_APPEARANCE_CHANGED:
             views.values.forEach { $0.reloadFont() }
         case PY_TTY_EVENT_KIND_SHOW_UI:
@@ -539,8 +759,17 @@ final class AppModel {
                 case "new-space": newSpace(on: parts[1])
                 case "machine": machines.first { $0.name == parts[1] }.map(select)
                 case "space": spaces.first { $0.name == parts[1] }.map(select)
-                case "tab": Int(parts[1]).map { tabs[$0] }.map { select($0, in: activeSpace!) }
+                case "tab":
+                    // `last`, or an index.
+                    let index = Int(parts[1]) ?? tabs.count - 1
+                    if let space = activeSpace, tabs.indices.contains(index) { select(tabs[index], in: space) }
                 case "close-tab": activeTab.map(close)
+                case "favorite": activeTab.map { setFavorite($0, !$0.isFavorite) }
+                case "talk": view?.reading?.toggleTalk()
+                case "heard": view?.reading?.pretend(parts[1])
+                case "quote": view?.reading?.quote(parts[1])
+                case "move-tab":
+                    if let tab = activeTab, let machine = machines.first(where: { $0.name == parts[1] }) { move(tab, to: machine, space: nil) }
                 case "keyboard":
                     _ = parts[1] == "on" ? view?.becomeFirstResponder() : view?.resignFirstResponder()
                 case "rotate":

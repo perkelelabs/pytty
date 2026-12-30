@@ -57,7 +57,7 @@ Configuration** uses `editor` and no rule.
 | Field | Value |
 |---|---|
 | `name` | A name for the rule (optional) |
-| `kind` | `web` (default), `folder`, `image`, `file_line` or `file`. Each link has one kind |
+| `kind` | `web` (default), `folder`, `image`, `file_line`, `executable` or `file`. Each link has one kind; an executable file is also a `file` |
 | `pattern` | The links of the kind that the rule is for; unset: all |
 | `open` | `program` (default), `window` (the program in a new pytty window), `tab` (the program in a new pytty tab), `split_right` (a split pane to the right), `split_down` (a split pane below), `editor`, `file_manager` or `system` (the default application) |
 | `program` | For `program`, `window`, `tab`, `split_right` and `split_down`: the command |
@@ -69,6 +69,7 @@ Configuration** uses `editor` and no rule.
 | `folder` | Folders | The file manager |
 | `image` | Files with the extension png, jpg, jpeg, gif, webp, svg, bmp, tif, tiff, avif, heic, ico or jxl | The default application |
 | `file_line` | Files with a line (`src/main.rs:12`), also images | `editor`, else the default application |
+| `executable` | Files without a line that you can run, also without an extension. `env {path}` as the command runs the file itself | As `file` |
 | `file` | All other files | `editor`, else the default application |
 
 Patterns are globs: `*`, `?`, `[ab]`, `{a,b}`.
@@ -322,8 +323,8 @@ the sidebar:
 ```toml
 [[hosts]]
 name = \"main\"
-transport = [\"peti\", \"connect\", \"main\"]
-move_command = [\"peti-sync\", \"move\"]
+transport = [\"koppi\", \"connect\", \"main\"]
+move_command = [\"koppi-sync\", \"move\"]
 ```
 
 | Key | Default | Meaning |
@@ -333,6 +334,11 @@ move_command = [\"peti-sync\", \"move\"]
 | `move_command` | | The command of this computer that moves the programs of a tab to the machine and back. Without it, only a tab with no program can move |
 | `udp` | `true` | Change to UDP after the SSH handshake. Not used with `transport` |
 | `predictive_echo_ms` | `50` | Show typed text before the machine echoes it, from this latency |
+
+On a slow connection typed text and deletions show at once, underlined, until the machine answers, as in mosh. This
+works where the program is known to echo what you type at the cursor: at a prompt after its first command, in the
+field of an agent, or in the insert mode of an editor. A password never shows. After Tab, Enter or an arrow key the
+next text waits for the answer, because only the machine knows the line then.
 
 - Each machine has its own spaces. A new tab, split, space or window starts on the machine on
   screen. A tab with a command or a directory of its own starts on this computer.
@@ -353,6 +359,7 @@ the other machine, and says how each one continues there. It gets one JSON objec
 
 - `from` and `to` are names of `[[hosts]]`, and `null` is this computer. Between two other machines,
   pytty uses the command of `to`.
+- Without a command here, another pytty of the [cluster](cluster.md#moves) that has one does the move.
 - `pid` is the first process of the pane, on the machine of the pane, or `null` when it ended. `session` is its `tyttyy`
   session or `null`. `cwd` can be `null`. `command` is empty when only a shell runs, and always for a
   pane of another machine.
@@ -424,7 +431,7 @@ imported: a scheme or quake key you never set stays pytty's default.
 
 `[keybindings]` maps shortcuts to action ids, layered over the platform defaults (Cmd on
 macOS, Ctrl+Shift elsewhere, with the exceptions of ADR 0033: the prefix `ctrl+f`, the
-agent chords `alt+shift+up` and `alt+shift+down`, and on Linux and macOS the space chords
+agent chords `alt+shift+up` and `alt+shift+down`, and the space chords
 `ctrl+1` to `ctrl+9`, `alt+up`, `alt+down`, `ctrl+shift+s` and `ctrl+shift+b`);
 `\"unbind\"` removes a default. Shortcut syntax and the action list are in
 [core-api.md](core-api.md#actions).

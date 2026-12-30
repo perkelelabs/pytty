@@ -13,7 +13,7 @@ use gtk::glib;
 use pytty_core::config::{ConfigOption, ConfigValue, ProfileChoices};
 
 use super::app::with_ws;
-use super::preferences::show_profiles;
+use super::preferences::{show_profiles, widen_combo_row};
 
 pub struct ProfilePicker {
     pub row: adw::ComboRow,
@@ -35,6 +35,7 @@ impl ProfilePicker {
             .subtitle(&option.help)
             .use_markup(false)
             .build();
+        widen_combo_row(&row);
         let manage = adw::ButtonRow::builder()
             .title("Manage Profiles")
             .end_icon_name("go-next-symbolic")

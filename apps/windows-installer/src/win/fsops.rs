@@ -1,9 +1,10 @@
 //! File operations an installer needs on Windows: renames and deletes that retry while
 //! antivirus or the indexer briefly hold a fresh file, listing, and an all-or-nothing delete.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
@@ -70,6 +71,19 @@ pub fn remove_empty_dirs(dir: &Path, stop: &Path) {
             Err(err) if err.kind() != io::ErrorKind::NotFound => break,
             _ => current = path.parent(),
         }
+    }
+}
+
+/// Removes the folders of the deleted `files` (relative to `dir`), `dir` itself and the
+/// folders above it up to (not including) `stop` while they are empty. A folder with a file
+/// that setup did not install stays, as does an empty one that setup did not make.
+pub fn remove_folders_of(dir: &Path, files: &[String], stop: &Path) {
+    let folders: BTreeSet<PathBuf> = files
+        .iter()
+        .filter_map(|file| native_path(dir, file).parent().map(Path::to_path_buf))
+        .collect();
+    for folder in folders {
+        remove_empty_dirs(&folder, stop);
     }
 }
 
@@ -209,6 +223,42 @@ mod tests {
         );
         remove_empty_dirs(&dir.path().join("bin"), dir.path());
         assert!(!dir.path().join("bin").exists() && dir.path().exists());
+    }
+
+    #[test]
+    fn the_folders_of_the_files_go_and_those_of_others_stay() {
+        let temp = tempfile::tempdir().unwrap();
+        let files: Vec<String> = [
+            "pytty.exe",
+            "bin/pytty.exe",
+            "web/index.html",
+            "web/client/hash/client.wasm",
+            "web/fonts/a.ttf",
+        ]
+        .map(String::from)
+        .to_vec();
+        let install = |name: &str| {
+            let dir = temp.path().join(name);
+            for file in &files {
+                let path = native_path(&dir, file);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(path, b"x").unwrap();
+            }
+            dir
+        };
+
+        let dir = install("all");
+        delete_all_or_nothing(&dir, &files).unwrap();
+        remove_folders_of(&dir, &files, temp.path());
+        assert!(!dir.exists() && temp.path().exists());
+
+        let dir = install("notes");
+        let notes = dir.join("web").join("fonts").join("notes.txt");
+        fs::write(&notes, b"x").unwrap();
+        delete_all_or_nothing(&dir, &files).unwrap();
+        remove_folders_of(&dir, &files, temp.path());
+        assert!(notes.exists());
+        assert!(!dir.join("bin").exists() && !dir.join("web").join("client").exists());
     }
 
     /// Started by the test below as a copy of this test binary: just keeps running.

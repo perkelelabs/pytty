@@ -28,7 +28,7 @@
 # padding = 6                 # points around the grid
 # opacity = 1.0
 # blur = false                # blur behind a translucent background
-# dim_inactive_panes = 0.75   # dim unfocused split panes; 0.0 is off
+# dim_inactive_panes = 0.25   # dim unfocused split panes; 0.0 is off
 # confirm_close = true
 # undo_close_seconds = 10     # seconds to keep a closed pane, tab or window for Undo Close; 0 is off
 # tab_order = "manual"        # attention puts blocked, error and done tabs first, in that order
@@ -76,13 +76,13 @@
 # background = "#15191f"
 # cursor = "#ffffff"          # default: the colour of the text under the cursor
 # cursor_text = "#000000"
-# selection_background = "#b3d7ff"
-# selection_foreground = "#000000"
+# selection_background = "#1f3a5c"
+# selection_foreground = "#ffffff"
 # search_match = "#8a6d1f"
 # search_match_active = "#d08a18"
 # badge = "#dcdcdc"            # default: the foreground
 # cursor_guide = "#a6e8ff"     # with terminal.cursor_guide
-# palette = ["#14191e", "#b43c2a", "#00c200", "#c7c400", "#2744c7", "#c040be", "#00c5c7", "#c7c7c7",
+# palette = ["#14191e", "#e85d4a", "#00c200", "#c7c400", "#6ea4ff", "#c040be", "#00c5c7", "#c7c7c7",
 #            "#686868", "#dd7975", "#58e790", "#ece100", "#a7abf2", "#e17ee1", "#60fdff", "#ffffff"]
 # palette_overrides = { 208 = "#ff8700" }
 
@@ -143,7 +143,7 @@
 # url = "https://jira.example.com/browse/$0"  # $0 = match, $1... = groups; or action = "select"
 # [[links.open]]              # the first rule that matches a link opens it
 # name = "Rust"
-# kind = "web"                # web, folder, image, file_line (path:12), file (other files)
+# kind = "web"                # web, folder, image, file_line (path:12), executable, file (other files)
 # pattern = "https://github.com/rust-lang/*"  # files: "*.md" or "~/notes/**"; unset: all
 # open = "program"            # program, window or tab (program in a new one), editor, file_manager, system
 # program = "firefox {url}"   # files: {path}, {line}, {column}

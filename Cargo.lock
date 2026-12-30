@@ -2860,6 +2860,7 @@ name = "pytty-windows"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "image",
  "png",
  "pytty-cli",
  "pytty-core",

@@ -9,7 +9,6 @@
 //! input and to capture render state in [`Session::fill_frame`].
 
 use std::collections::{HashMap, HashSet};
-use std::io::Read;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -39,7 +38,7 @@ use crate::config::Osc52Read;
 use crate::frame::{self, FrameInputs, HoverSpan};
 use crate::links::{self, Hit, LinkRules, LinkTarget};
 use crate::message_jump::{MessageJump, Step, is_message};
-use crate::predictive_echo::PredictiveEcho;
+use crate::predictive_echo::{EchoOverlay, PredictiveEcho};
 use crate::scroll_glide::ScrollGlide;
 use crate::status::{PaneStatus, StatusTracker};
 use crate::theme::Theme;
@@ -546,6 +545,12 @@ struct Shared {
     triggers: Arc<crate::triggers::Triggers>,
     /// The configured background image, and its pixels once decoded.
     background: Mutex<Option<(BackgroundImageConfig, Option<Arc<ImageData>>)>>,
+    /// Cached underlying VT OSC title (keeps `Session::title` lock-free with respect to `vt`).
+    vt_title: Mutex<String>,
+    /// Cached working directory reported by the shell (keeps `Session::cwd` off `vt.lock()`).
+    cwd: Mutex<Option<Cwd>>,
+    /// Cached alternate-screen state (keeps `render_into` off an extra `vt.lock()`).
+    alt_screen: AtomicBool,
     /// Per-pane title reported via IPC/scripting, overriding the VT OSC title until cleared
     /// or superseded by a new OSC title, prompt mark, reset, or program exit.
     reported_title: Mutex<Option<String>>,
@@ -577,6 +582,9 @@ struct CommandTracker {
 
 impl Shared {
     fn new(vt: Vt, wakeup: Option<Wakeup>) -> Self {
+        let vt_title = vt.title();
+        let cwd = Cwd::reported(&vt);
+        let alt_screen = vt.alt_screen();
         Self {
             vt: Mutex::new(vt),
             events: Mutex::new(Vec::new()),
@@ -625,16 +633,25 @@ impl Shared {
             user_vars: Mutex::new(std::collections::BTreeMap::new()),
             triggers: Arc::default(),
             background: Mutex::new(None),
+            vt_title: Mutex::new(vt_title),
+            cwd: Mutex::new(cwd),
+            alt_screen: AtomicBool::new(alt_screen),
             reported_title: Mutex::new(None),
             initial_replay_remaining: AtomicU64::new(0),
         }
+    }
+
+    fn sync_vt_cache(&self, vt: &Vt) {
+        *self.vt_title.lock() = vt.title();
+        *self.cwd.lock() = Cwd::reported(vt);
+        self.alt_screen.store(vt.alt_screen(), Ordering::Release);
     }
 
     fn title(&self) -> String {
         if let Some(reported) = self.reported_title.lock().clone() {
             return reported;
         }
-        self.vt.lock().title()
+        self.vt_title.lock().clone()
     }
 
     fn reported_title(&self) -> Option<String> {
@@ -650,7 +667,7 @@ impl Shared {
             }
             std::mem::replace(&mut *slot, next.clone())
         };
-        let vt_title = (prev.is_none() || next.is_none()).then(|| self.vt.lock().title());
+        let vt_title = (prev.is_none() || next.is_none()).then(|| self.vt_title.lock().clone());
         let prev_effective = prev.or_else(|| vt_title.clone()).unwrap_or_default();
         let effective = next.or(vt_title).unwrap_or_default();
         if effective != prev_effective {
@@ -755,7 +772,8 @@ impl Shared {
                 done_reports.push(report.clone());
             }
             match &event {
-                VtEvent::TitleChanged(_) => {
+                VtEvent::TitleChanged(title) => {
+                    *self.vt_title.lock() = title.clone();
                     if is_replay {
                         if self.reported_title.lock().is_some() {
                             continue;
@@ -765,7 +783,12 @@ impl Shared {
                         clear_reported_title = false;
                     }
                 }
-                VtEvent::Semantic(SemanticMark::PromptStart { .. }) | VtEvent::FullReset => {
+                VtEvent::Semantic(SemanticMark::PromptStart { .. }) => {
+                    if !is_replay {
+                        clear_reported_title = true;
+                    }
+                }
+                VtEvent::FullReset => {
                     if !is_replay {
                         clear_reported_title = true;
                     }
@@ -793,11 +816,16 @@ impl Shared {
                     }
                 }
                 VtEvent::PwdChanged(raw) => {
-                    let host = Cwd::parse(raw)
-                        .and_then(|cwd| cwd.host)
-                        .map(|host| RemoteHost { user: None, host });
-                    if let Some(host) = self.remote.lock().reported(host, HostSource::Osc7) {
-                        out.push(Event::RemoteHostChanged(host));
+                    if let Some(mut cwd) = Cwd::parse(raw) {
+                        let host = cwd.host.clone().map(|host| RemoteHost { user: None, host });
+                        if let Some(host) = self.remote.lock().reported(host, HostSource::Osc7) {
+                            out.push(Event::RemoteHostChanged(host));
+                        }
+                        let mut cached = self.cwd.lock();
+                        if cwd.host.is_none() {
+                            cwd.host = cached.as_ref().and_then(|c| c.host.clone());
+                        }
+                        *cached = Some(cwd);
                     }
                 }
                 VtEvent::ClipboardRead { target } => {
@@ -848,7 +876,7 @@ impl Shared {
         }
         drop(commands);
         if clear_reported_title && self.reported_title.lock().take().is_some() {
-            let vt_title = self.vt.lock().title();
+            let vt_title = self.vt_title.lock().clone();
             out.push(Event::TitleChanged(vt_title));
         }
         if !done_reports.is_empty() {
@@ -909,6 +937,10 @@ impl Shared {
         if !self.dirty_notified.swap(true, Ordering::SeqCst) {
             self.fire_wakeup();
         }
+    }
+
+    fn expect_output(&self) {
+        self.dirty_notified.store(false, Ordering::SeqCst);
     }
 
     /// Both readers of the frames have something to draw. Wakes nobody.
@@ -993,7 +1025,7 @@ impl Shared {
 /// What `fill_frame` needs. Locked only while rendering or changing the theme, so a render
 /// thread never waits for input handling.
 struct RenderSide {
-    view: RenderView,
+    view: Option<RenderView>,
     theme: Theme,
     theme_dirty: bool,
     /// The link underline in the frame now, so it can be taken off again.
@@ -1011,7 +1043,9 @@ struct RenderSide {
 impl RenderSide {
     /// The next frame has everything: it goes to a renderer that has nothing.
     fn start_again(&mut self) {
-        self.view.forget_images();
+        if let Some(view) = &mut self.view {
+            view.forget_images();
+        }
         self.background_sent = None;
         self.theme_dirty = true;
     }
@@ -1181,8 +1215,6 @@ pub struct Session {
     sent_size: Mutex<Option<GridSize>>,
     /// Predictive echo overlay tracker for `tyttyy` sessions (Phase 3).
     predictive_echo: Mutex<PredictiveEcho>,
-    /// Next input sequence number for predictive echo tracking.
-    echo_seq: AtomicU64,
 }
 
 /// Where a session's program runs.
@@ -1400,7 +1432,7 @@ impl Session {
             shared
         };
         if let Some(grid) = attached_grid {
-            let alt = shared.vt.lock().alt_screen();
+            let alt = shared.alt_screen.load(Ordering::Acquire);
             let times = config.timestamps
                 && !alt
                 && grid.cols.saturating_add(TIMESTAMP_COLUMNS) >= MIN_COLUMNS_WITH_TIMESTAMPS;
@@ -1428,7 +1460,7 @@ impl Session {
                     shared.wait_reader_done(EXIT_DRAIN_TIMEOUT);
                     shared.update_status(StatusTracker::program_ended);
                     if shared.reported_title.lock().take().is_some() {
-                        let vt_title = shared.vt.lock().title();
+                        let vt_title = shared.vt_title.lock().clone();
                         shared.push_events([Event::TitleChanged(vt_title)]);
                     }
                     shared.push_events([Event::ChildExited(status)]);
@@ -1480,7 +1512,7 @@ impl Session {
         let pane = grid_size(&config);
         Ok(Self {
             render: Mutex::new(RenderSide {
-                view: RenderView::new()?,
+                view: None,
                 theme: config.theme,
                 theme_dirty: true,
                 hover_drawn: None,
@@ -1521,7 +1553,6 @@ impl Session {
             last_input: AtomicU64::new(0),
             sent_size: Mutex::new(None),
             predictive_echo: Mutex::new(PredictiveEcho::new(config.predictive_echo_ms)),
-            echo_seq: AtomicU64::new(1),
         })
     }
 
@@ -1694,11 +1725,19 @@ impl Session {
             if let Program::Pty { master, .. } = &self.program
                 && let Some(echo) = master.tyttyy_echo_state()
             {
-                let seq = self.echo_seq.fetch_add(1, Ordering::Relaxed);
+                // Held while the bytes go out, so the places are in the order of the bytes.
                 let mut pe = self.predictive_echo.lock();
                 pe.set_echo_enabled(echo.echo_enabled);
-                pe.on_input(seq, &bytes, Instant::now());
-                self.shared.set_dirty();
+                let end = self.input.sent() + bytes.len() as u64;
+                pe.on_input(end, &bytes, source == InputSource::User, Instant::now());
+                self.input.send_from(bytes, source);
+                let shows = pe.wants_line();
+                drop(pe);
+                if shows {
+                    // No output comes soon that would wake the renderer.
+                    self.shared.mark_dirty();
+                }
+                return;
             }
             self.input.send_from(bytes, source);
         }
@@ -1732,6 +1771,14 @@ impl Session {
         master.tyttyy_identity()
     }
 
+    /// The `(host, session_id)` that a save writes: of a live `tyttyy` session, and also of an
+    /// ended one on another machine. Without it a restore would not know the machine, and
+    /// would open a shell of this computer in the place of the pane.
+    pub(crate) fn tyttyy_saved_identity(&self) -> Option<(String, String)> {
+        let ended = || self.tyttyy_identity().filter(|(host, _)| host != "local");
+        self.tyttyy_running_identity().or_else(ended)
+    }
+
     /// Leave a running `tyttyy` session alive and detach this client pane from it.
     pub(crate) fn detach_tyttyy(&self) -> Option<(String, String)> {
         let identity = self.tyttyy_running_identity()?;
@@ -1763,7 +1810,10 @@ impl Session {
 
     /// Return current predictive echo overlay text, if active.
     pub fn predictive_echo_text(&self) -> Option<String> {
-        self.predictive_echo.lock().overlay_text()
+        let line = self.shared.vt.lock().text_before_cursor();
+        let mut echo = self.predictive_echo.lock();
+        let overlay = echo.overlay(line.as_deref(), Instant::now())?;
+        Some(overlay.text[..overlay.caret].to_owned())
     }
 
     /// If backed by `tyttyy`, whether this client types (`Writer`) or only watches.
@@ -2109,7 +2159,7 @@ impl Session {
 
     /// The program has the whole screen (the alternate screen), as an editor or a pager.
     pub fn is_full_screen(&self) -> bool {
-        self.shared.vt.lock().alt_screen()
+        self.shared.alt_screen.load(Ordering::Acquire)
     }
 
     /// Start a glide after the fingers lifted from a touchpad, from their velocity in lines
@@ -2401,7 +2451,7 @@ impl Session {
             Program::Pty { .. } => {
                 let mut vt = self.shared.lock_vt_timed();
                 *self.pane.lock() = size;
-                let (_, grid, resized) = self.fit(&mut vt)?;
+                let (_, grid, resized) = self.fit(&mut vt, true)?;
                 drop(vt);
                 if resized.is_some() {
                     self.resize_pty(resized)?;
@@ -2447,12 +2497,17 @@ impl Session {
     /// timestamps on, the primary screen, a program of its own (tmux sizes its panes).
     /// Called with the terminal locked. Returns whether the column shows, the target grid,
     /// and when the grid changed, the size for [`Session::resize_pty`] once the terminal is
-    /// unlocked.
-    fn fit(&self, vt: &mut Vt) -> Result<(bool, GridSize, Option<GridSize>)> {
+    /// unlocked. Without `gives_size` ([`Session::gives_size`]) the grid stays as it is.
+    fn fit(&self, vt: &mut Vt, gives_size: bool) -> Result<(bool, GridSize, Option<GridSize>)> {
         if matches!(self.program, Program::Tmux) {
             return Ok((false, vt.size(), None));
         }
         let times = self.timestamps() && !vt.alt_screen();
+        if !gives_size {
+            let grid = vt.size();
+            let pane = grid.cols.saturating_add(TIMESTAMP_COLUMNS);
+            return Ok((times && pane >= MIN_COLUMNS_WITH_TIMESTAMPS, grid, None));
+        }
         let (grid, times) = grid_in_pane(*self.pane.lock(), times);
         let old = vt.size();
         if old == grid {
@@ -2491,6 +2546,22 @@ impl Session {
             )
         });
         Ok((times, grid, Some(grid)))
+    }
+
+    /// Whether a view gave the session its size, and did not release it since.
+    pub(crate) fn gave_size(&self) -> bool {
+        self.sent_size.lock().is_some()
+    }
+
+    /// Whether the program has the size of this pane. A tyttyy session can be on the screen of
+    /// another client at the same time: until a view here gives it a size
+    /// ([`Session::resize`]), and after [`Session::release_size`], this one only shows it in
+    /// the size that it has. `pane` is then no size of a view, but the default one or an old one.
+    fn gives_size(&self) -> bool {
+        match &self.program {
+            Program::Pty { master, .. } => self.gave_size() || master.tyttyy_size().is_none(),
+            Program::Tmux => false,
+        }
     }
 
     /// The PTY follows a grid that [`Session::fit`] changed.
@@ -2775,7 +2846,10 @@ impl Session {
 
     /// Full terminal reset (RIS): modes, colours, screen and scrollback.
     pub fn reset(&self) {
-        self.shared.vt.lock().reset();
+        let mut vt = self.shared.vt.lock();
+        vt.reset();
+        self.shared.sync_vt_cache(&vt);
+        drop(vt);
         self.shared.update_status(StatusTracker::reset);
         self.shared.mark_dirty();
     }
@@ -2784,6 +2858,21 @@ impl Session {
     /// background anyway): on a low-memory warning from the system.
     pub fn compress_scrollback(&self) {
         self.shared.compress_scrollback(None);
+    }
+
+    /// Immediately compress this session's scrollback (for OS memory warnings).
+    pub fn compress_scrollback_now(&self) {
+        self.shared.compress_due.store(false, Ordering::Release);
+        self.shared.compress_scrollback(None);
+    }
+
+    /// Drop cached render state so off-screen or memory-pressured panes free renderer
+    /// allocations. It is recreated lazily on the next frame.
+    pub fn trim_render_state(&self) {
+        let mut side = self.render.lock();
+        side.view = None;
+        side.background_sent = None;
+        side.theme_dirty = true;
     }
 
     /// The terminal's contents (screen, scrollback) as an engine snapshot, for
@@ -2931,6 +3020,12 @@ impl Session {
         Ok(self.shared.vt.lock().text(scrollback)?)
     }
 
+    /// The tail of the screen and scrollback covering at least `max_bytes`, selecting only
+    /// the bottom rows needed (soft wraps joined, trailing spaces trimmed).
+    pub fn text_tail(&self, max_bytes: usize) -> Result<String> {
+        Ok(self.shared.vt.lock().text_tail(max_bytes)?)
+    }
+
     /// Search screen and scrollback for literal text (smart case); empty clears.
     pub fn search(&self, needle: &str) -> Result<SearchStatus> {
         self.search_query(&SearchQuery::literal(needle))
@@ -3036,13 +3131,16 @@ impl Session {
         links::hit_test(&vt, at, &links, Cwd::reported(&vt).as_ref(), false)
     }
 
-    /// Underline the link at a viewport cell (only links that can be opened), or nothing
-    /// with `None`. Returns the link: show a pointing hand while there is one.
+    /// Underline the link at a viewport cell (only links that can be opened), or the selection
+    /// when `at` lies inside it, or nothing with `None`. Returns the hit: show a pointing hand
+    /// while there is one.
     pub fn set_hover(&self, at: Option<CellPoint>) -> Option<Hit> {
         let mut input = self.pointer.lock();
         let hit = at.and_then(|at| {
             let vt = self.shared.vt.lock();
-            links::hit_test(&vt, at, &input.links, Cwd::reported(&vt).as_ref(), true)
+            let cwd = Cwd::reported(&vt);
+            links::selection_hit(&vt, at, &input.links, cwd.as_ref())
+                .or_else(|| links::hit_test(&vt, at, &input.links, cwd.as_ref(), true))
         });
         if hit != input.hover {
             input.hover.clone_from(&hit);
@@ -3104,7 +3202,21 @@ impl Session {
         let vt = self.shared.vt.lock();
         let cwd = Cwd::reported(&vt);
         match at {
-            Some(at) => links::hit_test(&vt, at, &input.links, cwd.as_ref(), true)?.target,
+            Some(at) => {
+                if links::selection_contains(&vt, at) {
+                    return links::selection_target(
+                        &vt.selection_text()?,
+                        &input.links,
+                        cwd.as_ref(),
+                    );
+                }
+                links::hit_test(&vt, at, &input.links, cwd.as_ref(), true)
+                    .and_then(|hit| hit.target)
+                    .or_else(|| {
+                        let selected = vt.selection_text()?;
+                        links::selection_target(&selected, &input.links, cwd.as_ref())
+                    })
+            }
             None => match &input.hover {
                 Some(hit)
                     if matches!(hit.target, Some(LinkTarget::File { .. }))
@@ -3180,7 +3292,11 @@ impl Session {
 
     /// Record a direct program's command line and output range before any `[pytty]` exit notice.
     pub(crate) fn record_program_command(&self, header: Option<String>) {
-        self.shared.vt.lock().record_program_command(header);
+        let mut vt = self.shared.vt.lock();
+        vt.record_program_command(header);
+        self.shared
+            .alt_screen
+            .store(vt.alt_screen(), Ordering::Release);
     }
 
     /// Carry a finished program's command and output text into a replacement pane.
@@ -3227,7 +3343,7 @@ impl Session {
     }
 
     pub fn cwd(&self) -> Option<Cwd> {
-        Cwd::reported(&self.shared.vt.lock())
+        self.shared.cwd.lock().clone()
     }
 
     /// The program in the foreground: the shell itself when nothing else runs. `None`
@@ -3402,6 +3518,9 @@ impl Session {
         for line in text.lines() {
             vt.feed(format!("\x1b[0;1m{line}\x1b[0m\r\n").as_bytes());
         }
+        self.shared
+            .alt_screen
+            .store(vt.alt_screen(), Ordering::Release);
         drop(vt);
         self.shared.mark_dirty();
     }
@@ -3516,6 +3635,12 @@ impl Session {
         self.shared.render_dirty.load(Ordering::Acquire)
     }
 
+    /// The next output wakes the frontend again. For a reader of the text of the screen, call it
+    /// before the read: while a conversation covers the terminal, no frame does that.
+    pub fn expect_output(&self) {
+        self.shared.expect_output();
+    }
+
     /// Drain pending events.
     pub fn poll_events(&self) -> Vec<Event> {
         self.shared.wakeup_pending.store(false, Ordering::Release);
@@ -3579,6 +3704,31 @@ impl Session {
         }
     }
 
+    /// The text before the cursor when a predicted echo needs it, read with the frame that it is
+    /// drawn over. `None`: nothing is predicted.
+    fn echo_line(&self, vt: &Vt) -> Option<Option<String>> {
+        let Program::Pty { master, .. } = &self.program else {
+            return None;
+        };
+        let state = master.tyttyy_echo_state().filter(|echo| echo.is_remote)?;
+        let mut echo = self.predictive_echo.lock();
+        echo.set_alt_screen(self.shared.alt_screen.load(Ordering::Acquire));
+        echo.set_echo_enabled(state.echo_enabled);
+        echo.on_ack(state.acked_bytes, Instant::now());
+        // The prompt before the first key, too: `overlay` remembers it.
+        Some(vt.text_before_cursor())
+    }
+
+    fn echo_overlay(&self, line: Option<&str>) -> Option<EchoOverlay> {
+        let now = Instant::now();
+        let mut echo = self.predictive_echo.lock();
+        let overlay = echo.overlay(line, now);
+        if echo.wants_frame(now) {
+            self.shared.set_dirty();
+        }
+        overlay
+    }
+
     fn render_shared(&self, side: &mut RenderSide, shared: &mut SharedFrame) -> Result<()> {
         if self.render_into(side, &mut shared.frame)? {
             shared.changed();
@@ -3595,31 +3745,17 @@ impl Session {
             let hover = input.hover.as_ref().map(|hit| (hit.start, hit.end));
             (input.focused, hover, input.preedit.clone())
         };
-        let echo_overlay = if let Program::Pty { master, .. } = &self.program
-            && let Some(echo) = master.tyttyy_echo_state()
-        {
-            let mut pe = self.predictive_echo.lock();
-            pe.set_alt_screen(self.shared.vt.lock().alt_screen());
-            if echo.last_input_ack > 0 {
-                pe.on_ack(echo.last_input_ack, echo.echo_enabled, Instant::now());
-            } else {
-                pe.set_echo_enabled(echo.echo_enabled);
-            }
-            pe.overlay_text()
-        } else {
-            None
-        };
-        let preedit = ime_preedit.or_else(|| {
-            echo_overlay.map(|text| {
-                let len = text.len();
-                (text, len)
-            })
-        });
+        let mut echo_line = None;
         let mut cursor_blink_on = self.blink_on.load(Ordering::Acquire);
         if frame.rows.is_empty() {
             // A new frame, so maybe a new renderer: it has none of the images.
-            side.view.forget_images();
+            if let Some(view) = &mut side.view {
+                view.forget_images();
+            }
             side.background_sent = None;
+        }
+        if side.view.is_none() && !self.shared.holding.load(Ordering::Acquire) {
+            side.view = Some(RenderView::new()?);
         }
         let (pending, search, hover, times, resized) = {
             let mut vt = self.shared.lock_vt_timed();
@@ -3629,13 +3765,27 @@ impl Session {
                 return Ok(false);
             }
             // The timestamp column comes and goes with timestamps and the alternate screen.
-            let (shows_times, _, resized) = self.fit(&mut vt)?;
+            let (shows_times, _, resized) = self.fit(&mut vt, self.gives_size())?;
+            let view = match &mut side.view {
+                Some(view) => view,
+                None => side.view.insert(RenderView::new()?),
+            };
             // Rendering brings the search up to date with new output.
-            let pending = vt.begin_render(&mut side.view)?;
+            let pending = vt.begin_render(view)?;
             let hover = hover.and_then(|(start, end)| HoverSpan::visible(&vt, start, end));
             let times = shows_times.then(|| vt.row_times());
+            if ime_preedit.is_none() {
+                echo_line = self.echo_line(&vt);
+            }
             (pending, search_news(&mut vt), hover, times, resized)
         };
+        let mut preedit_back = 0;
+        let preedit_echo = ime_preedit.is_none();
+        let preedit = ime_preedit.or_else(|| {
+            let overlay = self.echo_overlay(echo_line?.as_deref())?;
+            preedit_back = overlay.back;
+            Some((overlay.text, overlay.caret))
+        });
         self.resize_pty(resized)?;
         let timestamps = times.map(crate::timestamps::format_rows);
         self.report_search(search);
@@ -3669,6 +3819,8 @@ impl Session {
                 preedit: preedit
                     .as_ref()
                     .map(|(text, caret)| (text.as_str(), *caret)),
+                preedit_back,
+                preedit_echo,
                 badge: side.badge.as_deref(),
                 flash,
                 broadcast: self.shared.broadcast.load(Ordering::Acquire),
@@ -4032,9 +4184,13 @@ impl Pipeline {
     fn read_loop(self: Arc<Self>, mut reader: PtyReader) {
         let mut buf = vec![0u8; READ_BUFFER];
         loop {
-            let n = match reader.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => n,
+            let n = match reader.read_or_resize(&mut buf) {
+                Ok(pytty_pty::ReadEvent::Eof) => break,
+                Ok(pytty_pty::ReadEvent::Resize(size)) => {
+                    self.apply_stream_resize(size);
+                    continue;
+                }
+                Ok(pytty_pty::ReadEvent::Data(n)) => n,
                 Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(_) => break,
             };
@@ -4049,6 +4205,26 @@ impl Pipeline {
         self.more.notify_all();
         if !parser_finishes {
             self.shared.finish_reading();
+        }
+    }
+
+    /// Resize the local VT in stream order after any buffered bytes finish parsing.
+    fn apply_stream_resize(&self, size: PtySize) {
+        let mut backlog = self.backlog.lock();
+        while backlog.thread && !backlog.data.is_empty() {
+            self.more.notify_one();
+            self.room.wait(&mut backlog);
+        }
+        drop(backlog);
+        let _parser = self.parser.lock();
+        let mut vt = self.shared.vt.lock();
+        let cur = vt.size();
+        let cols = size.cols.max(1);
+        let rows = size.rows.max(1);
+        if (cur.cols, cur.rows) != (cols, rows) {
+            let _ = vt.resize(GridSize { cols, rows, ..cur });
+            drop(vt);
+            self.shared.mark_dirty();
         }
     }
 
@@ -4186,14 +4362,17 @@ fn process_output(
             // Also under it: a frame never sees a hold whose start is not recorded.
             let render = shared.update_hold(vt.render_held());
             let modes = reporter.is_some().then(|| vt.modes());
-            (
-                used,
-                vt.take_replies(),
-                vt.take_events(),
-                render,
-                stop,
-                modes,
-            )
+            let events = vt.take_events();
+            let has_pwd = events.iter().any(|e| matches!(e, VtEvent::PwdChanged(_)));
+            let has_reset = events.iter().any(|e| matches!(e, VtEvent::FullReset));
+            if has_pwd || has_reset {
+                *shared.cwd.lock() = Cwd::reported(&vt);
+            }
+            if has_reset {
+                *shared.vt_title.lock() = vt.title();
+            }
+            shared.alt_screen.store(vt.alt_screen(), Ordering::Release);
+            (used, vt.take_replies(), events, render, stop, modes)
         };
         if is_replay {
             replay_rem = replay_rem.saturating_sub(used as u64);
@@ -4377,23 +4556,58 @@ struct WriteChunk {
     bytes: Vec<u8>,
 }
 
+const WRITER_IDLE_TIMEOUT: Duration = Duration::from_secs(5);
+
 struct Queue {
+    /// The number of all bytes that were sent.
+    sent: u64,
     /// Writes queued for the writer thread and not written yet, the one it is writing
     /// included. While there are any, new writes queue behind them.
     pending: usize,
     /// Writes straight to the terminal (Unix PTYs); `None` sends everything through the
     /// queue.
     direct: Option<PtyWriter>,
+    /// Fallback writer kept while no `pytty-pty-writer` thread is running (Unix PTYs).
+    idle_writer: Option<PtyWriter>,
+    /// Receiver handed to the writer thread when spawned lazily (Unix PTYs).
+    rx: Option<Receiver<WriteChunk>>,
+    /// Whether a `pytty-pty-writer` thread is currently running.
+    writer_active: bool,
+    /// Idle timeout before a lazily spawned writer thread exits.
+    idle_timeout: Duration,
 }
 
 impl Input {
-    /// Input for a PTY, with a writer thread for what the terminal does not take at once.
+    /// Input for a PTY. On Unix, the fallback writer thread is spawned lazily when a write
+    /// queues and exits after [`WRITER_IDLE_TIMEOUT`] of idleness. On Windows, the writer
+    /// thread stays eager because ConPTY has no non-blocking write.
     fn pty(writer: PtyWriter) -> std::io::Result<Self> {
-        // ConPTY has no write that cannot block.
         let direct = cfg!(unix).then(|| writer.try_clone()).transpose()?;
+        let is_lazy = direct.is_some();
         let (input, rx) = Self::new(direct);
-        let queue = input.queue.clone();
-        spawn_thread("pytty-pty-writer", move || write_loop(writer, &rx, &queue))?;
+        if is_lazy {
+            let mut q = input.queue.lock();
+            q.idle_writer = Some(writer);
+            q.rx = Some(rx);
+        } else {
+            let queue = input.queue.clone();
+            queue.lock().writer_active = true;
+            spawn_thread("pytty-pty-writer", move || {
+                write_loop(writer, rx, &queue, None)
+            })?;
+        }
+        Ok(input)
+    }
+
+    #[cfg(test)]
+    fn pty_lazy_with_timeout(writer: PtyWriter, timeout: Duration) -> std::io::Result<Self> {
+        let direct = writer.try_clone()?;
+        let (input, rx) = Self::new(Some(direct));
+        let mut q = input.queue.lock();
+        q.idle_writer = Some(writer);
+        q.rx = Some(rx);
+        q.idle_timeout = timeout;
+        drop(q);
         Ok(input)
     }
 
@@ -4404,8 +4618,38 @@ impl Input {
 
     fn new(direct: Option<PtyWriter>) -> (Self, Receiver<WriteChunk>) {
         let (tx, rx) = mpsc::channel();
-        let queue = Arc::new(Mutex::new(Queue { pending: 0, direct }));
+        let queue = Arc::new(Mutex::new(Queue {
+            sent: 0,
+            pending: 0,
+            direct,
+            idle_writer: None,
+            rx: None,
+            writer_active: false,
+            idle_timeout: WRITER_IDLE_TIMEOUT,
+        }));
         (Self { queue, tx }, rx)
+    }
+
+    /// Ensure the fallback writer thread is running for lazy Unix inputs.
+    /// Must be called while holding `self.queue`.
+    fn ensure_writer(&self, queue: &mut Queue) -> bool {
+        if queue.writer_active {
+            return true;
+        }
+        let (Some(writer), Some(rx)) = (queue.idle_writer.take(), queue.rx.take()) else {
+            return false;
+        };
+        let q = self.queue.clone();
+        let idle_timeout = queue.idle_timeout;
+        if spawn_thread("pytty-pty-writer", move || {
+            write_loop(writer, rx, &q, Some(idle_timeout))
+        })
+        .is_err()
+        {
+            return false;
+        }
+        queue.writer_active = true;
+        true
     }
 
     /// Write `bytes`: at once where it can, else after what is queued.
@@ -4413,8 +4657,14 @@ impl Input {
         self.send_from(bytes, InputSource::User);
     }
 
+    /// The number of all bytes that were sent, those that wait included.
+    fn sent(&self) -> u64 {
+        self.queue.lock().sent
+    }
+
     fn send_from(&self, bytes: Vec<u8>, source: InputSource) {
         let mut queue = self.queue.lock();
+        queue.sent += bytes.len() as u64;
         let mut written = 0;
         if queue.pending == 0
             && let Some(direct) = &mut queue.direct
@@ -4433,6 +4683,9 @@ impl Input {
             }
         }
         // Queued under the lock, so whatever is sent after this goes after it.
+        if queue.direct.is_some() && !self.ensure_writer(&mut queue) {
+            return;
+        }
         let rest = if written == 0 {
             bytes
         } else {
@@ -4458,6 +4711,10 @@ impl Input {
             return;
         }
         let mut queue = self.queue.lock();
+        queue.sent += bytes.len() as u64;
+        if queue.direct.is_some() && !self.ensure_writer(&mut queue) {
+            return;
+        }
         if self
             .tx
             .send(WriteChunk {
@@ -4472,13 +4729,45 @@ impl Input {
     }
 }
 
-fn write_loop(mut writer: PtyWriter, input: &Receiver<WriteChunk>, queue: &Mutex<Queue>) {
-    for chunk in input {
+fn write_loop(
+    mut writer: PtyWriter,
+    input: Receiver<WriteChunk>,
+    queue: &Mutex<Queue>,
+    idle_timeout: Option<Duration>,
+) {
+    loop {
+        let chunk = match idle_timeout {
+            Some(timeout) => match input.recv_timeout(timeout) {
+                Ok(chunk) => chunk,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    let mut q = queue.lock();
+                    if q.pending == 0 {
+                        q.idle_writer = Some(writer);
+                        q.rx = Some(input);
+                        q.writer_active = false;
+                        return;
+                    }
+                    continue;
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    queue.lock().writer_active = false;
+                    return;
+                }
+            },
+            None => match input.recv() {
+                Ok(chunk) => chunk,
+                Err(_) => {
+                    queue.lock().writer_active = false;
+                    return;
+                }
+            },
+        };
         if let Some(delay) = chunk.delay {
             std::thread::sleep(delay);
         }
         if writer.write_all_from(&chunk.bytes, chunk.source).is_err() {
-            break;
+            queue.lock().writer_active = false;
+            return;
         }
         queue.lock().pending -= 1;
     }
@@ -4618,6 +4907,26 @@ mod tests {
         shared.dirty_notified.store(false, Ordering::SeqCst);
         shared.mark_dirty();
         assert_eq!(count.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn a_reader_of_the_text_hears_of_each_output_without_frames() {
+        let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let wakeup: Wakeup = Arc::new({
+            let count = count.clone();
+            move || {
+                count.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        let shared = Shared::new(Vt::new(10, 2).unwrap(), Some(wakeup));
+        for n in 1..4 {
+            shared.mark_dirty();
+            shared.mark_dirty();
+            assert_eq!(count.load(Ordering::SeqCst), n);
+            shared.expect_output();
+        }
+        let waits = shared.render_dirty.load(Ordering::SeqCst);
+        assert!(waits, "a frame still has it to draw");
     }
 
     #[test]
@@ -5065,5 +5374,144 @@ mod tests {
         assert_eq!(*session.sent_size.lock(), Some(grid));
         session.reclaim_size();
         assert_eq!(*session.sent_size.lock(), Some(grid));
+    }
+
+    #[test]
+    fn apply_stream_resize_updates_vt_before_wide_output() {
+        let shared = Arc::new(Shared::new(Vt::new(100, 30).unwrap(), None));
+        let (input, _rx) = Input::queued();
+        let pipeline = Pipeline::new(shared.clone(), input, None);
+
+        pipeline.apply_stream_resize(PtySize {
+            cols: 125,
+            rows: 58,
+            cell_width: 0,
+            cell_height: 0,
+        });
+        assert_eq!(shared.vt.lock().size().cols, 125);
+        assert_eq!(shared.vt.lock().size().rows, 58);
+
+        let line = "a".repeat(125);
+        pipeline.parse(line.as_bytes());
+        let text = shared.vt.lock().text(false).unwrap();
+        let first_line = text.lines().next().unwrap_or("");
+        assert_eq!(first_line.len(), 125);
+    }
+
+    #[test]
+    fn shared_caches_title_cwd_and_alt_screen() {
+        let shared = Shared::new(Vt::new(40, 10).unwrap(), None);
+        assert_eq!(shared.title(), "");
+        assert_eq!(*shared.cwd.lock(), None);
+        assert!(!shared.alt_screen.load(Ordering::Acquire));
+
+        process_output(&shared, b"\x1b]2;hello\x07", None, None);
+        assert_eq!(shared.title(), "hello");
+
+        process_output(&shared, b"\x1b]7;file://host.local/tmp/dir\x07", None, None);
+        assert_eq!(
+            *shared.cwd.lock(),
+            Some(Cwd {
+                path: PathBuf::from("/tmp/dir"),
+                host: Some("host.local".into()),
+            })
+        );
+
+        // Plain CurrentDir preserves host from previous OSC 7.
+        process_output(&shared, b"\x1b]1337;CurrentDir=/tmp/other\x07", None, None);
+        assert_eq!(
+            *shared.cwd.lock(),
+            Some(Cwd {
+                path: PathBuf::from("/tmp/other"),
+                host: Some("host.local".into()),
+            })
+        );
+
+        process_output(&shared, b"\x1b[?1049h", None, None);
+        assert!(shared.alt_screen.load(Ordering::Acquire));
+        process_output(&shared, b"\x1b[?1049l", None, None);
+        assert!(!shared.alt_screen.load(Ordering::Acquire));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lazy_writer_spawns_on_queue_exits_when_idle_and_respawns() {
+        use std::io::Read as _;
+        let mut pty = pytty_pty::spawn(
+            &pytty_pty::Command::new("/bin/cat"),
+            PtySize {
+                cols: 80,
+                rows: 24,
+                cell_width: 0,
+                cell_height: 0,
+            },
+        )
+        .unwrap();
+        let input = Input::pty_lazy_with_timeout(pty.writer, Duration::from_millis(80)).unwrap();
+        // No writer thread spawned eagerly.
+        assert!(!input.queue.lock().writer_active);
+        assert!(input.queue.lock().idle_writer.is_some());
+
+        // Queued writes spawn the thread and preserve FIFO order.
+        input.send_after(b"first-".to_vec(), Duration::from_millis(10));
+        input.send_from(b"second\n".to_vec(), InputSource::User);
+        assert!(input.queue.lock().writer_active);
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut collected = Vec::new();
+        let mut buf = [0u8; 64];
+        while !collected
+            .windows(13)
+            .any(|w| w == b"first-second\r" || w == b"first-second\n")
+            && Instant::now() < deadline
+        {
+            if let Ok(n) = pty.reader.read(&mut buf)
+                && n > 0
+            {
+                collected.extend_from_slice(&buf[..n]);
+            }
+        }
+        let text = String::from_utf8_lossy(&collected);
+        assert!(text.contains("first-second"), "got: {text:?}");
+
+        // Wait for idle exit.
+        let exit_deadline = Instant::now() + Duration::from_secs(2);
+        while input.queue.lock().writer_active && Instant::now() < exit_deadline {
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        assert!(!input.queue.lock().writer_active);
+        assert!(input.queue.lock().idle_writer.is_some());
+
+        // Respawn on a subsequent queued write.
+        input.send_after(b"third\n".to_vec(), Duration::from_millis(5));
+        assert!(input.queue.lock().writer_active);
+        let _ = pty.child.hangup();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn render_state_is_lazy_and_trimmable() {
+        let config = SessionConfig {
+            command: vec!["/bin/cat".into()],
+            cwd: Some(std::path::PathBuf::from("/")),
+            size: GridSize::new(40, 10),
+            ..SessionConfig::default()
+        };
+        let session = Session::spawn(config, Arc::new(|| {})).unwrap();
+        assert!(session.render.lock().view.is_none());
+
+        let mut frame = Frame::default();
+        let _ = session.fill_frame(&mut frame).unwrap();
+        assert!(session.render.lock().view.is_some());
+
+        session.trim_render_state();
+        assert!(session.render.lock().view.is_none());
+        assert!(session.render.lock().theme_dirty);
+        assert_eq!(session.render.lock().background_sent, None);
+
+        // Recreates lazily on next frame.
+        let _ = session.fill_frame(&mut frame).unwrap();
+        assert!(session.render.lock().view.is_some());
+        session.compress_scrollback_now();
     }
 }

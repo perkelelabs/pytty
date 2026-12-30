@@ -57,10 +57,8 @@ report), when pytty does not run, or when pytty refuses a value (an `--app` with
 `--msg` with a control character).
 
 `--space N` takes the id of a space from `pytty list`. The space commands (`new-space`,
-`rename-space`, and `--space` of `new-tab` and `focus`) need an app that shows spaces. The
-Linux and macOS apps show spaces. On Windows, pytty does not show spaces yet, so these
-commands fail with "not available: this pytty does not show spaces yet". They also fail when the app that runs is an older build that
-has no spaces (after an update, before you start pytty again): the CLI asks the app first,
+`rename-space`, and `--space` of `new-tab` and `focus`) fail when the app that runs is an
+older build that has no spaces (after an update, before you start pytty again): the CLI asks the app first,
 because an older app does not read `--space`. The text of `pytty list` shows the spaces of
 a window that has two or more:
 

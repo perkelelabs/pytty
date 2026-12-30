@@ -10,6 +10,7 @@
 //! the workspace directly.
 
 mod activity;
+mod agent_icon;
 mod agents;
 mod broadcast;
 mod command_check;
@@ -28,6 +29,7 @@ mod send_files;
 mod servers;
 mod shared;
 mod sidebar_look;
+mod space_icon;
 mod space_name;
 mod spaces;
 mod tmux;
@@ -37,8 +39,8 @@ mod views;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use parking_lot::Mutex;
 use pytty_vt::{
@@ -251,11 +253,13 @@ pub struct SpawnOptions {
 }
 
 pub use activity::{ActivityEntry, ActivityGroup};
+pub use agent_icon::AgentIcon;
 pub use agents::{AgentPane, AgentPaneRow, AgentPaneState, AgentsHeading, AgentsListRow};
 pub use broadcast::Broadcast;
 pub use insert_path::{
     InsertPath, MAX_PATH_ITEMS, PathCompletion, PathItem, PathItemKind, PathList,
 };
+pub use link_opening::FileLink;
 pub use machines::{MachineLink, MachineRow, OwnMachine};
 pub use move_machine::TabMoveState;
 pub use navigation::{SidebarItem, SidebarNavigation};
@@ -267,6 +271,7 @@ pub use restore::{
 pub use send_files::FileToSend;
 pub use servers::{ServerPick, ServerRow};
 pub use sidebar_look::{STATE_CONTRAST, SidebarLook};
+pub use space_icon::ProjectIcon;
 pub use spaces::{
     OpenedTab, SIDEBAR_SPLIT_MAX, SIDEBAR_SPLIT_MIN, SIDEBAR_WIDTH, SIDEBAR_WIDTH_MAX,
     SIDEBAR_WIDTH_MIN, SpaceSnapshot, WindowSpaces,
@@ -665,6 +670,78 @@ struct PendingSequence {
     window: WindowId,
     pane: PaneId,
     first: KeyChord,
+    /// Physical key code of the first key press.
+    first_code: KeyCode,
+    /// Whether `first_code` is still held down (for single-key prefixes).
+    first_held: bool,
+}
+
+/// Active held-prefix `first_agent` cycle: while the user keeps the prefix key (or its
+/// modifier, such as `Ctrl` in `ctrl+f`) held down after `prefix+space`, further presses of
+/// `second` repeat `Action::FirstAgent` and the prefix indicator stays on screen.
+#[derive(Clone, Copy, Debug)]
+struct HeldPrefixCycle {
+    /// The window and pane currently showing the prefix indicator for the held cycle.
+    window: WindowId,
+    pane: PaneId,
+    /// Prefix chord shown in the indicator (e.g. `ctrl+f` or `§`).
+    prefix: KeyChord,
+    /// Physical key code of the prefix key press (e.g. `KeyCode::KeyF` or `KeyCode::Section`).
+    prefix_code: KeyCode,
+    /// The second chord that runs `Action::FirstAgent` (e.g. `space`).
+    second: KeyChord,
+}
+
+impl HeldPrefixCycle {
+    /// Whether `event` is a `Press` of the cycle's second chord while the prefix (or its
+    /// modifiers) stays held.
+    fn matches_second(&self, event: &KeyEvent) -> bool {
+        if event.action != KeyAction::Press || is_modifier(event.code) {
+            return false;
+        }
+        if self.prefix.mods.is_empty() {
+            return KeyBindings::event_chords(event).any(|chord| chord == self.second);
+        }
+        if !event.mods.binding_mods().contains(self.prefix.mods) {
+            return false;
+        }
+        let strip = self.prefix.mods - self.second.mods;
+        let normalized = KeyEvent {
+            mods: event.mods & !strip,
+            ..event.clone()
+        };
+        KeyBindings::event_chords(&normalized).any(|chord| chord == self.second)
+    }
+
+    /// Whether `event` is a repeat of the held prefix key itself.
+    fn repeats_prefix(&self, event: &KeyEvent) -> bool {
+        event.action == KeyAction::Repeat && event.code == self.prefix_code
+    }
+
+    /// Whether `key_is_bound` / `key_is_bound_in` claims `event` before the input method.
+    fn claims(&self, event: &KeyEvent) -> bool {
+        self.matches_second(event) || self.repeats_prefix(event)
+    }
+
+    /// Whether releasing `code` ends the prefix hold.
+    fn released_by(&self, code: KeyCode) -> bool {
+        if self.prefix.mods.is_empty() {
+            code == self.prefix_code
+        } else {
+            modifier_of_key(code).intersects(self.prefix.mods)
+        }
+    }
+}
+
+/// The modifier bit that a modifier key toggles, or empty for non-modifier keys.
+fn modifier_of_key(code: KeyCode) -> Mods {
+    match code {
+        KeyCode::ShiftLeft | KeyCode::ShiftRight => Mods::SHIFT,
+        KeyCode::ControlLeft | KeyCode::ControlRight => Mods::CTRL,
+        KeyCode::AltLeft | KeyCode::AltRight => Mods::ALT,
+        KeyCode::MetaLeft | KeyCode::MetaRight => Mods::SUPER,
+        _ => Mods::empty(),
+    }
 }
 
 /// The second key of the last key sequence while it is held.
@@ -730,6 +807,8 @@ pub struct Workspace {
     consumed_keys: HashSet<KeyCode>,
     /// The key sequence that waits for its second key (ADR 0029).
     pending_sequence: Option<PendingSequence>,
+    /// Active held-prefix `first_agent` cycle while the prefix key or its modifier stays down.
+    held_prefix_cycle: Option<HeldPrefixCycle>,
     /// The second key of the last key sequence while it is held: a repeat of the key runs
     /// the action again when it repeats, and never goes to the program.
     held_sequence: Option<HeldSequence>,
@@ -796,6 +875,7 @@ pub struct Workspace {
     /// Navigation mode, while it is on in a window (`navigate_sidebar`).
     navigation: Option<navigation::Navigation>,
     repository_names: space_name::RepositoryNames,
+    project_icons: space_icon::ProjectIcons,
     /// The frontend shows spaces ([`Workspace::set_shows_spaces`]).
     shows_spaces: bool,
     /// The frontend shows machines ([`Workspace::set_shows_machines`]).
@@ -807,6 +887,9 @@ pub struct Workspace {
     moves: move_machine::TabMoves,
     /// The program names of the panes, for the agents list.
     agent_panes: agents::AgentPanes,
+    /// Set when pane membership or `prompt_panes` changed so `Watcher::sync` rebuilds
+    /// `inbox.panes`.
+    agent_watcher_dirty: bool,
     /// Debounced background writer that keeps `session.toml` current while running.
     checkpoint: restore::Checkpointer,
     /// Set whenever saved session state changes; drained once at the end of `poll_events`
@@ -873,6 +956,7 @@ impl Workspace {
             panes: HashMap::new(),
             consumed_keys: HashSet::new(),
             pending_sequence: None,
+            held_prefix_cycle: None,
             held_sequence: None,
             navigation_end_key: None,
             prefix_press: None,
@@ -909,12 +993,14 @@ impl Workspace {
             focus_history: Default::default(),
             navigation: None,
             repository_names: Default::default(),
+            project_icons: Default::default(),
             shows_spaces: false,
             shows_machines: false,
             own_machine: None,
             machine_links: Vec::new(),
             moves: Default::default(),
             agent_panes: Default::default(),
+            agent_watcher_dirty: true,
             checkpoint: restore::Checkpointer::default(),
             checkpoint_dirty: false,
             undo: undo::UndoClose::default(),
@@ -1594,13 +1680,37 @@ impl Workspace {
         }
     }
 
+    /// Refresh both timestamps and prompt marks for `pane`, computing `is_agent_pane` once.
+    pub(super) fn refresh_agent_decorations(&self, pane: PaneId) {
+        if let Some(state) = self.panes.get(&pane) {
+            let is_agent = self.is_agent_pane(pane);
+            let on = state
+                .timestamps
+                .unwrap_or_else(|| self.config.timestamps(self.pane_profile(pane)) && !is_agent);
+            state.session.set_timestamps(on);
+            state.session.set_prompt_marks(!is_agent);
+        }
+    }
+
+    /// Immediately compress scrollback across all open sessions (for OS memory warnings).
+    pub fn compress_scrollback_now(&self) {
+        for pane in self.panes.values() {
+            pane.session.compress_scrollback_now();
+        }
+    }
+
     /// Focus a pane (selecting its tab) and bring its window to the front
     /// ([`WorkspaceEvent::ActivateWindow`]).
     pub fn activate_pane(&mut self, pane: PaneId) -> bool {
+        self.end_first_agent_cycle();
+        self.activate_pane_inner(pane)
+    }
+
+    pub(super) fn activate_pane_inner(&mut self, pane: PaneId) -> bool {
         let Some(window) = self.window_of(pane) else {
             return false;
         };
-        self.focus_pane(pane);
+        self.focus_pane_inner(pane);
         self.push(WorkspaceEvent::ActivateWindow(window));
         true
     }
@@ -2054,9 +2164,80 @@ impl Workspace {
         if !moved {
             return false;
         }
-        if let Some(p) = self.panes.get_mut(&pane) {
-            p.window = destination;
+        self.panes_landed(&[pane], source, destination, &focused_before);
+        true
+    }
+
+    /// Whether [`Workspace::merge_tab`] can move the panes of `tab` next to `target`: a pane
+    /// of another tab on the same machine. Not a pinned pane, not tmux, and not a tab that
+    /// moves to another machine now.
+    pub fn can_merge_tab(&self, tab: TabId, target: PaneId) -> bool {
+        let Some(target_tab) = self
+            .window_of(target)
+            .and_then(|w| self.window(w))
+            .and_then(|w| w.layout.tab(w.layout.tab_of(target)?))
+            .map(Tab::id)
+        else {
+            return false;
+        };
+        let machine = |tab: TabId| {
+            let layout = &self.window(self.window_of_tab(tab)?)?.layout;
+            Some(layout.spaces()[layout.tab_index(tab)?.space].machine())
+        };
+        let Some(panes) = self.find_tab(tab).map(Tab::panes) else {
+            return false;
+        };
+        tab != target_tab
+            && machine(tab) == machine(target_tab)
+            && !self.moves_tab(tab)
+            && !self.moves_tab(target_tab)
+            && self.can_pin(target)
+            && panes.into_iter().all(|pane| self.can_pin(pane))
+    }
+
+    /// Move all panes of `tab` to the `dir` side of `target`, a pane of another tab (a tab
+    /// dropped on a pane, or a menu item). The panes keep their splits, the tab of `target`
+    /// shows, and `tab` closes, and so does a space or window left empty. Returns whether it
+    /// moved ([`Workspace::can_merge_tab`]).
+    pub fn merge_tab(&mut self, tab: TabId, target: PaneId, dir: Direction) -> bool {
+        if !self.can_merge_tab(tab, target) {
+            return false;
         }
+        let (Some(source), Some(destination)) = (self.window_of_tab(tab), self.window_of(target))
+        else {
+            return false;
+        };
+        let focused_before = self.keyboard_focus(&[source, destination]);
+        let Some(taken) = self.window_mut(source).and_then(|w| {
+            let at = w.layout.tab_index(tab)?;
+            w.layout.take_tab(at)
+        }) else {
+            return false;
+        };
+        let panes = taken.panes();
+        let merged = self
+            .window_mut(destination)
+            .is_some_and(|w| w.layout.merge_tab(taken, target, dir));
+        debug_assert!(merged, "can_merge_tab found the target");
+        self.panes_landed(&panes, source, destination, &focused_before);
+        true
+    }
+
+    /// The layout of `destination` got `panes` from that of `source` (the same window, or
+    /// another one, which closes when it is empty now).
+    fn panes_landed(
+        &mut self,
+        panes: &[PaneId],
+        source: WindowId,
+        destination: WindowId,
+        focused_before: &[PaneId],
+    ) {
+        for pane in panes {
+            if let Some(p) = self.panes.get_mut(pane) {
+                p.window = destination;
+            }
+        }
+        let touched = [source, destination];
         for window in touched {
             if let Some(w) = self.window_mut(window) {
                 w.prune_broadcast();
@@ -2071,8 +2252,7 @@ impl Workspace {
             }
         }
         self.layout_changed(destination);
-        self.sync_focus(&focused_before, &touched);
-        true
+        self.sync_focus(focused_before, &touched);
     }
 
     /// Whether `pin_pane` applies to `pane`: tmux lays out its own panes.
@@ -2091,6 +2271,21 @@ impl Workspace {
                 .is_some_and(|pending| self.window_of(pending.pane) == Some(window))
         {
             self.end_key_sequence();
+        }
+        if !focused {
+            if self.held_prefix_cycle.is_some_and(|c| c.window == window) {
+                self.end_held_prefix_cycle();
+            }
+            if self.agent_panes.cycle_window() == Some(window) {
+                self.end_first_agent_cycle();
+            }
+        } else {
+            if self.held_prefix_cycle.is_some_and(|c| c.window != window) {
+                self.end_held_prefix_cycle();
+            }
+            if self.agent_panes.cycle_window().is_some_and(|w| w != window) {
+                self.end_first_agent_cycle();
+            }
         }
         let last = self.focus_count;
         let Some(w) = self.window_mut(window) else {
@@ -2201,6 +2396,11 @@ impl Workspace {
 
     /// Focus a pane (e.g. it was clicked), selecting its tab.
     pub fn focus_pane(&mut self, pane: PaneId) -> bool {
+        self.end_first_agent_cycle();
+        self.focus_pane_inner(pane)
+    }
+
+    pub(super) fn focus_pane_inner(&mut self, pane: PaneId) -> bool {
         let Some(window) = self.window_of(pane) else {
             return false;
         };
@@ -2213,6 +2413,7 @@ impl Workspace {
     }
 
     pub fn select_tab(&mut self, window: WindowId, tab: TabId) -> bool {
+        self.end_first_agent_cycle();
         self.change_layout(window, |layout| {
             layout
                 .tab_index(tab)
@@ -2225,6 +2426,21 @@ impl Workspace {
     pub fn set_tab_title(&mut self, tab: TabId, title: Option<String>) -> bool {
         self.rename_tmux_window(tab, title.as_deref());
         self.title_tab(tab, title)
+    }
+
+    /// Mark `tab` as a favorite, on all computers of the cluster. `false`: the tab is gone.
+    pub fn set_tab_favorite(&mut self, tab: TabId, favorite: bool) -> bool {
+        let Some(window) = self.window_of_tab(tab) else {
+            return false;
+        };
+        self.change_layout(window, |layout| {
+            let tab = layout.tab_index(tab).and_then(|i| layout.tab_mut(i));
+            tab.map(|tab| tab.favorite = favorite).is_some()
+        })
+    }
+
+    pub fn is_tab_favorite(&self, tab: TabId) -> bool {
+        self.find_tab(tab).is_some_and(|tab| tab.favorite)
     }
 
     /// The user-set title of `tab`, or `None` when it follows the focused pane's title.
@@ -2483,7 +2699,11 @@ impl Workspace {
         if event.action != KeyAction::Repeat {
             return false;
         }
-        if self.pending_sequence.is_some() {
+        if self.pending_sequence.is_some()
+            || self
+                .held_prefix_cycle
+                .is_some_and(|cycle| cycle.prefix_code == event.code)
+        {
             return true;
         }
         if let Some(held) = self.held_sequence
@@ -2511,6 +2731,17 @@ impl Workspace {
         }
         if event.action == KeyAction::Release {
             self.broadcast_released();
+            if let Some(pending) = &mut self.pending_sequence
+                && pending.first_code == event.code
+            {
+                pending.first_held = false;
+            }
+            if self
+                .held_prefix_cycle
+                .is_some_and(|cycle| cycle.released_by(event.code))
+            {
+                self.end_held_prefix_cycle();
+            }
             if self
                 .held_sequence
                 .is_some_and(|held| held.code == event.code)
@@ -2561,6 +2792,12 @@ impl Workspace {
         // A key sequence that waits gets its second key before navigation mode does.
         if self.sequence_key(pane, event)? {
             return Ok(true);
+        }
+        if event.action != KeyAction::Release
+            && !is_modifier(event.code)
+            && self.shortcut_in(pane, event) != Some(Action::FirstAgent)
+        {
+            self.end_first_agent_cycle();
         }
         if self.navigation_key(pane, event) {
             return Ok(true);
@@ -2631,8 +2868,23 @@ impl Workspace {
             && held.repeats(event)
         {
             self.consumed_keys.insert(held.code);
+            if self.held_prefix_cycle.is_some_and(|cycle| {
+                !cycle.prefix.mods.is_empty()
+                    && !event.mods.binding_mods().contains(cycle.prefix.mods)
+            }) {
+                self.end_held_prefix_cycle();
+            }
             if let Some(action) = held.action.filter(|action| action.repeats()) {
+                let window = self.window_of(pane);
+                let events = self.events.len();
                 self.perform(action, pane)?;
+                let after_pane = self.keyboard_pane_after(window, events);
+                if let Some(held) = &mut self.held_sequence {
+                    held.other_pane = after_pane != Some(pane);
+                }
+                if action == Action::FirstAgent {
+                    self.follow_held_prefix_cycle(window, after_pane);
+                }
             }
             return Ok(true);
         }
@@ -2640,6 +2892,39 @@ impl Workspace {
         // action that moved the focus to a text field of the frontend). A modifier does not.
         if event.action == KeyAction::Press && !is_modifier(event.code) {
             self.held_sequence = None;
+        }
+        if let Some(cycle) = self.held_prefix_cycle {
+            if event.action == KeyAction::Release {
+                return Ok(false);
+            }
+            if !cycle.prefix.mods.is_empty()
+                && !event.mods.binding_mods().contains(cycle.prefix.mods)
+            {
+                self.end_held_prefix_cycle();
+            } else if cycle.repeats_prefix(event) {
+                self.consumed_keys.insert(event.code);
+                return Ok(true);
+            } else if is_modifier(event.code) {
+                return Ok(false);
+            } else if cycle.matches_second(event) {
+                self.consumed_keys.insert(event.code);
+                self.held_sequence = Some(HeldSequence {
+                    code: event.code,
+                    action: Some(Action::FirstAgent),
+                    other_pane: false,
+                });
+                let window = self.window_of(pane);
+                let events = self.events.len();
+                self.perform(Action::FirstAgent, pane)?;
+                let after_pane = self.keyboard_pane_after(window, events);
+                if let Some(held) = &mut self.held_sequence {
+                    held.other_pane = after_pane != Some(pane);
+                }
+                self.follow_held_prefix_cycle(window, after_pane);
+                return Ok(true);
+            } else {
+                self.end_held_prefix_cycle();
+            }
         }
         let Some(pending) = self.pending_sequence else {
             // In copy mode its keys come first: Ctrl-F is a page down there. Navigation mode
@@ -2665,6 +2950,8 @@ impl Workspace {
                 window,
                 pane,
                 first,
+                first_code: event.code,
+                first_held: true,
             });
             self.push(WorkspaceEvent::PrefixPending {
                 window,
@@ -2692,8 +2979,8 @@ impl Workspace {
         if event.action == KeyAction::Repeat {
             return Ok(true);
         }
-        self.end_key_sequence();
         if event.code == KeyCode::Unidentified && event.text.is_some() {
+            self.end_key_sequence();
             return Ok(false);
         }
         self.consumed_keys.insert(event.code);
@@ -2705,43 +2992,132 @@ impl Workspace {
         });
         // Escape always cancels: no sequence has it as its second key.
         if event.code == KeyCode::Escape {
+            self.end_key_sequence();
+            self.end_first_agent_cycle();
             return Ok(true);
         }
-        if let Some(binding) = self
+        let matched = self
             .bindings
-            .lookup_sequence_end_binding(pending.first, event)
-            .cloned()
-        {
-            match binding {
-                Binding::Action(action) => {
-                    let window = self.window_of(pane);
-                    let events = self.events.len();
-                    if let Some(held) = &mut self.held_sequence {
-                        held.action = Some(action);
-                    }
-                    self.perform(action, pane)?;
-                    // An action that gives the keyboard to a text field of the frontend keeps the
-                    // pane: the release of the key can go to the field, so a later press of the key
-                    // in the terminal is a new key.
-                    let other_pane = self.keyboard_pane_after(window, events) != Some(pane);
-                    if let Some(held) = &mut self.held_sequence {
-                        held.other_pane = other_pane;
-                    }
+            .lookup_sequence_end_entry(pending.first, event)
+            .map(|(second, binding)| (second, binding.clone()))
+            .or_else(|| {
+                if self.bindings.prefix() != Some(pending.first)
+                    || pending.first.mods.is_empty()
+                    || !event.mods.binding_mods().contains(pending.first.mods)
+                {
+                    return None;
                 }
-                Binding::Send(send) => {
-                    if let Some(session) = self.session(pane)
-                        && !session.copy_mode()
-                        && (send.scope == SendScope::Always || session.is_primary_legacy_keys())
-                    {
-                        session.send_typed_bytes(&send.bytes);
-                        for peer in self.broadcast_peers(pane) {
-                            let _ = peer.send_typed_bytes(&send.bytes);
-                        }
+                let stripped = KeyEvent {
+                    mods: event.mods & !pending.first.mods,
+                    ..event.clone()
+                };
+                self.bindings
+                    .lookup_sequence_end_entry(pending.first, &stripped)
+                    .filter(|(_, binding)| matches!(binding, Binding::Action(Action::FirstAgent)))
+                    .map(|(second, binding)| (second, binding.clone()))
+            });
+        let arm_held_prefix = matches!(matched, Some((_, Binding::Action(Action::FirstAgent))))
+            && self.bindings.prefix() == Some(pending.first)
+            && if pending.first.mods.is_empty() {
+                pending.first_held
+            } else {
+                event.mods.binding_mods().contains(pending.first.mods)
+            };
+        if arm_held_prefix {
+            // Keep the prefix indicator on screen as it transitions into `held_prefix_cycle`.
+            self.pending_sequence = None;
+        } else {
+            self.end_key_sequence();
+        }
+        match matched {
+            Some((second, Binding::Action(action))) => {
+                let window = self.window_of(pane);
+                let events = self.events.len();
+                if let Some(held) = &mut self.held_sequence {
+                    held.action = Some(action);
+                }
+                self.perform(action, pane)?;
+                // An action that gives the keyboard to a text field of the frontend keeps the
+                // pane: the release of the key can go to the field, so a later press of the key
+                // in the terminal is a new key.
+                let after_pane = self.keyboard_pane_after(window, events);
+                let other_pane = after_pane != Some(pane);
+                if let Some(held) = &mut self.held_sequence {
+                    held.other_pane = other_pane;
+                }
+                if arm_held_prefix {
+                    self.held_prefix_cycle = Some(HeldPrefixCycle {
+                        window: pending.window,
+                        pane: pending.pane,
+                        prefix: pending.first,
+                        prefix_code: pending.first_code,
+                        second,
+                    });
+                    self.follow_held_prefix_cycle(window, after_pane);
+                }
+            }
+            Some((_, Binding::Send(send))) => {
+                self.end_first_agent_cycle();
+                if let Some(session) = self.session(pane)
+                    && !session.copy_mode()
+                    && (send.scope == SendScope::Always || session.is_primary_legacy_keys())
+                {
+                    session.send_typed_bytes(&send.bytes);
+                    for peer in self.broadcast_peers(pane) {
+                        let _ = peer.send_typed_bytes(&send.bytes);
                     }
                 }
             }
+            None => {
+                self.end_first_agent_cycle();
+            }
         }
         Ok(true)
+    }
+
+    /// Move an active `held_prefix_cycle` indicator to the newly focused pane and window,
+    /// emitting `PrefixPending` hide/show events when the window changes.
+    fn follow_held_prefix_cycle(
+        &mut self,
+        fallback_window: Option<WindowId>,
+        after_pane: Option<PaneId>,
+    ) {
+        let Some(old) = self.held_prefix_cycle else {
+            return;
+        };
+        let new_pane = after_pane.unwrap_or(old.pane);
+        let new_window = after_pane
+            .and_then(|p| self.window_of(p))
+            .or(fallback_window)
+            .unwrap_or(old.window);
+        if let Some(cycle) = &mut self.held_prefix_cycle {
+            cycle.window = new_window;
+            cycle.pane = new_pane;
+        }
+        if new_window != old.window {
+            self.push(WorkspaceEvent::PrefixPending {
+                window: old.window,
+                pane: old.pane,
+                pending: false,
+            });
+            self.push(WorkspaceEvent::PrefixPending {
+                window: new_window,
+                pane: new_pane,
+                pending: true,
+            });
+        }
+    }
+
+    /// End a held-prefix `first_agent` cycle and hide its indicator, leaving
+    /// `agent_panes.cycle` intact so another `prefix+space` continues the cycle.
+    pub(super) fn end_held_prefix_cycle(&mut self) {
+        if let Some(cycle) = self.held_prefix_cycle.take() {
+            self.push(WorkspaceEvent::PrefixPending {
+                window: cycle.window,
+                pane: cycle.pane,
+                pending: false,
+            });
+        }
     }
 
     /// The pane that gets the keyboard after an action on a pane of `window`, with the events
@@ -2766,14 +3142,18 @@ impl Workspace {
     /// sends it to [`Workspace::key`] past its input method. The window of the pane shows
     /// an indicator ([`WorkspaceEvent::PrefixPending`]).
     pub fn prefix_pending(&self) -> bool {
-        self.pending_sequence.is_some()
+        self.pending_sequence.is_some() || self.held_prefix_cycle.is_some()
     }
 
-    /// The first key of the waiting key sequence, as the platform writes it (`Ctrl+F`),
-    /// for the indicator; `None` when no sequence waits.
+    /// The first key of the waiting key sequence (or held-prefix `first_agent` cycle), as
+    /// the platform writes it (`Ctrl+F`), for the indicator; `None` when none is active.
     pub fn pending_sequence_label(&self) -> Option<String> {
         self.pending_sequence
             .map(|pending| pending.first.label(self.platform))
+            .or_else(|| {
+                self.held_prefix_cycle
+                    .map(|cycle| cycle.prefix.label(self.platform))
+            })
     }
 
     /// End the wait of a key sequence with no action, if one waits. The core does it at a
@@ -2796,6 +3176,7 @@ impl Workspace {
     /// of the pane.
     pub fn text_without_key(&mut self, pane: PaneId) -> bool {
         self.end_key_sequence();
+        self.end_first_agent_cycle();
         !self.navigating_in(pane)
     }
 
@@ -2811,6 +3192,12 @@ impl Workspace {
     /// The release of `code` came to a widget of the frontend that is not a terminal: the
     /// hold of [`Workspace::held_key`] ends.
     pub fn held_key_released(&mut self, code: KeyCode) {
+        if self
+            .held_prefix_cycle
+            .is_some_and(|cycle| cycle.released_by(code))
+        {
+            self.end_held_prefix_cycle();
+        }
         if self.held_sequence.is_some_and(|held| held.code == code) {
             self.held_sequence = None;
         }
@@ -2854,7 +3241,10 @@ impl Workspace {
     /// of a sequence (also as a press in the pane that the action focused). Also each key
     /// while navigation mode is on, and the held key that ended the mode.
     pub fn key_is_bound(&self, event: &KeyEvent) -> bool {
-        self.prefix_pending()
+        self.pending_sequence.is_some()
+            || self
+                .held_prefix_cycle
+                .is_some_and(|cycle| cycle.claims(event))
             || self.navigation_on()
             || self.navigation_end_key == Some(event.code)
             || self.lookup_key(event).is_some()
@@ -2869,7 +3259,10 @@ impl Workspace {
     /// Like [`Workspace::key_is_bound`], scoped to `pane` so per-profile send bindings,
     /// `PrimaryScreen` scope, and per-window space availability are checked accurately.
     pub fn key_is_bound_in(&self, pane: PaneId, event: &KeyEvent) -> bool {
-        self.prefix_pending()
+        self.pending_sequence.is_some()
+            || self
+                .held_prefix_cycle
+                .is_some_and(|cycle| cycle.claims(event))
             || self.navigation_on()
             || self.navigation_end_key == Some(event.code)
             || self.shortcut_in(pane, event).is_some()
@@ -2912,6 +3305,7 @@ impl Workspace {
     pub fn mouse(&mut self, pane: PaneId, event: &MouseEvent) -> Result<MouseOutcome> {
         if event.action == MouseAction::Press {
             self.end_key_sequence();
+            self.end_first_agent_cycle();
             self.end_sidebar_navigation();
         }
         let Some(session) = self.session(pane) else {
@@ -2987,6 +3381,7 @@ impl Workspace {
     /// [`Workspace::paste_unchecked`].
     pub fn paste(&mut self, pane: PaneId, text: &str) -> Result<PasteOutcome> {
         self.end_key_sequence();
+        self.end_first_agent_cycle();
         if !self.config.clipboard.confirm_paste {
             return self
                 .paste_unchecked(pane, text)
@@ -3047,6 +3442,7 @@ impl Workspace {
     /// text. Empty text pastes nothing.
     pub fn paste_escaped(&mut self, pane: PaneId, text: &str) -> Result<QuotedPaste> {
         self.end_key_sequence();
+        self.end_first_agent_cycle();
         let text = text
             .strip_suffix('\n')
             .map_or(text, |text| text.strip_suffix('\r').unwrap_or(text));
@@ -3074,6 +3470,7 @@ impl Workspace {
 
     pub fn paste_unchecked(&mut self, pane: PaneId, text: &str) -> Result<()> {
         self.end_key_sequence();
+        self.end_first_agent_cycle();
         let Some(session) = self.session(pane) else {
             return Ok(());
         };
@@ -3139,6 +3536,7 @@ impl Workspace {
     /// submitting with Enter, then clear its draft and close the composer for `pane`.
     pub fn send_composer(&mut self, pane: PaneId, text: &str, submit: bool) -> Result<()> {
         self.end_key_sequence();
+        self.end_first_agent_cycle();
         if let Some(session) = self.session(pane) {
             session.send_composer(text, submit)?;
             for peer in self.broadcast_peers(pane) {
@@ -3785,6 +4183,9 @@ impl Workspace {
         // An action from a menu, the palette or a script ends the wait of a key sequence,
         // and navigation mode where the window is now.
         self.end_key_sequence();
+        if action != Action::FirstAgent {
+            self.end_first_agent_cycle();
+        }
         if action != Action::NavigateSidebar {
             self.end_sidebar_navigation();
         }
@@ -4171,6 +4572,10 @@ impl Workspace {
     /// notification.
     pub fn poll_events(&mut self) -> Vec<WorkspaceEvent> {
         self.notify_pending.store(false, Ordering::Release);
+        // A session that was left looks like one whose program ended.
+        if self.left_shared_sessions() {
+            return std::mem::take(&mut self.events);
+        }
         self.reap_expired_undo();
         let reloaded = self.reloaded.lock().take();
         if let Some(result) = reloaded {
@@ -4181,6 +4586,7 @@ impl Workspace {
         self.take_sent_files();
         self.take_installed_build();
         self.take_space_names();
+        self.take_project_icons();
         self.check_machine_links();
         self.take_tab_moves();
         self.show_new_sessions();
@@ -4232,7 +4638,9 @@ impl Workspace {
                     Event::ChildExited(status) => exited.push((pane, *status)),
                     // Where the pane is or what runs in it may have changed.
                     Event::Semantic(_) => {
-                        self.prompt_panes.insert(pane);
+                        if self.prompt_panes.insert(pane) {
+                            self.agent_watcher_dirty = true;
+                        }
                         moved.push(pane);
                         command_activity = true;
                     }
@@ -4366,31 +4774,75 @@ impl Workspace {
             return custom.clone();
         }
         let (cwd, raw_title) = self.pane_title_inputs(tab.focused());
-        let home = etcetera::home_dir().ok();
-        format_tab_title(cwd.as_deref(), home.as_deref(), &raw_title)
+        format_tab_title(cwd.as_deref(), cached_home_dir(), &raw_title)
     }
 
-    /// The tab name and the separate program title of `pane` for a row of the agents list.
+    /// The title of `pane` as that of a tab, for a list that has each pane of a split tab:
+    /// the title that the tab has while the pane has its focus. After a name that the user
+    /// gave to the tab comes the title of the program, so that the panes differ.
+    pub fn pane_tab_title(&self, pane: PaneId) -> Option<String> {
+        let window = self.window(self.window_of(pane)?)?;
+        let tab = window
+            .layout
+            .all_tabs()
+            .find(|tab| tab.panes().contains(&pane))?;
+        if let Some(name) = &tab.title {
+            let (_, title, _) = self.agent_tab_parts(tab, pane, false);
+            return Some(match title {
+                Some(title) => format!("{name}: {title}"),
+                None => name.clone(),
+            });
+        }
+        let (cwd, raw_title) = self.pane_title_inputs(pane);
+        Some(format_tab_title(
+            cwd.as_deref(),
+            cached_home_dir(),
+            &raw_title,
+        ))
+    }
+
+    /// The tab name and the separate program title of `pane` for a row of the agents list,
+    /// plus the tab's display title when `need_tab_title` is true (reusing `pane`'s title
+    /// inputs when `pane` is the tab's focused pane).
     ///
     /// With a user-set tab title, the first part is that title, and the second part is the
     /// OSC title of `pane` when it adds something beyond the directory and the tab title.
     /// Without a user-set tab title, the directory basename is first and the program title
-    /// of `pane` is second ([`split_tab_title`]).
-    pub(super) fn agent_tab_title(&self, tab: &Tab, pane: PaneId) -> (String, Option<String>) {
-        let home = etcetera::home_dir().ok();
+    /// of `pane` is second ([`split_tab_title`]). Without a directory there is no tab name,
+    /// only the program title.
+    pub(super) fn agent_tab_parts(
+        &self,
+        tab: &Tab,
+        pane: PaneId,
+        need_tab_title: bool,
+    ) -> (Option<String>, Option<String>, Option<String>) {
+        let home = cached_home_dir();
         if let Some(custom) = &tab.title {
             let raw_title = self.session(pane).map(Session::title).unwrap_or_default();
             let cwd = self.session(pane).and_then(Session::cwd).map(|c| c.path);
-            let agent_title = match split_tab_title(cwd.as_deref(), home.as_deref(), &raw_title) {
+            let agent_title = match split_tab_title(cwd.as_deref(), home, &raw_title) {
                 (_, Some(title)) => Some(title),
                 (title, None) if cwd.is_none() && !raw_title.trim().is_empty() => Some(title),
                 _ => None,
             }
             .filter(|title| title != custom);
-            return (custom.clone(), agent_title);
+            let ttitle = need_tab_title.then(|| custom.clone());
+            return (Some(custom.clone()), agent_title, ttitle);
         }
         let (cwd, raw_title) = self.pane_title_inputs(pane);
-        split_tab_title(cwd.as_deref(), home.as_deref(), &raw_title)
+        let ttitle = need_tab_title.then(|| {
+            if pane == tab.focused() {
+                format_tab_title(cwd.as_deref(), home, &raw_title)
+            } else {
+                let (fcwd, ftitle) = self.pane_title_inputs(tab.focused());
+                format_tab_title(fcwd.as_deref(), home, &ftitle)
+            }
+        });
+        let (tab_name, agent_title) = split_tab_title(cwd.as_deref(), home, &raw_title);
+        if cwd.is_none() && !raw_title.trim().is_empty() {
+            return (None, Some(tab_name), ttitle);
+        }
+        (Some(tab_name), agent_title, ttitle)
     }
 
     fn with_session(&self, pane: PaneId, f: impl FnOnce(&Session)) {
@@ -4732,6 +5184,7 @@ impl Workspace {
                 adopted: false,
             },
         );
+        self.agent_watcher_dirty = true;
         self.refresh_badge(pane);
         self.refresh_background(pane);
         Ok(pane)
@@ -4769,6 +5222,10 @@ impl Workspace {
         self.composer.remove(&pane);
         self.withdraw_notifications(pane);
         self.forget_focus(pane);
+        for w in &mut self.windows {
+            w.sizes.remove(&pane);
+        }
+        self.agent_watcher_dirty = true;
         crate::diagnostics::forget_pane(pane);
         if let Some(p) = self.panes.remove(&pane) {
             p.session.close();
@@ -4939,6 +5396,7 @@ impl Workspace {
 
     fn apply_config(&mut self, result: std::result::Result<Config, ConfigError>) {
         self.end_key_sequence();
+        self.end_first_agent_cycle();
         match result {
             Ok(config) => {
                 let old = std::mem::replace(&mut self.config, config);
@@ -5109,6 +5567,11 @@ fn is_cwd_title(title: &str, cwd: &Path, dir: &str, home: Option<&Path>) -> bool
 /// program/command title (`pytty: a`, `pytty: agy`). When the terminal title already names
 /// the directory (such as `~/Projects/pytty` or `user@host:~/Projects/pytty`), show only
 /// the directory basename (`pytty`).
+fn cached_home_dir() -> Option<&'static Path> {
+    static HOME: OnceLock<Option<PathBuf>> = OnceLock::new();
+    HOME.get_or_init(|| etcetera::home_dir().ok()).as_deref()
+}
+
 fn format_tab_title(cwd: Option<&Path>, home: Option<&Path>, raw_title: &str) -> String {
     let title = raw_title.trim();
     let Some(cwd) = cwd else {
@@ -5914,6 +6377,50 @@ mod tests {
     }
 
     #[test]
+    fn merges_a_tab_into_a_split_of_another_tab() {
+        let (mut ws, _) = workspace();
+        let a = ws.open_window(None).unwrap();
+        let first = ws.focused_pane(a).unwrap();
+        assert!(ws.perform(Action::NewTab, first).unwrap());
+        let second = ws.focused_pane(a).unwrap();
+        assert!(ws.perform_id("split:down", second).unwrap());
+        let third = ws.focused_pane(a).unwrap();
+        let tab = |ws: &Workspace, pane| ws.tab_showing(pane).unwrap();
+        let (one, two) = (tab(&ws, first), tab(&ws, second));
+
+        // Not into itself. The tab with two panes keeps its split and its focus.
+        assert!(!ws.can_merge_tab(two, second));
+        assert!(!ws.merge_tab(two, second, Direction::Left));
+        assert!(ws.merge_tab(two, first, Direction::Right));
+        let shown = ws.snapshot(a).unwrap();
+        assert_eq!(shown.tabs.len(), 1);
+        assert_eq!(shown.tabs[0].id, one);
+        assert_eq!(panes(&shown.tabs[0]), vec![first, second, third]);
+        assert_eq!(ws.focused_pane(a), Some(third));
+        assert!(ws.session(second).is_some(), "its program keeps running");
+
+        // The only tab of another window: that window closes.
+        let b = ws.open_window(None).unwrap();
+        let fourth = ws.focused_pane(b).unwrap();
+        ws.poll_events();
+        assert!(ws.merge_tab(tab(&ws, fourth), first, Direction::Up));
+        assert_eq!(ws.windows(), vec![a]);
+        assert_eq!(ws.window_of(fourth), Some(a));
+        assert!(ws.poll_events().contains(&WorkspaceEvent::WindowClosed(b)));
+        assert_eq!(
+            panes(&ws.snapshot(a).unwrap().tabs[0]),
+            vec![fourth, first, second, third]
+        );
+
+        // Nothing lands next to a pinned pane.
+        assert!(ws.perform(Action::NewTab, first).unwrap());
+        let fifth = ws.focused_pane(a).unwrap();
+        assert!(ws.set_pane_pinned(fourth, Some(true)).unwrap());
+        assert!(!ws.can_merge_tab(tab(&ws, fifth), fourth));
+        assert!(ws.can_merge_tab(tab(&ws, fifth), first));
+    }
+
+    #[test]
     fn moves_panes_and_shows_title_bars() {
         let (mut ws, _) = workspace();
         let a = ws.open_window(None).unwrap();
@@ -6162,6 +6669,105 @@ mod tests {
                 event: Event::OpenUrl("https://www.example.org".into()),
             });
             if opened {
+                break;
+            }
+            signal.wait_past(seen, deadline);
+        }
+    }
+
+    #[test]
+    fn cmd_click_on_selection_searches_google_unless_it_is_a_link() {
+        let (mut ws, signal) = workspace_running("printf 'hello world www.example.org'; read x");
+        let window = ws.open_window(None).unwrap();
+        let pane = ws.focused_pane(window).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let seen = signal.count();
+            render_all(&ws);
+            ws.poll_events();
+            if ws
+                .session(pane)
+                .unwrap()
+                .text(false)
+                .is_ok_and(|t| t.contains("hello world"))
+            {
+                break;
+            }
+            render_all(&ws);
+            signal.wait_past(seen, deadline);
+        }
+
+        // Select plain text "hello world".
+        {
+            let session = ws.session(pane).unwrap();
+            session
+                .select(
+                    CellPoint { col: 0, row: 0 },
+                    CellPoint { col: 10, row: 0 },
+                    false,
+                )
+                .unwrap();
+            assert_eq!(session.selected_text().as_deref(), Some("hello world"));
+        }
+        assert!(
+            ws.set_hover(pane, Some(CellPoint { col: 2, row: 0 }))
+                .is_some()
+        );
+        assert_eq!(
+            ws.session(pane).unwrap().mouse_shape(),
+            pytty_vt::MouseShape::Pointer
+        );
+
+        // Cmd+click inside selection searches Google.
+        ws.poll_events();
+        assert!(ws.open_link(pane, Some(CellPoint { col: 2, row: 0 })));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let seen = signal.count();
+            if ws.poll_events().contains(&WorkspaceEvent::Pane {
+                pane,
+                event: Event::OpenUrl("https://www.google.com/search?q=hello+world".into()),
+            }) {
+                break;
+            }
+            signal.wait_past(seen, deadline);
+        }
+
+        // Clicking an actual link outside the selection opens that link.
+        assert!(ws.open_link(pane, Some(CellPoint { col: 15, row: 0 })));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let seen = signal.count();
+            if ws.poll_events().contains(&WorkspaceEvent::Pane {
+                pane,
+                event: Event::OpenUrl("https://www.example.org".into()),
+            }) {
+                break;
+            }
+            signal.wait_past(seen, deadline);
+        }
+
+        // Selecting a URL opens the URL directly rather than Google.
+        {
+            let session = ws.session(pane).unwrap();
+            session
+                .select(
+                    CellPoint { col: 12, row: 0 },
+                    CellPoint { col: 26, row: 0 },
+                    false,
+                )
+                .unwrap();
+            assert_eq!(session.selected_text().as_deref(), Some("www.example.org"));
+        }
+        ws.poll_events();
+        assert!(ws.open_link(pane, Some(CellPoint { col: 15, row: 0 })));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let seen = signal.count();
+            if ws.poll_events().contains(&WorkspaceEvent::Pane {
+                pane,
+                event: Event::OpenUrl("https://www.example.org".into()),
+            }) {
                 break;
             }
             signal.wait_past(seen, deadline);

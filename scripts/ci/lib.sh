@@ -41,30 +41,30 @@ git_describe() {
     --match "v$(workspace_version)" 2>/dev/null || true
 }
 
-# Prints the name of <image> with the certificates of PYTTY_EXTRA_CA_CERTS (a PEM file on the
-# host, for example the CA of a TLS-inspecting proxy) in its trust store: pytty-base:<name>-<tag>,
-# built by docker/extra-ca.Dockerfile. Without the variable, <image> itself. A subshell, so
-# that the EXIT trap removes the build context also after an error.
+# Prints the name of <image> with the certificates of SSL_CERT_FILE (a PEM file on the host,
+# for example the CA bundle of a host behind a TLS-inspecting proxy) in its trust store:
+# pytty-base:<name>-<tag>, built by docker/extra-ca.Dockerfile. Without the variable, <image>
+# itself. A subshell, so that the EXIT trap removes the build context also after an error.
 base_image() (
-  [[ -n ${PYTTY_EXTRA_CA_CERTS:-} ]] || { echo "$1"; return; }
-  [[ -f $PYTTY_EXTRA_CA_CERTS && -r $PYTTY_EXTRA_CA_CERTS ]] ||
-    die "PYTTY_EXTRA_CA_CERTS=$PYTTY_EXTRA_CA_CERTS: not a readable file"
+  [[ -n ${SSL_CERT_FILE:-} ]] || { echo "$1"; return; }
+  [[ -f $SSL_CERT_FILE && -r $SSL_CERT_FILE ]] ||
+    die "SSL_CERT_FILE=$SSL_CERT_FILE: not a readable file"
   local name=${1##*/} context
   local tag=pytty-base:${name/:/-}
   context=$(mktemp -d)
   trap 'rm -rf "$context"' EXIT
-  cp "$PYTTY_EXTRA_CA_CERTS" "$context/extra-ca.pem"
+  cp "$SSL_CERT_FILE" "$context/extra-ca.pem"
   docker build -q --build-arg "BASE=$1" -f "$ROOT/docker/extra-ca.Dockerfile" -t "$tag" \
-    "$context" >/dev/null || die "could not add PYTTY_EXTRA_CA_CERTS to $1"
+    "$context" >/dev/null || die "could not add SSL_CERT_FILE to $1"
   echo "$tag"
 )
 
-# Builds docker/<Dockerfile> as <tag>, quietly (cached when unchanged). With
-# PYTTY_EXTRA_CA_CERTS, the Dockerfile's `ARG BASE=<image>` becomes base_image <image>.
+# Builds docker/<Dockerfile> as <tag>, quietly (cached when unchanged). With SSL_CERT_FILE,
+# the Dockerfile's `ARG BASE=<image>` becomes base_image <image>.
 docker_build() {
   local file=$ROOT/docker/$1 base args=()
   base=$(sed -n 's/^ARG BASE=//p' "$file")
-  if [[ -n ${PYTTY_EXTRA_CA_CERTS:-} && -n $base ]]; then
+  if [[ -n ${SSL_CERT_FILE:-} && -n $base ]]; then
     base=$(base_image "$base") || exit
     args=(--build-arg "BASE=$base")
   fi

@@ -64,7 +64,8 @@ pub enum Action {
     /// Go back to the pane that had the focus before, in any tab or window.
     FocusLastPane,
     /// Go to the first pane of the agents list in the `priority` order, whatever order the
-    /// list shows, also in another window.
+    /// list shows, also in another window. Repeated presses cycle through agent panes in
+    /// priority order.
     FirstAgent,
     /// Go to the next pane of the agents list, also in another window.
     NextAgent,
@@ -569,6 +570,7 @@ impl Action {
             Action::FocusPane(_)
                 | Action::FocusNextPane
                 | Action::FocusPreviousPane
+                | Action::FirstAgent
                 | Action::ResizePane(_)
                 | Action::MoveTab(_)
                 | Action::MoveSpace(_)
@@ -1680,10 +1682,21 @@ impl KeyBindings {
         first: KeyChord,
         event: &KeyEvent,
     ) -> Option<&Binding> {
+        self.lookup_sequence_end_entry(first, event)
+            .map(|(_, binding)| binding)
+    }
+
+    /// The matched second chord and binding of the key sequence that starts with `first` and
+    /// ends with the key of `event`, if there is one.
+    pub(crate) fn lookup_sequence_end_entry(
+        &self,
+        first: KeyChord,
+        event: &KeyEvent,
+    ) -> Option<(KeyChord, &Binding)> {
         Self::event_chords(event).find_map(|second| {
             self.active_sequences()
                 .find(|(chords, _)| *chords == (first, second))
-                .map(|(_, binding)| binding)
+                .map(|(_, binding)| (second, binding))
         })
     }
 
@@ -1825,7 +1838,7 @@ pub const DEFAULT_SEND_BINDINGS: &[(&str, &str)] = &[
 fn default_tables(platform: Platform) -> &'static [&'static [(&'static str, Action)]] {
     match platform {
         Platform::MacOs => &[MAC_DEFAULTS, SPACE_DEFAULTS],
-        Platform::Windows => &[WINDOWS_DEFAULTS, PC_DEFAULTS],
+        Platform::Windows => &[WINDOWS_DEFAULTS, SPACE_DEFAULTS, PC_DEFAULTS],
         Platform::Linux => &[LINUX_DEFAULTS, SPACE_DEFAULTS, PC_DEFAULTS],
     }
 }
@@ -1980,9 +1993,9 @@ const WINDOWS_DEFAULTS: &[(&str, Action)] = &[
     ("ctrl+shift+alt+d", Action::Split(Direction::Down)),
 ];
 
-/// The direct shortcuts of the spaces, on Linux and macOS: the frontends that show spaces
-/// (ADR 0033). A shortcut of a space action takes its key from the programs only where the
-/// frontend shows spaces ([`crate::Workspace::lookup_key`]).
+/// The direct shortcuts of the spaces, on each platform (ADR 0033). A shortcut of a space
+/// action takes its key from the programs only where the frontend shows spaces
+/// ([`crate::Workspace::lookup_key`]).
 const SPACE_DEFAULTS: &[(&str, Action)] = &[
     ("ctrl+shift+s", Action::NewSpace),
     ("alt+down", Action::NextSpace),
@@ -2224,6 +2237,7 @@ mod tests {
                 "focus_pane:down",
                 "focus_next_pane",
                 "focus_previous_pane",
+                "first_agent",
                 "resize_pane:left",
                 "resize_pane:right",
                 "resize_pane:up",
@@ -2312,13 +2326,11 @@ mod tests {
         }
     }
 
-    /// The direct shortcuts of the spaces are defaults on Linux and macOS, the frontends
-    /// that show spaces. Windows does not show spaces, and its programs keep these keys.
-    /// The agent chords are the same on each platform.
+    /// The direct shortcuts of the spaces and of the agents are the same on each platform.
     #[test]
-    fn the_space_shortcuts_are_linux_and_macos_defaults() {
+    fn the_space_shortcuts_are_defaults_on_each_platform() {
         let chord = |text: &str| -> KeyChord { text.parse().unwrap() };
-        for platform in [Platform::Linux, Platform::MacOs] {
+        for platform in [Platform::Linux, Platform::MacOs, Platform::Windows] {
             let bindings = KeyBindings::defaults(platform);
             let chords = |action| bindings.chords_for(action);
             assert_eq!(chords(Action::NextSpace), [chord("alt+down")]);
@@ -2339,10 +2351,6 @@ mod tests {
             ] {
                 assert_eq!(bindings.chord_for(action), None, "{platform:?} {action}");
             }
-        }
-        let windows = KeyBindings::defaults(Platform::Windows);
-        for action in Action::all().into_iter().filter(|a| a.needs_spaces()) {
-            assert_eq!(windows.chord_for(action), None, "{action}");
         }
         for platform in [Platform::MacOs, Platform::Windows, Platform::Linux] {
             let bindings = KeyBindings::defaults(platform);

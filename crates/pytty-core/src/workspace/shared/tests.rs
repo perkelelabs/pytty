@@ -6,7 +6,7 @@ use std::io;
 use std::net::SocketAddr;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::AtomicUsize;
 
 use super::*;
 use crate::action::{Action, Direction};
@@ -526,6 +526,42 @@ fn each_can_start_again() {
     assert_eq!((running("x"), running("main")), (3, 1));
 }
 
+/// The Windows app polls while it destroys its windows, after the save of the quit.
+#[test]
+fn a_poll_after_the_save_of_a_quit_closes_nothing() {
+    let Some(world) = World::new(&["x", "main"]) else {
+        return;
+    };
+    let mut x = world.start("x", &["main"]);
+    let mut main = world.start("main", &[]);
+    settle(&mut [&mut x, &mut main], "the same tabs", 2);
+    let running = [
+        world.machine("x").running(),
+        world.machine("main").running(),
+    ];
+    let before = main.all();
+
+    x.ws.save_to(Some(&x.dir)).unwrap();
+    x.ws.save_to(Some(&x.dir)).unwrap();
+    let until = Instant::now() + SOON;
+    while Instant::now() < until {
+        x.ws.poll_events();
+        main.ws.poll_events();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let window = x.window();
+    x.ws.close_window(window);
+    x.ws.poll_events();
+    drop(x);
+
+    // Also when it starts again: it ends what it has closed itself.
+    let mut x = world.start_waiting("x", &["main"]);
+    settle(&mut [&mut x, &mut main], "the same tabs again", 2);
+    assert_eq!(main.all(), before);
+    assert_eq!(world.machine("x").running(), running[0]);
+    assert_eq!(world.machine("main").running(), running[1]);
+}
+
 /// The lid of x closes. Its tabs stay on main, also after a restart, and what main closes ends
 /// when x is back.
 #[test]
@@ -832,4 +868,276 @@ fn reported_pane_titles_sync_between_members() {
                 .is_none()
         },
     );
+}
+
+/// The phone has no move command: x does the move. The command ends the program, which `main`
+/// can hear first.
+#[test]
+fn another_member_moves_a_tab_for_one_without_a_command() {
+    let Some(world) = World::new(&["x", "main", "phone"]) else {
+        return;
+    };
+    let script = world.dir.join("move");
+    let asked = world.dir.join("asked");
+    let text = format!(
+        "#!/bin/sh\ncat > '{0}'\n[ -e '{0}-fail' ] && {{ echo 'no room' >&2; exit 1; }}\n\
+         kill $(sed 's/.*\"pid\":\\([0-9]*\\).*/\\1/' '{0}')\nsleep 1\n\
+         echo '{{\"panes\":[{{\"cwd\":\"/tmp\",\"command\":[\"/bin/sh\",\"-c\",\"echo continues; exec cat\"]}}]}}'\n",
+        asked.display()
+    );
+    std::fs::write(&script, text).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut main = world.start("main", &[]);
+    let mut config = world.config("x", &["main"]);
+    for host in &mut config.hosts {
+        if host.name == "main" {
+            host.move_command = Some(vec![script.display().to_string()]);
+        }
+    }
+    let mut x = world.start_with("x", config);
+    if x.ws.windows().is_empty() {
+        x.ws.open_window(None).unwrap();
+    }
+    let mut phone = world.start("phone", &["main", "x"]);
+    settle(&mut [&mut x, &mut main, &mut phone], "three tabs", 3);
+    let on = |app: &App, machine: &str| {
+        let has = |s: &&String| s.starts_with(&format!("{machine}/"));
+        app.sessions().iter().filter(has).count()
+    };
+    let old = phone.sessions().into_iter().find(|s| s.starts_with("x/"));
+    let old = old.unwrap();
+    let window = phone.window();
+    let pane = phone.pane_of(&old);
+    let spaces = phone.ws.spaces(window).unwrap().spaces;
+    let tabs = spaces.iter().flat_map(|space| &space.tabs);
+    let tab = tabs.map(|tab| tab.id).find(|&tab| {
+        let tab = phone.ws.find_tab(tab).unwrap();
+        tab.panes().contains(&pane)
+    });
+    let tab = tab.unwrap();
+    wait(
+        &mut [&mut x, &mut main, &mut phone],
+        "a mover",
+        LONG,
+        |apps| apps[2].ws.mover(tab, Some("x"), Some("main")).is_some(),
+    );
+
+    // It fails first: the tab stays for all, and the phone says why.
+    let fail = PathBuf::from(format!("{}-fail", asked.display()));
+    std::fs::write(&fail, "").unwrap();
+    let state = |app: &mut App| {
+        let events = app.ws.poll_events().into_iter();
+        let mut states = events.filter_map(|event| match event {
+            WorkspaceEvent::TabMove { state, .. } => Some(state),
+            _ => None,
+        });
+        states.next_back()
+    };
+    let ends = |x: &mut App, main: &mut App, phone: &mut App| {
+        let start = Instant::now();
+        loop {
+            assert_eq!(state(x), None, "x tells its user nothing");
+            state(main);
+            match state(phone) {
+                None | Some(crate::TabMoveState::Started) => {}
+                Some(end) => return end,
+            }
+            assert!(start.elapsed() < LONG, "the move did not end");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    assert!(
+        phone
+            .ws
+            .move_tab_to_machine(tab, window, Some("main"), None)
+    );
+    assert!(
+        !phone
+            .ws
+            .move_tab_to_machine(tab, window, Some("main"), None)
+    );
+    let end = ends(&mut x, &mut main, &mut phone);
+    assert_eq!(end, crate::TabMoveState::Failed("no room".to_owned()));
+    settle(&mut [&mut x, &mut main, &mut phone], "the same tabs", 3);
+    assert!(phone.sessions().contains(&old));
+
+    std::fs::remove_file(&fail).unwrap();
+    assert!(
+        phone
+            .ws
+            .move_tab_to_machine(tab, window, Some("main"), None)
+    );
+    let end = ends(&mut x, &mut main, &mut phone);
+    assert!(matches!(end, crate::TabMoveState::Done { .. }), "{end:?}");
+    settle(&mut [&mut x, &mut main, &mut phone], "the moved tab", 3);
+    for app in [&x, &main, &phone] {
+        assert_eq!((on(app, "x"), on(app, "main")), (0, 2), "{}", app.name);
+    }
+    let new = phone
+        .sessions()
+        .into_iter()
+        .filter(|s| s.starts_with("main/"));
+    assert!(
+        new.map(|s| phone.text(&s))
+            .any(|text| text.contains("continues"))
+    );
+}
+
+/// The machines for a phone in a simulator (docs/ios.md): x on the ports 19091 and 19092, with
+/// agents, a split tab and a move command, and main on 19093. It ends when the file `/tmp/pytty-phone-end` is
+/// there.
+#[test]
+#[ignore = "a server"]
+fn machines_for_a_phone() {
+    let mut world = World::new(&["x", "main"]).expect("PYTTY_TYTTYY");
+    world.machines[0].port = 19091;
+    for (machine, port) in world.machines.iter().zip([19092, 19093]) {
+        let serve = machine.dir.join("serve");
+        let listener = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().map_while(Result::ok) {
+                let input = std::os::fd::OwnedFd::from(stream.try_clone().unwrap());
+                let mut serve = std::process::Command::new(&serve);
+                serve
+                    .stdin(input)
+                    .stdout(std::os::fd::OwnedFd::from(stream));
+                let mut child = serve.spawn().unwrap();
+                std::thread::spawn(move || child.wait());
+            }
+        });
+    }
+    let program = |name: &str, text: &str| {
+        let file = world.dir.join(name);
+        std::fs::write(&file, text).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        file.display().to_string()
+    };
+    let agent = program(
+        "claude",
+        "#!/bin/bash\nb() { printf %s \"$1\" | base64 -w0; }\nprintf '\\033]0;%s\\007' \"site: $2\"\n\
+         printf '\\033]7501;state=%s:app=%s:title=%s\\033\\\\' \"$1\" \"$(b claude)\" \"$(b \"$2\")\"\n\
+         echo \"$2\"; while read -r l; do :; done\n",
+    );
+    let mover = program(
+        "move",
+        &format!(
+            "#!/bin/bash\nread -r ask\nsleep 3\npid=$(sed 's/.*\"pid\":\\([0-9]*\\).*/\\1/' <<<\"$ask\")\n\
+             kill -9 $pid\necho '{{\"panes\":[{{\"cwd\":\"/tmp\",\"command\":[\"{agent}\",\"working\",\"Moved here\"]}}]}}'\n"
+        ),
+    );
+    let mut config = world.config("x", &[]);
+    config.hosts[0].move_command = Some(vec![mover]);
+    config.terminal.command = vec!["/bin/bash".to_owned()];
+    let mut x = world.start_with("x", config);
+    if x.ws.windows().is_empty() {
+        x.ws.open_window(None).unwrap();
+    }
+    for (state, title) in [
+        ("working", "Fix the sidebar rendering glitch"),
+        ("", ""),
+        ("idle", "Pin a tab for all spaces"),
+        (
+            "blocked:kind=question",
+            "Release the next version to the store",
+        ),
+        (
+            "done",
+            "Write the tests of the cluster and look at the pictures",
+        ),
+        ("error", "Upload the build"),
+    ] {
+        x.act(Action::NewTab);
+        if !state.is_empty() {
+            let session = x.ws.session(x.pane()).unwrap();
+            let line = format!("exec {agent} '{state}' '{title}'\r");
+            session.send_typed_bytes(line.as_bytes());
+        }
+        if state == "idle" {
+            x.act(Action::Split(Direction::Right));
+            let session = x.ws.session(x.pane()).unwrap();
+            let line = format!("exec {agent} working 'Pane beside the pin'\r");
+            session.send_typed_bytes(line.as_bytes());
+        }
+    }
+    // A false agent with a conversation.
+    let agents = world.dir.join("agents");
+    std::fs::create_dir(&agents).unwrap();
+    let source = concat!(env!("CARGO_MANIFEST_DIR"), "/../../apps/web/test/agents.py");
+    let agent = agents.join("claude");
+    std::fs::copy(source, &agent).unwrap();
+    std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+    x.act(Action::NewTab);
+    let line = format!("clear; exec {}\r", agent.display());
+    let session = x.ws.session(x.pane()).unwrap();
+    session.send_typed_bytes(line.as_bytes());
+    let end = Path::new("/tmp/pytty-phone-end");
+    while !end.exists() {
+        for event in x.ws.poll_events() {
+            if let WorkspaceEvent::TabMove { state, .. } = event {
+                eprintln!("{state:?}");
+            }
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Send Now of a conversation on a phone: Claude Code asks the terminal for the keys of kitty
+/// long before the phone shows its session.
+#[test]
+fn a_member_that_comes_later_sends_the_keys_that_the_program_asked_for() {
+    let Some(world) = World::new(&["x", "main"]) else {
+        return;
+    };
+    let mut config = world.config("x", &[]);
+    let program = "stty raw -echo; printf '\\033[>1u\\033[>4;2m'; exec cat -v";
+    config.terminal.command = ["/bin/sh", "-c", program].map(str::to_owned).into();
+    let mut x = world.start_with("x", config);
+    if x.ws.windows().is_empty() {
+        x.ws.open_window(None).unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    x.ws.poll_events();
+    let mut main = world.start("main", &["x"]);
+    settle(&mut [&mut x, &mut main], "both tabs", 2);
+    let session = main.sessions().into_iter().find(|s| s.starts_with("x/"));
+    let session = session.unwrap();
+    let enter = pytty_vt::KeyEvent {
+        code: pytty_vt::KeyCode::Enter,
+        mods: pytty_vt::Mods::CTRL,
+        ..pytty_vt::KeyEvent::default()
+    };
+    for app in [&mut x, &mut main] {
+        let pane = app.pane_of(&session);
+        app.ws.key(pane, &enter).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        app.ws.poll_events();
+    }
+    assert_eq!(x.text(&session).matches("^[[13;5u").count(), 2);
+}
+
+#[test]
+fn a_favorite_is_one_for_all_and_after_a_restart() {
+    let Some(world) = World::new(&["x", "main"]) else {
+        return;
+    };
+    let mut main = world.start("main", &[]);
+    let mut x = world.start("x", &["main"]);
+    settle(&mut [&mut x, &mut main], "both tabs", 2);
+    let session = x.sessions().into_iter().find(|s| s.starts_with("x/"));
+    let session = session.unwrap();
+    let tab = |app: &App| app.ws.tab_showing(app.pane_of(&session)).unwrap();
+    let is = |app: &App| app.ws.is_tab_favorite(tab(app));
+    assert!(main.ws.set_tab_favorite(tab(&main), true));
+    wait(&mut [&mut x, &mut main], "favorite on x", SOON, |apps| {
+        is(apps[0])
+    });
+    settle(&mut [&mut x, &mut main], "the favorite", 2);
+    x.quit();
+    let mut x = world.start("x", &["main"]);
+    settle(&mut [&mut x, &mut main], "both again", 2);
+    assert!(is(&x) && is(&main));
+    assert!(x.ws.set_tab_favorite(tab(&x), false));
+    wait(&mut [&mut x, &mut main], "no favorite", SOON, |apps| {
+        !is(apps[1])
+    });
 }

@@ -10,7 +10,30 @@ use std::path::{Path, PathBuf};
 use super::{PaneId, SpawnOptions, Workspace, WorkspaceEvent};
 use crate::action::Direction;
 use crate::config::{LinkExit, OpenItem, OpenPlace, OpenWith, ProgramError};
+use crate::links::LinkTarget;
 use crate::session::{Error, Event};
+use pytty_vt::CellPoint;
+
+/// A file under the pointer ([`Workspace::file_link`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileLink {
+    pub path: PathBuf,
+    pub line: Option<u32>,
+    pub column: Option<u32>,
+    /// The command that runs it; `None` when it is no program and no shell script.
+    pub run: Option<Vec<String>>,
+}
+
+/// The command that runs the file `path`: itself, or `bash` for a shell script that is not
+/// executable.
+fn run_command(path: &Path, executable: bool) -> Option<Vec<String>> {
+    let file = path.to_string_lossy().into_owned();
+    if executable {
+        return Some(vec![file]);
+    }
+    let script = path.extension().is_some_and(|e| e == "sh" || e == "bash");
+    script.then(|| vec!["bash".to_owned(), file])
+}
 
 /// The link that `event` asks to open, if it is such an event.
 pub(super) fn opened_link(event: &Event) -> Option<OpenItem<'_>> {
@@ -26,6 +49,7 @@ pub(super) fn opened_link(event: &Event) -> Option<OpenItem<'_>> {
             line: *line,
             column: *column,
             directory: *directory,
+            executable: false,
         }),
         _ => None,
     }
@@ -48,9 +72,20 @@ fn folder<'a>(item: &OpenItem<'a>) -> Option<&'a Path> {
 impl Workspace {
     /// Open the link of `event`, which the session of `pane` sent.
     pub(super) fn open_link_of(&mut self, pane: PaneId, event: Event) {
-        let Some(item) = opened_link(&event) else {
+        let Some(mut item) = opened_link(&event) else {
             return;
         };
+        if let OpenItem::File {
+            path,
+            line: None,
+            directory: false,
+            executable,
+            ..
+        } = &mut item
+            && self.config.opens_executables()
+        {
+            *executable = pytty_pty::is_executable(path);
+        }
         let event = match self.config.open_with(&item) {
             OpenWith::Command {
                 argv,
@@ -78,6 +113,55 @@ impl Workspace {
         };
         self.start_editor(pane, argv);
         true
+    }
+
+    /// The file that the link at a viewport cell names, for the context menu; `None` for a
+    /// folder, an address and no link.
+    pub fn file_link(&self, pane: PaneId, at: CellPoint) -> Option<FileLink> {
+        match self.session(pane)?.link_target(Some(at))? {
+            LinkTarget::File {
+                path,
+                line,
+                column,
+                directory: false,
+            } => Some(FileLink {
+                run: run_command(&path, pytty_pty::is_executable(&path)),
+                path,
+                line,
+                column,
+            }),
+            _ => None,
+        }
+    }
+
+    /// Run the file of `link` in a split pane below `pane`, whatever the rules say. It starts
+    /// in the folder of the file, and the pane stays when it ends. Nothing for a file that
+    /// cannot run ([`FileLink::run`]).
+    pub fn run_file_link(&mut self, pane: PaneId, link: &FileLink) {
+        if let Some(argv) = link.run.clone() {
+            let folder = link.path.parent();
+            self.start_for(pane, argv, OpenPlace::SplitDown, LinkExit::Stay, folder);
+        }
+    }
+
+    /// Open the file of `link` in the editor, whatever the rules say: `links.editor`, else the
+    /// default application of the system ([`Event::OpenFile`]).
+    pub fn edit_file_link(&mut self, pane: PaneId, link: &FileLink) {
+        let FileLink {
+            path, line, column, ..
+        } = link;
+        match self.config.editor_command(path, *line, *column) {
+            Some(argv) => self.start_editor(pane, argv),
+            None => {
+                let event = Event::OpenFile {
+                    path: path.clone(),
+                    line: *line,
+                    column: *column,
+                    directory: false,
+                };
+                self.push(WorkspaceEvent::Pane { pane, event });
+            }
+        }
     }
 
     fn start_editor(&mut self, pane: PaneId, argv: Vec<String>) {
@@ -157,5 +241,20 @@ impl Workspace {
                 err => err.to_string(),
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_runs_when_it_is_a_program_or_a_shell_script() {
+        let run = |path: &str, executable| run_command(Path::new(path), executable);
+        let words = |words: &[&str]| Some(words.iter().map(|w| (*w).to_owned()).collect());
+        assert_eq!(run("/a b/tool", true), words(&["/a b/tool"]));
+        assert_eq!(run("/x.sh", true), words(&["/x.sh"]));
+        assert_eq!(run("/x.sh", false), words(&["bash", "/x.sh"]));
+        assert_eq!(run("/notes.md", false), None);
     }
 }

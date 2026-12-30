@@ -41,6 +41,7 @@
 //! | `glide <lines per second>` | Start the glide of the focused pane as the fingers that lift from a touchpad at this velocity do (negative: up), with the ticks on the frame clock |
 //! | `check-selection <what> <min lines>` | Print `<stem>-check <what>: ok\|FAIL`: the selection has at least that many lines |
 //! | `hover <c> <r>` / `ctrl-click <c> <r>` | Hover a cell with Ctrl held / Ctrl-click it (links) |
+//! | `file-menu <what> <c> <r> <items> [item]` | Print `<stem>-check <what>: ok\|FAIL`: ok when the context menu at a cell has these items for the file there (`edit,run`, `edit` or `none`); then run `item` |
 //! | `dialog-text <text>` | Type into the focused text field (palette, find dialogs, a dialog of the preferences) |
 //! | `dialog-shows <what> = <text>` / `... != <text>` | Print `<PYTTY_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the open alert dialog (of a window or the preferences) shows `text` in a mapped label (or does not) |
 //! | `expect-dialog <what> = <text>` / `... != <text>` | The same as `dialog-shows`, but it waits up to 15 s until the check is ok (the result of a reload or of a key) |
@@ -77,6 +78,7 @@
 //! | `prefs-resize <w> <h>` | Resize the open preferences window (logical pixels) |
 //! | `prefs-value <what> <title> = <text>` | Print `<PYTTY_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the text field of the row titled `title` (a spin or entry row) shows `text` |
 //! | `prefs-cut <what>` | Print `<PYTTY_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when no shown label of the open preferences window is cut short with "..." (a drop-down value that has no space) |
+//! | `prefs-popover-shot <name>` | Save a PNG of the open popover in the preferences window as `<stem>-<name>.png` |
 //! | `menu-items <what> <submenu> = <items>` | Print `<PYTTY_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the submenu titled `submenu` of the main menu has the item labels `items` (as written in the menu model), separated by `\|`, with `-` between sections |
 //! | `main-menu-items <what> = <items>` | The same check for the main menu itself |
 //! | `main-menu <what> open\|closed` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the main menu is open (F10 opens it) or closed |
@@ -126,7 +128,11 @@
 //! | `space-click <n>` / `space-menu <n> [<item>]` | Click the row of space `n` (from 1) of the sidebar of this window, or open its context menu (Rename Space…, Move Up, Move Down, Close Space); with `item`, run the item with this label as a click on it does |
 //! | `space-menu-items <what> <n> = <items>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the context menu of the row of space `n` (from 1) has the item labels `items`, separated by `\|`, with a dimmed item in brackets (`(Move Up)`) |
 //! | `tab-click <n> <button>` | Click tab `n` (from 1, as the tab bar shows them) with the mouse button `button` (3: right) through `docker/mouse-click.sh` (COMPOSITOR=x11) |
-//! | `tab-menu <n> [<item>]` | Fill the tab context menu for tab `n` (from 1) of the space on screen, as a right click does; with `item`, run the item of its submenu "Move to Space" with this label |
+//! | `row-click space\|machine\|agent <n> <button>` | Click row `n` (from 1) of a list of the sidebar with the X pointer (xdotool; `button` 3 is a right click) |
+//! | `agent-menu <n> [<item>]` | Open the context menu of row `n` (from 1) of the agents list; with `item`, run the item of its submenus with this label as a click on it does |
+//! | `agent-menu-items <what> <n> = <items>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the context menu of row `n` (from 1) of the agents list has the submenus `items`, separated by `\|`, each as `<label>: <item>, <item>` with a dimmed item in brackets, or `none` for a row with no menu |
+//! | `tab-menu <n> [<item>]` | Fill the tab context menu for tab `n` (from 1) of the space on screen, as a right click does; with `item`, run the item of its submenu "Move to Space" with this label (`split right\|below <n>`: item `n` of "Move to Split") |
+//! | `favorite` | Run "Favorite" of the tab context menu for the selected tab |
 //! | `tab-menu-items <what> = <items>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the submenu "Move to Space" of the tab context menu, as it was filled last, has the item labels `items`, as `space-menu-items` writes them |
 //! | `drag <what> tab\|space\|agent <n> space\|machine <m>` | Drag tab `n` (from 1) of the tab bar or row `n` of the spaces or agents list with the mouse onto the row of machine `m` or space `m` (`0`: the heading of the agents list) through `docker/mouse-drag.sh` (COMPOSITOR=x11), and print `<stem>-check <what>-window: ok\|FAIL`: ok when the window kept its place (the press did not drag the window) |
 //! | `drag-from-newest <what> tab <n> space\|tab <m>` | Put the newest window over this one, click its selected tab, drag its tab `n` with the mouse onto the row of space `m` or tab `m` of this window (`docker/mouse-drag-windows.sh`, COMPOSITOR=x11), and print `<stem>-check <what>-window: ok\|FAIL`: ok when the newest window kept its place or closed |
@@ -881,7 +887,7 @@ async fn run(win: &PyTTYWindow, script: &str, screenshot: Option<&std::path::Pat
                 }
                 check(screenshot, what, shown() == want, &shown());
             }
-            "space-click" | "space-menu" => {
+            "space-click" | "space-menu" | "agent-menu" => {
                 let (number, item) = match arg.split_once(' ') {
                     Some((number, item)) => (number, Some(item)),
                     None => (arg, None),
@@ -890,11 +896,15 @@ async fn run(win: &PyTTYWindow, script: &str, screenshot: Option<&std::path::Pat
                 let sidebar = win.sidebar();
                 let done = match step {
                     "space-click" => sidebar.debug_activate(number),
+                    "agent-menu" => sidebar.debug_agent_menu(number, item),
                     _ => sidebar.debug_menu(number, item),
                 };
                 if !done {
                     eprintln!("PYTTY_DEBUG_SCRIPT: {step} {arg:?}: no such row");
                 }
+            }
+            "favorite" => {
+                let _ = gtk::prelude::WidgetExt::activate_action(win, "win.tab-favorite", None);
             }
             "views" => {
                 let (what, want) = arg.split_once(' ').unwrap_or((arg, ""));
@@ -905,12 +915,13 @@ async fn run(win: &PyTTYWindow, script: &str, screenshot: Option<&std::path::Pat
                 }
                 check(screenshot, what, shown() == want, &shown());
             }
-            "space-menu-items" | "tab-menu-items" => {
+            "space-menu-items" | "agent-menu-items" | "tab-menu-items" => {
                 let (head, want) = arg.split_once(" = ").unwrap_or((arg, ""));
                 let (what, number) = head.split_once(' ').unwrap_or((head, ""));
                 let number = number.trim().parse().unwrap_or(0);
                 let shown = || match step {
                     "space-menu-items" => win.sidebar().debug_menu_items(number).join("|"),
+                    "agent-menu-items" => win.sidebar().debug_agent_menu_items(number).join("|"),
                     _ => win.debug_move_to_space_items().join("|"),
                 };
                 let start = Instant::now();
@@ -954,7 +965,7 @@ async fn run(win: &PyTTYWindow, script: &str, screenshot: Option<&std::path::Pat
                     eprintln!("PYTTY_DEBUG_SCRIPT: {step} {arg:?}: no such tab or item");
                 }
             }
-            "tab-click" | "drag" | "drag-from-newest" => {
+            "tab-click" | "row-click" | "drag" | "drag-from-newest" => {
                 // The scripts take points in the content of the window, inside the frame of
                 // 5 pixels that GTK draws around it (X11 without a compositor).
                 const FRAME: f64 = 5.0;
@@ -965,6 +976,20 @@ async fn run(win: &PyTTYWindow, script: &str, screenshot: Option<&std::path::Pat
                     let widget = match kind {
                         "tab" => win.debug_tab_widget(number),
                         "space" => win.sidebar().debug_row(number),
+                        // The lower part of a pane on screen, in the order of the pane ids.
+                        "pane-below" => {
+                            let mut terminals = win.terminals();
+                            terminals.retain(|t| t.is_mapped());
+                            terminals.sort_by_key(super::terminal::TerminalWidget::pane);
+                            let terminal = terminals.get(number.wrapping_sub(1))?;
+                            let (x, y) =
+                                win.debug_surface_point(terminal.upcast_ref(), 0.5, 0.9)?;
+                            return Some(format!(
+                                "{} {}",
+                                (x - FRAME).round(),
+                                (y - FRAME).round()
+                            ));
+                        }
                         "machine" => win.sidebar().debug_list_row(true, number),
                         "agent" => win.sidebar().debug_list_row(false, number),
                         _ => None,
@@ -977,6 +1002,10 @@ async fn run(win: &PyTTYWindow, script: &str, screenshot: Option<&std::path::Pat
                 let command = match (step, words.as_slice()) {
                     ("tab-click", [number, button]) => widget(win, "tab", number)
                         .map(|at| format!("/src/docker/mouse-click.sh {at} {button}")),
+                    ("row-click", [kind @ ("space" | "machine" | "agent"), number, button]) => {
+                        widget(win, kind, number)
+                            .map(|at| format!("/src/docker/mouse-click.sh {at} {button}"))
+                    }
                     ("drag", [what, kind, number, to_kind, to_number]) => {
                         let from = widget(win, kind, number);
                         from.zip(widget(win, to_kind, to_number)).map(|(from, to)| {
@@ -1343,6 +1372,21 @@ async fn run(win: &PyTTYWindow, script: &str, screenshot: Option<&std::path::Pat
                     }
                 }
                 app.pump();
+            }
+            "file-menu" => {
+                let words: Vec<&str> = arg.split_whitespace().collect();
+                let cell = words
+                    .get(1..3)
+                    .and_then(|w| Some((w[0].parse::<u16>().ok()?, w[1].parse::<u16>().ok()?)));
+                match (win.focused_terminal(), cell, words.as_slice()) {
+                    (Some(term), Some((col, row)), [what, _, _, want, run @ ..]) => {
+                        let items = term.debug_file_menu(col, row, run.first().copied());
+                        let shown = items.map_or("none".to_owned(), |items| items.join(","));
+                        check(screenshot, what, shown == *want, &shown);
+                        app.pump();
+                    }
+                    _ => eprintln!("PYTTY_DEBUG_SCRIPT: file-menu <what> <c> <r> <items> [item]"),
+                }
             }
             "dialog-response" => match win
                 .visible_dialog()
@@ -1952,6 +1996,34 @@ async fn run(win: &PyTTYWindow, script: &str, screenshot: Option<&std::path::Pat
                     .and_dynamic_cast::<gtk::Editable>()
                     .map_or_else(|_| "no text field".into(), |row| row.text().to_string());
                 check(screenshot, what, shown == want, &shown);
+            }
+            "prefs-popover-shot" => {
+                settle(win).await;
+                let Some(base) = screenshot else { continue };
+                let path = base.with_file_name(format!("{}-{arg}.png", stem(screenshot)));
+                let saved = preferences::debug_window()
+                    .and_then(|window| {
+                        find(window.upcast_ref(), &|w| {
+                            w.is_mapped() && w.is::<gtk::Popover>()
+                        })
+                    })
+                    .and_downcast::<gtk::Popover>()
+                    .map(|popover| {
+                        let paintable = gtk::WidgetPaintable::new(Some(&popover));
+                        let snapshot = gtk::Snapshot::new();
+                        let (width, height) =
+                            (f64::from(popover.width()), f64::from(popover.height()));
+                        paintable.snapshot(&snapshot, width, height);
+                        let node = snapshot.to_node().ok_or("empty snapshot")?;
+                        let renderer = popover.renderer().ok_or("popover has no renderer")?;
+                        let texture = renderer.render_texture(&node, None);
+                        texture.save_to_png(&path).map_err(|e| e.to_string())
+                    });
+                match saved {
+                    Some(Ok(())) => {}
+                    Some(Err(err)) => eprintln!("PYTTY_DEBUG_SCRIPT: {step}: {err}"),
+                    None => eprintln!("PYTTY_DEBUG_SCRIPT: {step}: no popover is open"),
+                }
             }
             "prefs-cut" => {
                 let cut = preferences::debug_window()

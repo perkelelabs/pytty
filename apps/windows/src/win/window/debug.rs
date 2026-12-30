@@ -12,8 +12,13 @@
 //! | `resize <w> <h>` | Resize the window's client area (DIPs) |
 //! | `bar pin` | Click the pin button on the focused pane's title bar |
 //! | `bar move <left/right/up/down>` | Drag the focused pane by its title bar onto that side of the first other pane on screen (not the pinned one); the drop is logged (`pane drop moved: pane N <side> of pane M`, or `refused`) |
+//! | `sidebar space <n>` / `sidebar machine <n>` / `sidebar agent <n>` / `sidebar new` / `sidebar sort` | Click row `n` (from 1) of the spaces, the machines or the agents (heading rows count), the New Space button, or the label with the order of the agents |
+//! | `sidebar move <n> <m>` / `sidebar width <dip>` / `sidebar split <dip>` | Drag space `n` onto row `m`, the edge of the sidebar to a width, or the divider above the agents down by a distance |
+//! | `sidebar drag <n> <m>` | Drag agent row `n` onto space row `m`; the drop is logged (`tab drop moved` or `refused`) |
+//! | `sidebar hold <n> <m>` / `sidebar cancel` | The same without the release, for a shot of the drag / end it as Escape does |
+//! | `sidebar tab <n>` | Move the active tab to space `n`, as a drop on its row does |
 //! | `find <text>` / `findnext` / `findprev` / `findclose` | Drive the find bar |
-//! | `settings` / `shotsettings <png>` | Open the Settings window / capture it |
+//! | `settings` / `gear` / `shotsettings <png>` | Open the Settings window / open it with a click on the settings button of the tab strip / capture it |
 //! | `settle` | Wait until no visible pane has anything left to draw |
 //! | `shot <png>` | Capture the window (`PrintWindow`, includes DirectComposition content) |
 //! | `quit` | Exit with status 0 (1 if a step failed) |
@@ -28,6 +33,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use pytty_core::{Direction, KeyAction, KeyCode, KeyEvent, Mods, MouseAction, MouseButton};
+use windows::Win32::Foundation::LPARAM;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetWindowRect, KillTimer, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SetTimer,
     SetWindowPos,
@@ -197,6 +203,21 @@ impl Window {
             "bar" => {
                 if let Err(why) = self.script_bar(arg) {
                     log!("debug script: bar {arg}: {why}");
+                    script.failed = true;
+                }
+            }
+            "gear" => {
+                let at = {
+                    let rect = self.state.borrow().chrome.settings;
+                    let (x, y) = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+                    LPARAM((y as isize) << 16 | x as isize)
+                };
+                self.on_button_down(MouseButton::Left, at);
+                self.on_button_up(MouseButton::Left, at);
+            }
+            "sidebar" => {
+                if let Err(why) = self.script_sidebar(arg) {
+                    log!("debug script: sidebar {arg}: {why}");
                     script.failed = true;
                 }
             }

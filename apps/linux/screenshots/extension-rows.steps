@@ -2,9 +2,10 @@
 # per state, and the row of the Hotkey Window page that leads there: COMPOSITOR=gnome
 # PYTTY_GNOME_EXTENSION=on PYTTY_MONITORS=1600x1500 (a tall screen for a tall preferences
 # window). Each state: the row text and button, and the notes of Position and of Restored
-# windows. On the Hotkey Window page no label is cut short with "..." (prefs-cut; the
-# Appearance and Other pages have drop-down values that are cut short at this width, with or
-# without the row). The search finds the row also while the hotkey window is off. Stand-in
+# windows. No label is cut short with "..." (prefs-cut) on Hotkey Window (with Screen set
+# to "Screen with Focused Window", both closed and in its open popover, with the extension
+# active and inactive) or on General ("Last size and position" with the GNOME note). The
+# search finds the row also while the hotkey window is off. Stand-in
 # programs in the container give the states that need a broken GNOME (an error, an old GNOME
 # version, a failed check). The states "not installed" and "log out" are in
 # extension-install. Checks print "extension-rows-check <name>: ok|FAIL".
@@ -41,8 +42,18 @@ prefs hotkey
 prefs-subtitle shortcut-on Status: Active
 prefs-shows no-link-active GNOME Shell Extension != GNOME
 prefs-shows active-position Position != GNOME chooses
+prefs-choose Screen=Screen with Focused Window
+prefs-combo screen-labels Screen=Screen with Pointer|[Screen with Focused Window]|Primary Screen
+exec sleep 0.3
+prefs-cut active-cut
+prefs-row Screen
+exec sleep 0.3
+prefs-cut active-popover-cut
+prefs-popover-shot screen-popover
+prefs-row Screen
 prefs general
 prefs-shows active-restore Restored windows != GNOME chooses
+prefs-cut active-general-cut
 # Turned off in GNOME: the notes are back, and a row of the Hotkey Window page, with no
 # button of the extension, shows the row of the extension: Turn On.
 exec gnome-extensions disable pytty@perkelelabs.com
@@ -67,6 +78,7 @@ prefs-subtitle off-restore Restored windows: GNOME chooses the screen and the pl
 prefs-focus Restored windows
 exec sleep 0.5
 shot restore
+prefs-cut restore-cut
 prefs hotkey
 prefs-click GNOME Shell Extension > Show
 prefs-subtitle off GNOME Shell Extension: The extension is turned off.

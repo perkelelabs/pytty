@@ -9,6 +9,8 @@ on macOS, Windows and Linux. Tiers drive milestone order (see [roadmap.md](roadm
   rest as thin strips, keyboard navigation, dim inactive pane,
   undo close for panes, tabs and windows within `window.undo_close_seconds`, Last Focused
   Pane goes back to the pane before in any tab or window)
+- A tab as a split of another tab: drag it onto a pane, or use Move to Split in its context
+  menu (Linux)
 - Hotkey window (global shortcut, dropdown/quake style), reliable on every OS
 - Profiles: made, edited, renamed, reset and deleted on the Profiles page of the settings
   or in the text config; automatic reload on file change; per-profile send-to-terminal
@@ -31,6 +33,8 @@ on macOS, Windows and Linux. Tiers drive milestone order (see [roadmap.md](roadm
 - Rules that select the program for each kind of link, such as a browser for some web addresses or
   a viewer for images: Open Links on the Links page of the settings, with the installed programs to
   select from (`[[links.open]]` in the config file); folders open in the file manager
+- Executable files as a kind of link of these rules, to run them in a pane. The context menu
+  of a file link has Run in Split Pane and Open in Text Editor (Linux)
 - Shell integration: OSC 133 A/B/C/D (+ iTerm2 `aid=`, `k=`), jump to previous/next prompt,
   select command output, copy last command and output, exit status marks; OSC 7 and
   OSC 1337 CurrentDir/RemoteHost
@@ -116,27 +120,32 @@ on macOS, Windows and Linux. Tiers drive milestone order (see [roadmap.md](roadm
   `opencode` and the names in `[sidebar] agent_programs`) and the panes whose program
   reports a state (OSC 7501, OSC 21337). Next Agent and Previous Agent (Alt+Shift+Down and
   Alt+Shift+Up, ⌥⇧↓ and ⌥⇧↑ on macOS) go through those of the agents list (by default of the
-  space on screen), and First Agent by Priority (Ctrl+F, Space) goes to the one that needs
-  you most in all windows; `pytty list --json`
+  space on screen), and First Agent by Priority (Ctrl+F, Space) cycles through the agent
+  panes in priority order across all windows (triage panes that need you first, with
+  held-prefix and held-Space repeat); `pytty list --json`
   gives the agent program of each agent pane. pytty does not read the screen (ADR 0031).
   The state of an agent pane: Needs you, Failed, Finished, Working, Idle or Unknown. A
   finished agent pane shows Idle after you saw it. A hook of an agent program, which has
   no terminal, reports the state with `pytty report`.
 - Spaces: a level of groups of tabs in a window, for example one space for each project
   (ADR 0030). A space has a name that the user gives, or the name of its git repository or
-  directory. On Linux and macOS a sidebar at the left edge of the window shows the spaces, with the
+  directory. A sidebar at the left edge of the window shows the spaces, with the
   status of each space, when the window has two or more spaces (or always with
   `[sidebar] show = "always"`, or after Show Sidebar).
+  On Linux, a space whose tabs are all in one git repository shows the favicon of that project,
+  and each row of the agents list the icon of its agent program.
   A drag of its edge changes its width (140 to 960 px; default from `[sidebar] width`,
   200 px); each window keeps its width after a restart.
   A drag of a row or Move Up and Move Down change the order of the spaces. A tab moves to
-  another space with Move Tab to Space, by dragging a tab onto a space row (Linux and macOS),
-  with "Move to Space" in a tab's context menu (Linux), or with "Move Tab Here" in a space
-  row's context menu (macOS).
-  On Linux and macOS, a machines list above the spaces shows this computer and the other machines of
+  another space with Move Tab to Space, by dragging a tab onto a space row,
+  with "Move to Space" in the context menu of a tab (Linux) or of an agent row, by dragging an agent row
+  onto a space row, or with "Move Tab Here" in a space
+  row's context menu (macOS and Windows).
+  A machines list above the spaces shows this computer and the other machines of
   `[[hosts]]` that run `tyttyy`. Each machine has its own spaces, and new tabs start on the
-  machine on screen (ADR 0037). On Linux, a tab dropped on a machine moves there, and its agents
-  continue their conversations (ADR 0038).
+  machine on screen (ADR 0037). On Linux, a tab dropped on a machine, or sent with "Move to Machine"
+  in the context menu of an agent row, moves there, and its agents
+  continue their conversations (ADR 0038). The iPhone app has it in the menu of a tab.
   Below the spaces, the sidebar shows the agents list: one row for each agent pane, with
   its state, its place (on Linux the title of the tab has its own line in the priority
   order) and the name of its program, grouped under a heading row for each
@@ -145,7 +154,7 @@ on macOS, Windows and Linux. Tiers drive milestone order (see [roadmap.md](roadm
   of the terminal, compact rows, a state symbol in the colour of the state and a bold row
   for an agent that needs you, as the sidebar of herdr. Navigation
   mode (`navigate_sidebar`) selects a space or an agent pane of the sidebar with the
-  keyboard (ADR 0032). Windows does not show spaces and the agents list yet.
+  keyboard (ADR 0032). Windows does not have navigation mode yet.
 - Scripting via a small CLI + local IPC (no Python runtime download)
 
 ## P2: nice to have
@@ -155,7 +164,9 @@ password manager, background image, cursor guide, session archives, OSC 1337 Set
 
 ## Deliberately out
 
-- AI chat / AI orchestration / companion relays: none, not even as an opt-out.
+- AI chat / AI orchestration / companion relays: none, not even as an opt-out. *Talk* of the iPhone app
+  reads the messages of the agent that the user runs aloud, and types what the user says into its message, with the
+  voice and the dictation of iOS on the device. It asks no model and answers nothing itself.
 - Embedded web browser, Touch Bar, Toolbelt bloat, Python runtime
 
 ## Designed-out iTerm2 problems

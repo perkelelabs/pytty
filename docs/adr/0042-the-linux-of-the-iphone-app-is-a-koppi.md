@@ -1,10 +1,10 @@
-# The Linux of the iPhone app is a peti
+# The Linux of the iPhone app is a koppi
 
 Status: accepted. Changes ADR 0040 for the system in the guest: it has systemd.
 
 The Linux in the app was a Debian made only for the app, so the phone had other tools, another user
 and other paths than the other machines of the user. Now it starts the same image as they do: a
-peti, Ubuntu with systemd from the recipe of the user.
+koppi, Ubuntu with systemd from the recipe of the user.
 
 ## Decision
 
@@ -23,8 +23,8 @@ memory of QEMU then:
 | | JIT | Interpreter | Memory |
 |---|---|---|---|
 | Debian with a script as process 1 (before) | 2.3 s | 18 s | 370 MB |
-| The peti started directly | 5.6 s | 45 to 49 s | 540 MB |
-| The peti in podman in a Debian | 8.2 s | 59 s | 760 MB |
+| The koppi started directly | 5.6 s | 45 to 49 s | 540 MB |
+| The koppi in podman in a Debian | 8.2 s | 59 s | 760 MB |
 
 - podman in the guest. Rejected: slower, and it stores the image a second time. The user sees no
   difference.
