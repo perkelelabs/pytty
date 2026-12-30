@@ -15,7 +15,7 @@ if [ ! -e "$home" ] && [ -d /home/dev ] && [ ! -L /home/dev ]; then
     done
 fi
 if [ ! -e "$home" ]; then
-    # `peti-home.service` of the image fills it.
+    # `koppi-home.service` of the image fills it.
     mkdir -m 700 "$home"
     chown 1000:1000 "$home"
 fi

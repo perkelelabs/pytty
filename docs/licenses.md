@@ -38,6 +38,14 @@ when drawing.
 **Reserved Font Names.** The font is distributed as Nerd Fonts names it, Symbols Nerd Font;
 the Reserved Font Names "Font Awesome" and "Pomicons" are not used.
 
+## Icons of the agent programs
+
+`crates/pytty-core/icons/agents/`, compiled into `pytty-core` for the agents list: icons from
+Lobe Icons 1.107.0 (https://github.com/lobehub/lobe-icons, `@lobehub/icons-static-svg`), with
+another size in the file. MIT License, Copyright (c) 2023 LobeHub. `other.svg` is a part of
+pytty. The logos are trademarks of their owners; pytty shows them only to name the program that
+runs in a pane.
+
 ## ConPTY (Windows packages)
 
 `conpty.dll` and `OpenConsole.exe` next to `pytty.exe` in the Windows zip and installer come

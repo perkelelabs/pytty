@@ -2,22 +2,27 @@
 //! background with split dividers and pane title bars, and pane overlays (dimming, the drop
 //! highlight of a pane drag). Physical pixels throughout.
 
+use pytty_core::SidebarLook;
 use pytty_core::config::ProblemBanner;
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D_SIZE_F, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_SMALL,
-    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_ROUNDED_RECT,
-    D2D1_SWEEP_DIRECTION, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
-    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, ID2D1DeviceContext, ID2D1Factory1, ID2D1SolidColorBrush,
+    D2D1_ANTIALIAS_MODE_ALIASED, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ARC_SEGMENT,
+    D2D1_ARC_SIZE_SMALL, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+    D2D1_ROUNDED_RECT, D2D1_SWEEP_DIRECTION, D2D1_SWEEP_DIRECTION_CLOCKWISE,
+    D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, ID2D1DeviceContext,
+    ID2D1Factory1, ID2D1SolidColorBrush,
 };
 use windows::Win32::Graphics::DirectWrite::{
-    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT,
-    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-    DWRITE_TEXT_ALIGNMENT, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
-    DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
-    IDWriteFactory, IDWriteTextFormat,
+    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+    DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_NORMAL,
+    DWRITE_LINE_SPACING_METHOD_UNIFORM, DWRITE_MEASURING_MODE_NATURAL,
+    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_TEXT_ALIGNMENT,
+    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
+    DWRITE_TEXT_METRICS, DWRITE_TEXT_RANGE, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+    DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP, DWriteCreateFactory, IDWriteFactory,
+    IDWriteTextFormat, IDWriteTextLayout,
 };
 use windows::core::{BOOL, Result, w};
 use windows_numerics::{Matrix3x2, Vector2};
@@ -26,6 +31,7 @@ use super::theme::{Color, Palette};
 use crate::chrome::{CaptionButton, ChromeHit, ChromeLayout};
 use crate::geometry::{Rect, Scale};
 use crate::pane_bar::PaneBar;
+use crate::sidebar::{self, AgentPlace, SidebarLayout};
 
 /// Segoe Fluent Icons code points (same in Segoe MDL2 Assets on Windows 10).
 mod glyph {
@@ -34,6 +40,7 @@ mod glyph {
     pub const RESTORE: &str = "\u{E923}";
     pub const CLOSE: &str = "\u{E8BB}";
     pub const ADD: &str = "\u{E710}";
+    pub const SETTINGS: &str = "\u{E713}";
     pub const TAB_CLOSE: &str = "\u{E711}";
     pub const TERMINAL: &str = "\u{E756}";
     pub const PIN: &str = "\u{E718}";
@@ -51,6 +58,7 @@ pub struct Fonts {
     tab: IDWriteTextFormat,
     caption_icons: IDWriteTextFormat,
     small_icons: IDWriteTextFormat,
+    settings_icon: IDWriteTextFormat,
     tab_icon: IDWriteTextFormat,
     /// The label of the button of the config problem banner.
     button: IDWriteTextFormat,
@@ -80,6 +88,12 @@ impl Fonts {
             small_icons: f(
                 icons,
                 10.0,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+            )?,
+            settings_icon: f(
+                icons,
+                14.0,
                 DWRITE_FONT_WEIGHT_NORMAL,
                 DWRITE_TEXT_ALIGNMENT_CENTER,
             )?,
@@ -230,6 +244,92 @@ impl<'a> Painter<'a> {
             )
         };
     }
+
+    /// Draw only in `r` until [`Painter::unclip`].
+    fn clip(&self, r: Rect) {
+        // SAFETY: see `new`.
+        unsafe {
+            self.dc
+                .PushAxisAlignedClip(&d2d_rect(r), D2D1_ANTIALIAS_MODE_ALIASED)
+        };
+    }
+
+    fn unclip(&self) {
+        // SAFETY: ends the clip of `clip`.
+        unsafe { self.dc.PopAxisAlignedClip() };
+    }
+
+    /// One line of two texts in two colours. It is cut as one text.
+    fn two_tone(
+        &self,
+        dwrite: &IDWriteFactory,
+        first_format: &IDWriteTextFormat,
+        rest_format: &IDWriteTextFormat,
+        r: Rect,
+        first: (&str, Color),
+        rest: (&str, Color),
+    ) -> Result<()> {
+        if r.is_empty() {
+            return Ok(());
+        }
+        let mut wide: Vec<u16> = first.0.encode_utf16().collect();
+        let start = wide.len() as u32;
+        wide.extend(rest.0.encode_utf16());
+        let range = DWRITE_TEXT_RANGE {
+            startPosition: start,
+            length: wide.len() as u32 - start,
+        };
+        // SAFETY: see `new`; the layout copies the text and keeps the brush.
+        unsafe {
+            let layout = dwrite.CreateTextLayout(&wide, first_format, r.w, r.h)?;
+            layout.SetFontWeight(rest_format.GetFontWeight(), range)?;
+            let brush = self.dc.CreateSolidColorBrush(&d2d_color(rest.1), None)?;
+            layout.SetDrawingEffect(&brush, range)?;
+            self.layout(&layout, r, first.1);
+        }
+        Ok(())
+    }
+
+    /// A text on as many lines as `r` has room for.
+    fn wrapped(
+        &self,
+        dwrite: &IDWriteFactory,
+        format: &IDWriteTextFormat,
+        r: Rect,
+        text: &str,
+        color: Color,
+        bold: bool,
+    ) -> Result<()> {
+        if r.is_empty() {
+            return Ok(());
+        }
+        let wide: Vec<u16> = text.encode_utf16().collect();
+        // SAFETY: see `new`; the layout copies the text.
+        unsafe {
+            let layout = dwrite.CreateTextLayout(&wide, format, r.w, r.h)?;
+            if bold {
+                let all = DWRITE_TEXT_RANGE {
+                    startPosition: 0,
+                    length: wide.len() as u32,
+                };
+                layout.SetFontWeight(DWRITE_FONT_WEIGHT_BOLD, all)?;
+            }
+            self.layout(&layout, r, color);
+        }
+        Ok(())
+    }
+
+    fn layout(&self, layout: &IDWriteTextLayout, r: Rect, color: Color) {
+        // SAFETY: see `new`.
+        unsafe {
+            self.dc.DrawTextLayout(
+                Vector2 { X: r.x, Y: r.y },
+                layout,
+                self.color(color),
+                D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+            )
+        };
+    }
 }
 
 pub struct ChromeView<'a> {
@@ -345,6 +445,21 @@ pub fn chrome(
         let new_tab = v.layout.new_tab.inset(s.px(4.0), s.px(2.0));
         p.fill_rounded(new_tab, s.px(SMALL_BUTTON_RADIUS), new_bg);
         p.text(glyph::ADD, &fonts.small_icons, new_tab, text);
+    }
+
+    if !v.layout.settings.is_empty() {
+        let bg = match (v.pressed, v.hover) {
+            (ChromeHit::Settings, _) => pal.button_pressed,
+            (_, ChromeHit::Settings) => pal.button_hover,
+            _ => Color::TRANSPARENT,
+        };
+        let settings = v.layout.settings;
+        p.fill_rounded(
+            settings.inset(s.px(4.0), s.px(2.0)),
+            s.px(SMALL_BUTTON_RADIUS),
+            bg,
+        );
+        p.text(glyph::SETTINGS, &fonts.settings_icon, settings, text);
     }
 
     for (button, rect) in &v.layout.buttons {
@@ -500,6 +615,8 @@ pub struct BarView<'a> {
 /// The terminal area below the pane visuals.
 pub struct ContentView<'a> {
     pub size: (f32, f32),
+    /// Where the panes start: the sidebar is left of it.
+    pub left: f32,
     pub dividers: &'a [Rect],
     pub bars: &'a [BarView<'a>],
     /// Where a dragged pane would land (the part over a terminal is in that pane's overlay).
@@ -515,7 +632,10 @@ pub fn content(dc: &ID2D1DeviceContext, fonts: &Fonts, v: &ContentView<'_>) -> R
     let p = Painter::new(dc)?;
     let pal = v.palette;
     let s = fonts.scale;
-    p.fill(Rect::new(0.0, 0.0, v.size.0, v.size.1), pal.terminal_bg);
+    p.fill(
+        Rect::new(v.left, 0.0, v.size.0 - v.left, v.size.1),
+        pal.terminal_bg,
+    );
     for d in v.dividers {
         p.fill(*d, pal.divider);
     }
@@ -605,6 +725,352 @@ pub fn pane_overlay(
     }
     if let Some((rect, color)) = highlight {
         p.fill(rect, color);
+    }
+    Ok(())
+}
+
+/// The text formats of the sidebar, in the font of the terminal.
+pub struct SidebarFonts {
+    scale: Scale,
+    family: Option<String>,
+    points: f32,
+    text: IDWriteTextFormat,
+    heading: IDWriteTextFormat,
+    centered: IDWriteTextFormat,
+    trailing: IDWriteTextFormat,
+    /// The title of an agent, on up to two lines.
+    title: IDWriteTextFormat,
+}
+
+impl SidebarFonts {
+    pub fn new(dwrite: &IDWriteFactory, look: &SidebarLook, scale: Scale) -> Result<Self> {
+        // DirectWrite sees only installed fonts here, not those of `[font] files`.
+        let fallback = ["Cascadia Mono", "Consolas"];
+        let candidates: Vec<&str> = look
+            .font_family
+            .as_deref()
+            .into_iter()
+            .chain(fallback)
+            .collect();
+        let family = pick_family(dwrite, &candidates);
+        let size = sidebar::font_px(look.font_size, scale);
+        let format = |weight, align| text_format(dwrite, family, size, weight, align);
+        let normal = DWRITE_FONT_WEIGHT_NORMAL;
+        let title = format(normal, DWRITE_TEXT_ALIGNMENT_LEADING)?;
+        let line = sidebar::title_line(size);
+        // SAFETY: settings of a format of our own.
+        unsafe {
+            title.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)?;
+            title.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?;
+            title.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, line, line * 0.8)?;
+        }
+        Ok(Self {
+            scale,
+            title,
+            family: look.font_family.clone(),
+            points: look.font_size,
+            text: format(normal, DWRITE_TEXT_ALIGNMENT_LEADING)?,
+            heading: format(DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING)?,
+            centered: format(normal, DWRITE_TEXT_ALIGNMENT_CENTER)?,
+            trailing: format(normal, DWRITE_TEXT_ALIGNMENT_TRAILING)?,
+        })
+    }
+
+    /// Whether these are the formats for `look` at `scale`.
+    pub fn fits(&self, look: &SidebarLook, scale: Scale) -> bool {
+        self.scale == scale && self.points == look.font_size && self.family == look.font_family
+    }
+
+    /// The lines that `title` needs in a sidebar `width` wide, up to
+    /// [`sidebar::TITLE_LINES`]; 0 without a title.
+    pub fn title_lines(&self, dwrite: &IDWriteFactory, title: &str, width: f32) -> usize {
+        if title.is_empty() {
+            return 0;
+        }
+        let size = sidebar::font_px(self.points, self.scale);
+        let row = Rect::new(0.0, 0.0, width, size);
+        let (_, text, _) = sidebar::row_columns(row, size, self.scale, 0);
+        let wide: Vec<u16> = title.encode_utf16().collect();
+        let mut metrics = DWRITE_TEXT_METRICS::default();
+        // SAFETY: the layout copies the text; the out-pointer is valid.
+        let measured = unsafe {
+            dwrite
+                .CreateTextLayout(&wide, &self.title, text.w.max(1.0), f32::MAX)
+                .and_then(|layout| layout.GetMetrics(&mut metrics))
+        };
+        match measured {
+            Ok(()) => (metrics.lineCount as usize).clamp(1, sidebar::TITLE_LINES),
+            Err(_) => 1,
+        }
+    }
+}
+
+/// The DirectWrite factory of the process, to measure text without a GPU device.
+pub fn dwrite_factory() -> Result<IDWriteFactory> {
+    // SAFETY: plain factory creation.
+    unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }
+}
+
+/// A machine or a space.
+pub struct SidebarRow<'a> {
+    pub rect: Rect,
+    pub selected: bool,
+    pub hovered: bool,
+    /// What is dragged lands here.
+    pub target: bool,
+    pub symbol: Option<(&'static str, Color)>,
+    /// The number of a space; the shortcuts have those up to 9.
+    pub number: Option<usize>,
+    pub name: &'a str,
+    /// A word at the right end: the link of a machine.
+    pub word: &'a str,
+    pub dim: bool,
+}
+
+/// A row of the agents list.
+pub struct SidebarAgent<'a> {
+    pub place: AgentPlace,
+    /// `None` for a heading row.
+    pub symbol: Option<(&'static str, Color)>,
+    /// Where the agent is, or the text of a heading row.
+    pub heading: &'a str,
+    /// The program.
+    pub about: &'a str,
+    pub title: &'a str,
+    pub bold: bool,
+    pub selected: bool,
+    pub hovered: bool,
+    /// The row is dragged: only its picture has the full colours.
+    pub dim: bool,
+}
+
+pub struct SidebarView<'a> {
+    pub layout: &'a SidebarLayout,
+    pub look: &'a SidebarLook,
+    /// `window.opacity`, as behind the terminal.
+    pub opacity: f32,
+    pub divider: Color,
+    pub rows: &'a [SidebarRow<'a>],
+    pub new_space_hovered: bool,
+    pub agents: &'a [SidebarAgent<'a>],
+    /// The picture of the dragged agent row.
+    pub dragged: Option<&'a SidebarAgent<'a>>,
+    /// The agents are in the priority order.
+    pub priority: bool,
+    pub sort_label: &'a str,
+    pub sort_hovered: bool,
+}
+
+/// The rows of the agents list.
+fn sidebar_agents(
+    p: &Painter<'_>,
+    dwrite: &IDWriteFactory,
+    fonts: &SidebarFonts,
+    v: &SidebarView<'_>,
+) -> Result<()> {
+    let s = fonts.scale;
+    let dim = Color::from_rgb(v.look.dim, 1.0);
+    let size = sidebar::font_px(fonts.points, s);
+    if v.agents.is_empty() {
+        let row = Rect {
+            h: v.layout.row_height,
+            ..v.layout.agents_view
+        };
+        let (symbol, name, _) = sidebar::row_columns(row, size, s, 0);
+        let rect = Rect::new(symbol.x, row.y, name.right() - symbol.x, row.h);
+        p.text("no agents", &fonts.text, rect, dim);
+    }
+    agent_rows(p, dwrite, fonts, v, v.agents)
+}
+
+/// `rows`, each at its own place.
+fn agent_rows(
+    p: &Painter<'_>,
+    dwrite: &IDWriteFactory,
+    fonts: &SidebarFonts,
+    v: &SidebarView<'_>,
+    rows: &[SidebarAgent<'_>],
+) -> Result<()> {
+    let s = fonts.scale;
+    let solid = |color| Color::from_rgb(color, 1.0);
+    let (text, dim) = (solid(v.look.foreground), solid(v.look.dim));
+    let selected = solid(v.look.selected);
+    let size = sidebar::font_px(fonts.points, s);
+    for row in rows {
+        if let Some(tier) = row.place.tier {
+            p.fill(tier, v.divider);
+        }
+        if row.selected {
+            p.fill(row.place.rect, selected);
+        } else if row.hovered {
+            p.fill(row.place.rect, selected.with_alpha(0.5));
+        }
+        let Some((state, state_color)) = row.symbol else {
+            let (symbol, name, _) = sidebar::row_columns(row.place.line, size, s, 0);
+            let rect = Rect::new(symbol.x, name.y, name.right() - symbol.x, name.h);
+            p.text(row.heading, &fonts.text, rect, dim);
+            continue;
+        };
+        let (color, dim) = if row.dim {
+            (dim, dim)
+        } else if row.selected {
+            let color = solid(v.look.selected_foreground);
+            (color, color)
+        } else {
+            (text, dim)
+        };
+        let has_title = !row.title.is_empty();
+        // In the priority order the title is the first line.
+        let title_first = v.priority && has_title;
+        let first = if title_first {
+            Rect {
+                h: sidebar::title_line(size),
+                ..row.place.title
+            }
+        } else {
+            row.place.line
+        };
+        let (symbol, _, _) = sidebar::row_columns(first, size, s, 0);
+        p.text(state, &fonts.text, symbol, state_color);
+
+        let bold = |on: bool| if on { &fonts.heading } else { &fonts.text };
+        if v.priority && !has_title {
+            // One line: the place, and the program at the right end.
+            let trailing = row.about.chars().count();
+            let (_, name, word) = sidebar::row_columns(row.place.line, size, s, trailing);
+            p.text(row.heading, bold(row.bold), name, color);
+            p.text(row.about, &fonts.trailing, word, dim);
+            continue;
+        }
+        let (_, line, _) = sidebar::row_columns(row.place.line, size, s, 0);
+        let (place_color, place_bold) = if title_first {
+            (dim, false)
+        } else {
+            (color, row.bold)
+        };
+        let about = format!(" \u{b7} {}", row.about);
+        p.two_tone(
+            dwrite,
+            bold(place_bold),
+            &fonts.text,
+            line,
+            (row.heading, place_color),
+            (&about, dim),
+        )?;
+        if has_title {
+            let (_, title, _) = sidebar::row_columns(row.place.title, size, s, 0);
+            let title_color = if title_first { color } else { dim };
+            p.wrapped(
+                dwrite,
+                &fonts.title,
+                title,
+                row.title,
+                title_color,
+                title_first && row.bold,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// The sidebar, in the coordinates of the content area.
+pub fn sidebar(
+    dc: &ID2D1DeviceContext,
+    dwrite: &IDWriteFactory,
+    fonts: &SidebarFonts,
+    v: &SidebarView<'_>,
+) -> Result<()> {
+    let p = Painter::new(dc)?;
+    let s = fonts.scale;
+    let solid = |color| Color::from_rgb(color, 1.0);
+    let (text, dim) = (solid(v.look.foreground), solid(v.look.dim));
+    let selected = solid(v.look.selected);
+    let l = v.layout;
+    let size = sidebar::font_px(fonts.points, s);
+    p.fill(
+        Rect::new(0.0, 0.0, l.width(), l.rect.h),
+        Color::from_rgb(v.look.background, v.opacity),
+    );
+    p.fill(l.separator, v.divider);
+    p.fill(l.divider, v.divider);
+
+    p.clip(l.upper);
+    let headings = [
+        l.machines_heading.map(|rect| (rect, "machines")),
+        Some((l.spaces_heading, "spaces")),
+    ];
+    for (rect, title) in headings.into_iter().flatten() {
+        let (symbol, name, _) = sidebar::row_columns(rect, size, s, 0);
+        let rect = Rect::new(symbol.x, rect.y, name.right() - symbol.x, rect.h);
+        p.text(title, &fonts.heading, rect, dim);
+    }
+    if v.new_space_hovered {
+        p.fill_rounded(l.new_space, s.px(SMALL_BUTTON_RADIUS), selected);
+    }
+    p.text("+", &fonts.centered, l.new_space, dim);
+
+    for row in v.rows {
+        let lit = row.selected || row.target;
+        let background = if lit {
+            selected
+        } else if row.hovered {
+            selected.with_alpha(0.5)
+        } else {
+            Color::TRANSPARENT
+        };
+        p.fill(row.rect, background);
+        if row.target {
+            let mark = Rect::new(row.rect.x, row.rect.y, s.px(3.0), row.rect.h);
+            p.fill(mark, super::theme::accent());
+        }
+        let dim = if lit && !row.dim {
+            solid(v.look.selected_foreground)
+        } else {
+            dim
+        };
+        let trailing = row.word.chars().count();
+        let (symbol, mut name, word) = sidebar::row_columns(row.rect, size, s, trailing);
+        if let Some((state, color)) = row.symbol {
+            p.text(state, &fonts.text, symbol, color);
+        }
+        if let Some(number) = row.number {
+            // Two cells, as wide as the symbol, so that the names line up.
+            let width = symbol.w.min(name.w);
+            if number <= 9 {
+                let rect = Rect::new(name.x, name.y, width, name.h);
+                p.text(&number.to_string(), &fonts.text, rect, dim);
+            }
+            name = Rect::new(name.x + width, name.y, name.w - width, name.h);
+        }
+        let color = match (lit, row.dim) {
+            (_, true) => dim,
+            (true, false) => solid(v.look.selected_foreground),
+            (false, false) => text,
+        };
+        p.text(row.name, &fonts.text, name, color);
+        p.text(row.word, &fonts.trailing, word, dim);
+    }
+    p.unclip();
+
+    let (symbol, name, _) = sidebar::row_columns(l.agents_heading, size, s, 0);
+    let heading = Rect::new(symbol.x, name.y, l.sort.x - symbol.x, name.h);
+    p.text("agents", &fonts.heading, heading, dim);
+    let sort = if v.sort_hovered { text } else { dim };
+    p.text(v.sort_label, &fonts.trailing, l.sort, sort);
+
+    p.clip(l.agents_view);
+    let result = sidebar_agents(&p, dwrite, fonts, v);
+    p.unclip();
+    result?;
+
+    for thumb in l.scroll_thumbs(s).into_iter().flatten() {
+        p.fill_rounded(thumb, thumb.w / 2.0, dim.with_alpha(0.5));
+    }
+    if let Some(row) = v.dragged {
+        p.clip(Rect::new(0.0, 0.0, l.width(), l.rect.h));
+        let result = agent_rows(&p, dwrite, fonts, v, std::slice::from_ref(row));
+        p.unclip();
+        result?;
     }
     Ok(())
 }

@@ -1,5 +1,5 @@
 # The part of the Linux of the iPhone app that comes with the app: the kernel, the first process,
-# and what the system of the user (a peti, ADR 0042) needs to run in this virtual machine.
+# and what the system of the user (a koppi, ADR 0042) needs to run in this virtual machine.
 FROM debian:trixie-slim AS host
 ENV DEBIAN_FRONTEND=noninteractive
 # Without a file named initrd the kernel package builds an initramfs of its own, which nothing uses.

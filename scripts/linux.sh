@@ -26,7 +26,7 @@
 # volumes (pytty-*) so rebuilds are incremental and nothing lands in the macOS bind mount.
 # PYTTY_GTK_LIBS=<dir> runs the app of `screenshot` with the GTK, Pango and GLib libraries
 # in <dir>, for example those of the Flatpak runtime (`just linux gtk-libs`).
-# PYTTY_EXTRA_CA_CERTS=<PEM file> adds certificates, for example the CA of a TLS-inspecting
+# SSL_CERT_FILE=<PEM file> adds certificates, for example the CA of a TLS-inspecting
 # proxy, to the trust store of the images and the package-test containers (docs/building.md).
 set -euo pipefail
 
@@ -131,11 +131,15 @@ case "$cmd" in
         # Only a package needs a version: other runs show `dev`, and a commit builds nothing again.
         export PYTTY_GIT_DESCRIBE="${PYTTY_GIT_DESCRIBE-$(git_describe)}"
         for kind in ${1:-rpm deb}; do
-            [[ "$kind" == flatpak ]] || run apps/web/build.sh build/web
             case "$kind" in
-                rpm) run docker/package.sh rpm ;;
+                rpm)
+                    run apps/web/build.sh build/web
+                    run docker/package.sh rpm
+                    ;;
                 deb)
                     build_image linux-deb.Dockerfile pytty-linux-deb:dev
+                    # The page too: the CI has only this image when it makes the .deb.
+                    IMAGE=pytty-linux-deb:dev TARGET_VOLUME="$DEB_VOLUME" run apps/web/build.sh build/web
                     IMAGE=pytty-linux-deb:dev TARGET_VOLUME="$DEB_VOLUME" run docker/package.sh deb
                     ;;
                 flatpak)

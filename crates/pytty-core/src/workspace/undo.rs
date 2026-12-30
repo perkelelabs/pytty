@@ -359,6 +359,7 @@ impl Workspace {
             self.broadcast_source = None;
         }
         let state = self.panes.remove(&pane)?;
+        self.agent_watcher_dirty = true;
         state.session.focus(false);
         self.activity_revision += 1;
         Some(ClosedPane {
@@ -387,6 +388,7 @@ impl Workspace {
             }
         }
         self.panes.insert(pane, closed.pane);
+        self.agent_watcher_dirty = true;
         if closed.prompt {
             self.prompt_panes.insert(pane);
         }

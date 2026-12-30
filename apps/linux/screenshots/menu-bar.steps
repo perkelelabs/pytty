@@ -135,10 +135,10 @@ exec /src/docker/input.sh key Alt_L
 menu-bar second-tap hidden
 exec /src/docker/input.sh key Alt_L
 menu-bar tap-before-click overlay File
-exec /src/docker/input.sh click 300 300
+exec /src/docker/input.sh click 700 400
 menu-bar click hidden
 # Alt+click (on X11 openbox takes it to move the window: the pointer leaves the window).
-exec /src/docker/input.sh down Alt_L; /src/docker/input.sh click 300 300; /src/docker/input.sh up Alt_L
+exec /src/docker/input.sh down Alt_L; /src/docker/input.sh click 700 400; /src/docker/input.sh up Alt_L
 menu-bar alt-click hidden
 # The pointer away from the window: over an open menu it would select the item under it.
 exec /src/docker/quick-frame.sh --pointer 1590 990

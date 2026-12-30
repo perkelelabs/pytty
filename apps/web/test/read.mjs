@@ -69,6 +69,28 @@ await phone.locator(".machines .row", { hasText: "main" }).tap();
 await check("the phone goes there", () => state(phone, "S.machines.find((m) => m.active).name === 'main'"));
 await phone.evaluate(async () => { (await use("./main.js")).closeDrawer(); });
 
+await check("what I sent stays while the machine is away", () => phone.evaluate(async () => {
+  const { View } = await use("./read.js");
+  const view = new View({ name: "Claude", send() {}, terminal() {} });
+  const now = Date.now;
+  const seen = [];
+  const see = () => { view.drawWaiting(); seen.push(view.waiting.textContent); };
+  try {
+    view.message({ t: "read", state: "log", fresh: true, items: [], more: false });
+    view.sent("on the train");
+    see();
+    view.message({ t: "read_link", away: true });
+    Date.now = () => now() + 10 * 60000;
+    see();
+    view.message({ t: "read_link", away: false });
+    see();
+    view.message({ t: "read", state: "log", fresh: false, items: [{ is: "me", text: "on the train" }], more: false });
+    see();
+  } finally { Date.now = now; view.close(); }
+  return JSON.stringify(seen) === JSON.stringify(
+    ["on the trainSent", "on the trainWaits for the connection", "on the trainSent", ""]);
+}));
+
 let first = true;
 for (const agent of ["claude", "agy", "codex"]) {
   if (!first) await run(phone, "new_tab");
@@ -86,10 +108,21 @@ for (const agent of ["claude", "agy", "codex"]) {
   await check(`${agent}: my message shows`, async () => (await (await view(phone)).locator(".me").last().innerText()).includes("How much for the beans?"));
   await check(`${agent}: the answer`, async () => (await items(phone)).includes("You said: How much for the beans?"));
   await check(`${agent}: my message is there once`, async () => await (await view(phone)).locator(".me", { hasText: "for the beans" }).count() === 1);
+  if (agent === "claude") {
+    await type(phone, "late");
+    await check("a message that is not in the log yet", async () => {
+      const read = await view(phone);
+      return await read.locator(".waiting .me", { hasText: "late" }).isVisible() && await read.locator(".status b").isVisible();
+    });
+    await shot(phone, "claude-late");
+    await check("it does not wait, so there is no Send Now", async () => await (await view(phone)).locator(".send-now").count() === 0, 50);
+    await check("the answer to the late one", async () => (await items(phone)).includes("You said: late"));
+  }
   await type(phone, "work");
   await check(`${agent}: what it does now`, async () => (await view(phone)).locator(".status b").isVisible());
   await check(`${agent}: Stop button shows while working`, async () => await (await view(phone)).locator(".status").getByRole("button", { name: "Stop" }).isVisible());
   await phone.waitForTimeout(1500);
+  await check(`${agent}: a message that the agent reads does not wait`, async () => await (await view(phone)).locator(".waiting .me").count() === 0);
   await shot(phone, `${agent}-work`);
   await check(`${agent}: it follows`, async () => (await items(phone)).includes("You said: work") && (await place(phone)).end < 3, 20000);
   await type(phone, "ask");
@@ -99,6 +132,21 @@ for (const agent of ["claude", "agy", "codex"]) {
   await (await choices()).nth(1).tap();
   await check(`${agent}: the choice arrives`, async () => (await items(phone)).includes("You chose: Yes, and do not ask again for water in /garden"));
   await check(`${agent}: the question goes`, async () => await (await choices()).count() === 0);
+  if (agent === "claude") {
+    await type(phone, "menu");
+    await check("menu: its rows are buttons", async () => (await (await choices()).allInnerTexts()).join("|").replace(/\s+/g, " ") === "Small (recommended) For a pot|Large For the garden|More models");
+    await shot(phone, "menu");
+    await (await choices()).nth(2).tap();
+    await check("menu: a part opens", async () => await (await choices()).count() === 4);
+    await (await choices()).nth(3).tap();
+    await check("menu: the choice arrives", async () => (await items(phone)).includes("Your model: Old"));
+    // The menu would take what comes before it is gone.
+    await check("menu: it goes", async () => await (await choices()).count() === 0);
+    await phone.waitForTimeout(500);
+    await type(phone, "menu");
+    await (await view(phone)).locator(".asks").getByRole("button", { name: "Cancel" }).tap();
+    await check("menu: Cancel ends it", async () => (await items(phone)).includes("Your model: as before") && await (await choices()).count() === 0);
+  }
   await type(phone, "strange");
   // The place for a message of Codex has no lines around it: only pytty can say that it waits.
   if (agent !== "codex") await check(`${agent}: an unknown screen shows as it is`, async () => (await (await view(phone)).locator(".tail").innerText()).includes("Press y to go on"));
@@ -264,6 +312,13 @@ await check("clicking attachment thumbnail opens one picture dialog", async () =
 await desk.locator("dialog.picture[open]").click();
 await check("clicking picture dialog closes it", async () => await desk.locator("dialog.picture[open]").count() === 0);
 await desk.locator(".read .write textarea").focus();
+await desk.keyboard.type("half a message");
+await desk.getByRole("button", { name: "Show the Terminal" }).first().click();
+await check("the terminal shows in between", async () => await desk.locator(".read .write").count() === 0);
+await desk.getByRole("button", { name: "Show the Conversation" }).click();
+await check("the text that is not sent stays", async () => (await desk.locator(".read .write textarea").inputValue()) === "half a message");
+await check("and the picture with it", async () => await desk.locator(".read .attachments .attachment").count() === 1);
+await desk.locator(".read .write textarea").fill("");
 await desk.keyboard.type("check this screenshot\n");
 await check("sending clears attachment chips and includes the path", async () =>
   await desk.locator(".read .attachments .attachment").count() === 0

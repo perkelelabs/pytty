@@ -356,9 +356,10 @@ fn integrate(payload: &Payload, plan: &Plan, dir: &str, txn: &mut Txn) -> Result
 
 /// After moving the install with `--dir`: the old folder's files go (best effort).
 fn remove_moved(old: &Installed) {
-    match fsops::delete_all_or_nothing(&old.dir, &old.files_or_default()) {
+    let files = old.files_or_default();
+    match fsops::delete_all_or_nothing(&old.dir, &files) {
         Ok(()) => {
-            fsops::remove_empty_dirs(&old.dir.join("bin"), old.dir.parent().unwrap_or(&old.dir));
+            fsops::remove_folders_of(&old.dir, &files, old.dir.parent().unwrap_or(&old.dir));
             log!("removed the previous install in {}", old.dir.display());
         }
         Err(err) => log!("could not remove the previous install: {err:#}"),

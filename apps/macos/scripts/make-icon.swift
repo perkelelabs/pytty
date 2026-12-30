@@ -1,10 +1,47 @@
-// Draws the PyTTY ("Pyjama TTY", and Finnish for bucket/tub) app icon and writes an .iconset
+// Draws the PyTTY ("pytty" is Finnish for wooden bucket/tub) app icon and writes an .iconset
 // directory.
 // Usage: swift make-icon.swift <out.iconset>   (then: iconutil -c icns <out.iconset>)
 import AppKit
 
 let out = URL(filePath: CommandLine.arguments[1])
 try? FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+
+/// Approximates the lower half of an ellipse (from left to right or right to left) using cubic
+/// Beziers (`kappa = 0.55228475`), matching the SVG elliptical arcs of the kiulu rim, hoops, and
+/// base in AppKit's bottom-up coordinate space.
+func addLowerEllipticalArc(
+    to path: NSBezierPath,
+    cx: CGFloat,
+    cy: CGFloat,
+    rx: CGFloat,
+    ry: CGFloat,
+    leftToRight: Bool
+) {
+    let k: CGFloat = 0.55228475
+    if leftToRight {
+        path.curve(
+            to: NSPoint(x: cx, y: cy - ry),
+            controlPoint1: NSPoint(x: cx - rx, y: cy - k * ry),
+            controlPoint2: NSPoint(x: cx - k * rx, y: cy - ry)
+        )
+        path.curve(
+            to: NSPoint(x: cx + rx, y: cy),
+            controlPoint1: NSPoint(x: cx + k * rx, y: cy - ry),
+            controlPoint2: NSPoint(x: cx + rx, y: cy - k * ry)
+        )
+    } else {
+        path.curve(
+            to: NSPoint(x: cx, y: cy - ry),
+            controlPoint1: NSPoint(x: cx + rx, y: cy - k * ry),
+            controlPoint2: NSPoint(x: cx + k * rx, y: cy - ry)
+        )
+        path.curve(
+            to: NSPoint(x: cx - rx, y: cy),
+            controlPoint1: NSPoint(x: cx - k * rx, y: cy - ry),
+            controlPoint2: NSPoint(x: cx - rx, y: cy - k * ry)
+        )
+    }
+}
 
 func render(_ px: Int) -> Data {
     let rep = NSBitmapImageRep(
@@ -13,29 +50,25 @@ func render(_ px: Int) -> Data {
     NSGraphicsContext.saveGraphicsState()
     NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
     let s = CGFloat(px) / 1024
-    // Convert top-down 128x128 SVG coords to AppKit bottom-up 1024x1024 canvas.
+
+    // Clean dark rounded terminal body (macOS HIG icon grid).
     let body = NSRect(x: 100 * s, y: 100 * s, width: 824 * s, height: 824 * s)
     let shape = NSBezierPath(roundedRect: body, xRadius: 185 * s, yRadius: 185 * s)
-    NSGradient(starting: NSColor(calibratedRed: 0.18, green: 0.24, blue: 0.44, alpha: 1),
-               ending: NSColor(calibratedRed: 0.10, green: 0.13, blue: 0.25, alpha: 1))!
+    NSGradient(starting: NSColor(calibratedRed: 0.19, green: 0.23, blue: 0.34, alpha: 1),
+               ending: NSColor(calibratedRed: 0.10, green: 0.13, blue: 0.20, alpha: 1))!
         .draw(in: shape, angle: -90)
 
-    // Subtle vertical pyjama stripes inside the bezel.
-    NSGraphicsContext.saveGraphicsState()
-    shape.addClip()
-    NSColor(calibratedRed: 0.29, green: 0.38, blue: 0.66, alpha: 0.35).setFill()
-    var sx: CGFloat = 175
-    while sx < 920 {
-        NSBezierPath(rect: NSRect(x: sx * s, y: 100 * s, width: 44 * s, height: 824 * s)).fill()
-        sx += 118
-    }
-    NSGraphicsContext.restoreGraphicsState()
+    let bezelStroke = NSBezierPath(roundedRect: body.insetBy(dx: 5 * s, dy: 5 * s),
+                                   xRadius: 180 * s, yRadius: 180 * s)
+    bezelStroke.lineWidth = 9 * s
+    NSColor(calibratedRed: 0.30, green: 0.36, blue: 0.52, alpha: 0.45).setStroke()
+    bezelStroke.stroke()
 
     // Inner terminal screen.
     let screen = NSRect(x: 145 * s, y: 145 * s, width: 734 * s, height: 734 * s)
     let screenPath = NSBezierPath(roundedRect: screen, xRadius: 110 * s, yRadius: 110 * s)
-    NSGradient(starting: NSColor(calibratedRed: 0.08, green: 0.11, blue: 0.19, alpha: 1),
-               ending: NSColor(calibratedRed: 0.05, green: 0.07, blue: 0.13, alpha: 1))!
+    NSGradient(starting: NSColor(calibratedRed: 0.07, green: 0.10, blue: 0.16, alpha: 1),
+               ending: NSColor(calibratedRed: 0.05, green: 0.06, blue: 0.11, alpha: 1))!
         .draw(in: screenPath, angle: -90)
 
     // Top-left window dots.
@@ -50,84 +83,148 @@ func render(_ px: Int) -> Data {
         NSBezierPath(ovalIn: NSRect(x: cx - 19 * s, y: 785 * s, width: 38 * s, height: 38 * s)).fill()
     }
 
-    // Prompt chevron and cozy mint underscore cursor.
+    // Prompt chevron.
     let prompt = NSBezierPath()
-    prompt.lineWidth = 48 * s
+    prompt.lineWidth = 53 * s
     prompt.lineCapStyle = .round
     prompt.lineJoinStyle = .round
-    prompt.move(to: NSPoint(x: 220 * s, y: 635 * s))
-    prompt.line(to: NSPoint(x: 325 * s, y: 550 * s))
-    prompt.line(to: NSPoint(x: 220 * s, y: 465 * s))
+    prompt.move(to: NSPoint(x: 220 * s, y: 584 * s))
+    prompt.line(to: NSPoint(x: 344 * s, y: 488 * s))
+    prompt.line(to: NSPoint(x: 220 * s, y: 392 * s))
     NSColor(calibratedRed: 0.97, green: 0.95, blue: 0.89, alpha: 1).setStroke()
     prompt.stroke()
 
-    NSColor(calibratedRed: 0.55, green: 0.91, blue: 0.60, alpha: 1).setFill()
-    NSBezierPath(roundedRect: NSRect(x: 345 * s, y: 448 * s, width: 98 * s, height: 42 * s),
-                 xRadius: 21 * s, yRadius: 21 * s).fill()
+    let cx: CGFloat = 612 * s
+    let rimY: CGFloat = 584 * s
+    let rimRx: CGFloat = 180 * s
+    let rimRy: CGFloat = 46.4 * s
+    let botY: CGFloat = 250 * s
+    let botRx: CGFloat = 136 * s
+    let ratio: CGFloat = rimRy / rimRx
+    let botRy: CGFloat = botRx * ratio
 
-    // Wooden pytty (sauna bucket).
+    // Soft ground shadow beneath the kiulu.
+    NSColor(calibratedRed: 0.02, green: 0.04, blue: 0.07, alpha: 0.8).setFill()
+    NSBezierPath(ovalIn: NSRect(x: cx - 142 * s, y: botY - botRy - 26 * s, width: 284 * s, height: 50 * s)).fill()
+
+    // Tall upright single-stave handle on the right side of the kiulu.
+    let handle = NSBezierPath()
+    handle.move(to: NSPoint(x: 712 * s, y: rimY))
+    handle.line(to: NSPoint(x: 732 * s, y: 752 * s))
+    handle.curve(to: NSPoint(x: 810 * s, y: 745 * s),
+                 controlPoint1: NSPoint(x: 736 * s, y: 792 * s),
+                 controlPoint2: NSPoint(x: 812 * s, y: 784 * s))
+    handle.line(to: NSPoint(x: 792 * s, y: rimY))
+    handle.close()
+    NSGradient(colors: [
+        NSColor(calibratedRed: 0.56, green: 0.33, blue: 0.13, alpha: 1),
+        NSColor(calibratedRed: 0.87, green: 0.62, blue: 0.36, alpha: 1),
+        NSColor(calibratedRed: 0.46, green: 0.27, blue: 0.11, alpha: 1),
+    ])!.draw(in: handle, angle: 0)
+
+    // Finger-grip cutout in the handle.
+    NSGraphicsContext.saveGraphicsState()
+    let holeCenter = NSPoint(x: 768 * s, y: 716 * s)
+    let holeTransform = NSAffineTransform()
+    holeTransform.translateX(by: holeCenter.x, yBy: holeCenter.y)
+    holeTransform.rotate(byDegrees: -6.5)
+    holeTransform.concat()
+    let hole = NSBezierPath(ovalIn: NSRect(x: -16 * s, y: -28 * s, width: 32 * s, height: 56 * s))
+    NSColor(calibratedRed: 0.06, green: 0.08, blue: 0.13, alpha: 1).setFill()
+    hole.fill()
+    hole.lineWidth = 7 * s
+    NSColor(calibratedRed: 0.41, green: 0.23, blue: 0.09, alpha: 0.7).setStroke()
+    hole.stroke()
+    NSGraphicsContext.restoreGraphicsState()
+
+    // Open rim and water surface inside the kiulu.
+    let rimOuter = NSBezierPath(ovalIn: NSRect(x: cx - rimRx, y: rimY - rimRy, width: 2 * rimRx, height: 2 * rimRy))
+    NSColor(calibratedRed: 0.85, green: 0.60, blue: 0.35, alpha: 1).setFill()
+    rimOuter.fill()
+
+    let innerRx = 157 * s
+    let innerRy = 31 * s
+    let rimInner = NSBezierPath(ovalIn: NSRect(x: cx - innerRx, y: rimY - innerRy - 1.5 * s, width: 2 * innerRx, height: 2 * innerRy))
+    NSGradient(starting: NSColor(calibratedRed: 0.24, green: 0.13, blue: 0.04, alpha: 1),
+               ending: NSColor(calibratedRed: 0.42, green: 0.24, blue: 0.09, alpha: 1))!
+        .draw(in: rimInner, angle: -90)
+
+    NSGraphicsContext.saveGraphicsState()
+    rimInner.addClip()
+    let water = NSBezierPath(ovalIn: NSRect(x: cx - 149 * s, y: rimY - 42 * s, width: 298 * s, height: 51 * s))
+    NSGradient(colors: [
+        NSColor(calibratedRed: 0.17, green: 0.36, blue: 0.56, alpha: 1),
+        NSColor(calibratedRed: 0.40, green: 0.72, blue: 0.91, alpha: 1),
+        NSColor(calibratedRed: 0.16, green: 0.31, blue: 0.48, alpha: 1),
+    ])!.draw(in: water, angle: 0)
+    let glint = NSBezierPath()
+    glint.lineWidth = 9 * s
+    glint.lineCapStyle = .round
+    glint.move(to: NSPoint(x: 526 * s, y: 574 * s))
+    glint.curve(to: NSPoint(x: 638 * s, y: 574 * s),
+                controlPoint1: NSPoint(x: 564 * s, y: 583 * s),
+                controlPoint2: NSPoint(x: 600 * s, y: 583 * s))
+    NSColor(calibratedRed: 0.74, green: 0.89, blue: 0.98, alpha: 0.75).setStroke()
+    glint.stroke()
+    NSGraphicsContext.restoreGraphicsState()
+
+    // Wooden bucket front body with matching elliptical top and bottom arcs.
     let bucket = NSBezierPath()
-    bucket.move(to: NSPoint(x: 505 * s, y: 485 * s))
-    bucket.line(to: NSPoint(x: 790 * s, y: 485 * s))
-    bucket.line(to: NSPoint(x: 758 * s, y: 245 * s))
-    bucket.curve(to: NSPoint(x: 537 * s, y: 245 * s),
-                 controlPoint1: NSPoint(x: 745 * s, y: 195 * s),
-                 controlPoint2: NSPoint(x: 550 * s, y: 195 * s))
+    bucket.move(to: NSPoint(x: cx - rimRx, y: rimY))
+    addLowerEllipticalArc(to: bucket, cx: cx, cy: rimY, rx: rimRx, ry: rimRy, leftToRight: true)
+    bucket.line(to: NSPoint(x: cx + botRx, y: botY))
+    addLowerEllipticalArc(to: bucket, cx: cx, cy: botY, rx: botRx, ry: botRy, leftToRight: false)
     bucket.close()
-    NSGradient(starting: NSColor(calibratedRed: 0.55, green: 0.33, blue: 0.14, alpha: 1),
-               ending: NSColor(calibratedRed: 0.85, green: 0.59, blue: 0.33, alpha: 1))!
-        .draw(in: bucket, angle: 0)
+    NSGradient(colors: [
+        NSColor(calibratedRed: 0.55, green: 0.33, blue: 0.14, alpha: 1),
+        NSColor(calibratedRed: 0.87, green: 0.62, blue: 0.36, alpha: 1),
+        NSColor(calibratedRed: 0.77, green: 0.50, blue: 0.24, alpha: 1),
+        NSColor(calibratedRed: 0.46, green: 0.27, blue: 0.11, alpha: 1),
+    ])!.draw(in: bucket, angle: 0)
 
+    // Stave seams and two slim graphite hoops matching the bucket's elliptical curvature.
     NSGraphicsContext.saveGraphicsState()
     bucket.addClip()
-    NSColor(calibratedRed: 0.41, green: 0.23, blue: 0.09, alpha: 0.55).setStroke()
-    for xTop in [560, 616, 678, 734] {
+    NSColor(calibratedRed: 0.41, green: 0.23, blue: 0.09, alpha: 0.45).setStroke()
+    for (xTop, xBot) in [(504, 520), (574, 582), (650, 642), (720, 704)] {
         let stave = NSBezierPath()
-        stave.lineWidth = 10 * s
-        stave.move(to: NSPoint(x: CGFloat(xTop) * s, y: 485 * s))
-        stave.line(to: NSPoint(x: (CGFloat(xTop) * 0.85 + 97) * s, y: 205 * s))
+        stave.lineWidth = 11 * s
+        stave.move(to: NSPoint(x: CGFloat(xTop) * s, y: 552 * s))
+        stave.line(to: NSPoint(x: CGFloat(xBot) * s, y: 196 * s))
         stave.stroke()
     }
-    NSColor(calibratedRed: 0.33, green: 0.37, blue: 0.43, alpha: 1).setFill()
-    NSBezierPath(rect: NSRect(x: 495 * s, y: 392 * s, width: 310 * s, height: 32 * s)).fill()
-    NSBezierPath(rect: NSRect(x: 515 * s, y: 280 * s, width: 270 * s, height: 32 * s)).fill()
-    NSGraphicsContext.restoreGraphicsState()
 
-    // Striped pyjama nightcap (yomyssy).
-    let cap = NSBezierPath()
-    cap.move(to: NSPoint(x: 498 * s, y: 505 * s))
-    cap.curve(to: NSPoint(x: 688 * s, y: 690 * s),
-              controlPoint1: NSPoint(x: 498 * s, y: 635 * s),
-              controlPoint2: NSPoint(x: 590 * s, y: 698 * s))
-    cap.curve(to: NSPoint(x: 820 * s, y: 505 * s),
-              controlPoint1: NSPoint(x: 760 * s, y: 685 * s),
-              controlPoint2: NSPoint(x: 815 * s, y: 615 * s))
-    cap.close()
-    NSColor(calibratedRed: 0.85, green: 0.31, blue: 0.26, alpha: 1).setFill()
-    cap.fill()
-
-    NSGraphicsContext.saveGraphicsState()
-    cap.addClip()
-    NSColor(calibratedRed: 0.97, green: 0.95, blue: 0.89, alpha: 1).setFill()
-    for dy in [-60, 20, 100] {
-        let stripe = NSBezierPath()
-        stripe.move(to: NSPoint(x: 470 * s, y: CGFloat(515 + dy) * s))
-        stripe.line(to: NSPoint(x: 720 * s, y: CGFloat(645 + dy) * s))
-        stripe.line(to: NSPoint(x: 745 * s, y: CGFloat(605 + dy) * s))
-        stripe.line(to: NSPoint(x: 495 * s, y: CGFloat(475 + dy) * s))
-        stripe.close()
-        stripe.fill()
+    let hoopGrad = NSGradient(colors: [
+        NSColor(calibratedRed: 0.16, green: 0.19, blue: 0.24, alpha: 1),
+        NSColor(calibratedRed: 0.48, green: 0.53, blue: 0.59, alpha: 1),
+        NSColor(calibratedRed: 0.33, green: 0.38, blue: 0.44, alpha: 1),
+        NSColor(calibratedRed: 0.15, green: 0.17, blue: 0.21, alpha: 1),
+    ])!
+    for (yTop, yBot) in [(492.0 * s, 469.5 * s), (350.0 * s, 327.5 * s)] {
+        let tTop = (rimY - yTop) / (rimY - botY)
+        let tBot = (rimY - yBot) / (rimY - botY)
+        let rTop = rimRx - (rimRx - botRx) * tTop + 1.5 * s
+        let rBot = rimRx - (rimRx - botRx) * tBot + 1.5 * s
+        let hoop = NSBezierPath()
+        hoop.move(to: NSPoint(x: cx - rTop, y: yTop))
+        addLowerEllipticalArc(to: hoop, cx: cx, cy: yTop, rx: rTop, ry: rTop * ratio, leftToRight: true)
+        hoop.line(to: NSPoint(x: cx + rBot, y: yBot))
+        addLowerEllipticalArc(to: hoop, cx: cx, cy: yBot, rx: rBot, ry: rBot * ratio, leftToRight: false)
+        hoop.close()
+        hoopGrad.draw(in: hoop, angle: 0)
     }
     NSGraphicsContext.restoreGraphicsState()
 
-    // Fluffy cream cuff.
-    NSColor(calibratedRed: 0.97, green: 0.95, blue: 0.89, alpha: 1).setFill()
-    NSBezierPath(roundedRect: NSRect(x: 482 * s, y: 468 * s, width: 332 * s, height: 62 * s),
-                 xRadius: 31 * s, yRadius: 31 * s).fill()
-
-    // Pom-pom.
-    NSColor(calibratedRed: 0.99, green: 0.90, blue: 0.54, alpha: 1).setFill()
-    NSBezierPath(ovalIn: NSRect(x: 774 * s, y: 494 * s, width: 82 * s, height: 82 * s)).fill()
+    // Front rim highlight lip.
+    let rimLip = NSBezierPath()
+    rimLip.lineWidth = 14 * s
+    rimLip.lineCapStyle = .round
+    rimLip.move(to: NSPoint(x: cx - rimRx + 1.5 * s, y: rimY - 1.5 * s))
+    addLowerEllipticalArc(
+        to: rimLip, cx: cx, cy: rimY - 1.5 * s, rx: rimRx - 1.5 * s, ry: rimRy - 0.5 * s, leftToRight: true
+    )
+    NSColor(calibratedRed: 0.92, green: 0.72, blue: 0.49, alpha: 1).setStroke()
+    rimLip.stroke()
 
     NSGraphicsContext.restoreGraphicsState()
     return rep.representation(using: .png, properties: [:])!

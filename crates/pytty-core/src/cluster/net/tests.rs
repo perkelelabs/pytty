@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::super::state::{Edit, SharedNode, SharedSpace, SharedTab};
@@ -45,9 +46,17 @@ impl Drop for Dir {
     }
 }
 
+/// A port that no other test of this process gets. The system can give a port again as soon as
+/// it is free, and then the nodes of two tests would find each other.
 fn free_port() -> u16 {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    listener.local_addr().unwrap().port()
+    static GIVEN: Mutex<BTreeSet<u16>> = Mutex::new(BTreeSet::new());
+    loop {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        if GIVEN.lock().insert(port) {
+            return port;
+        }
+    }
 }
 
 fn node(name: &str, port: u16, dir: &Dir, peers: &[u16]) -> Node {
@@ -69,6 +78,7 @@ fn node_of(owner: &str, name: &str, port: u16, dir: &Dir, peers: &[u16]) -> Node
             .map(|port| format!("127.0.0.1:{port}"))
             .collect(),
         address: Some(format!("127.0.0.1:{port}")),
+        movers: Vec::new(),
     };
     Node::start(setup, settings, || ())
 }
@@ -89,6 +99,7 @@ fn add_tab(node: &Node, session: &str) {
         mine.0[0].tabs.push(SharedTab {
             id: session.clone(),
             title: None,
+            favorite: false,
             nodes: vec![SharedNode::Session { session }],
         });
         let edit = Edit {
@@ -173,6 +184,7 @@ fn a_member_is_known_by_the_address_that_answered() {
         owner: "me".to_owned(),
         peers,
         address: None,
+        movers: Vec::new(),
     };
     let start = |port, dir: &Dir, settings| {
         let setup = ClusterSetup {
@@ -307,6 +319,7 @@ fn a_device_that_leaves_the_list_loses_its_connection() {
             owner: "me".to_owned(),
             peers,
             address: None,
+            movers: Vec::new(),
         };
         Node::start(setup, settings, || ())
     };

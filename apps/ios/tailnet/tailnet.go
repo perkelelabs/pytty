@@ -28,6 +28,8 @@ import (
 	"log"
 	"net"
 	"os"
+	"reflect"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"syscall"
@@ -84,9 +86,13 @@ func goString(text *C.text) string { return C.GoString((*C.char)(text)) }
 
 func update(f func(*status)) {
 	mu.Lock()
+	before := current
 	f(&current)
+	same := reflect.DeepEqual(before, current)
 	mu.Unlock()
-	C.call_changed(changed)
+	if !same {
+		C.call_changed(changed)
+	}
 }
 
 func fail(err error) {
@@ -98,6 +104,8 @@ func fail(err error) {
 //export tailnet_start
 func tailnet_start(dir, name, control, logFile *C.text, onChange C.tailnet_changed_fn) {
 	once.Do(func() {
+		debug.SetMemoryLimit(40 << 20)
+		debug.SetGCPercent(50)
 		changed = onChange
 		// Nothing goes to the log server of Tailscale.
 		envknob.SetNoLogsNoSupport()
@@ -147,7 +155,9 @@ func watch() error {
 			st, err := client.Status(ctx)
 			cancel()
 			if err == nil {
-				update(func(s *status) { s.show(st) })
+				var next status
+				next.show(st)
+				update(func(s *status) { *s = next })
 			}
 			// A large tailnet sends many small changes.
 			time.Sleep(200 * time.Millisecond)

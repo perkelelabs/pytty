@@ -28,7 +28,7 @@ use parking_lot::Mutex;
 use pytty_pty::PathKind;
 
 use super::{Notifier, Notify, Workspace, WorkspaceEvent};
-use crate::layout::{Space, SpaceId, WindowId, WindowLayout};
+use crate::layout::{PaneId, Space, SpaceId, WindowId, WindowLayout};
 use crate::session::{Cwd, Event, Session};
 
 /// The directories that a search reads: the directory of the space and its parents.
@@ -42,7 +42,10 @@ const MAX_KNOWN: usize = 512;
 /// The directories that can be the repository of `dir`: `dir` and its parents, nearest
 /// first, [`SEARCH_DEPTH`] at most. The list ends before the folder `home`: a home folder
 /// that is a repository (dotfiles) would give its name to each directory in it.
-fn search_path<'a>(dir: &'a Path, home: Option<&'a Path>) -> impl Iterator<Item = &'a Path> {
+pub(super) fn search_path<'a>(
+    dir: &'a Path,
+    home: Option<&'a Path>,
+) -> impl Iterator<Item = &'a Path> {
     let below_home = dir.ancestors().take_while(move |dir| Some(*dir) != home);
     below_home.take(SEARCH_DEPTH)
 }
@@ -237,7 +240,11 @@ impl Workspace {
     /// not ask the system for the directory of the process, because a read of a name must
     /// not wait for the PTY.
     fn space_directory(&self, space: &Space) -> Option<Cwd> {
-        let pane = space.manual_tabs().first()?.focused();
+        self.directory_of_pane(space.manual_tabs().first()?.focused())
+    }
+
+    /// The directory of `pane` as [`Workspace::space_directory`] has it.
+    pub(super) fn directory_of_pane(&self, pane: PaneId) -> Option<Cwd> {
         let reported = self.session(pane).and_then(Session::cwd);
         reported.or_else(|| {
             let path = self.panes.get(&pane)?.cwd.clone()?;
@@ -455,7 +462,6 @@ mod workspace_tests {
     use super::*;
     use crate::action::Action;
     use crate::config::Config;
-    use crate::layout::PaneId;
 
     fn workspace() -> (Workspace, WindowId, PaneId) {
         let mut config = Config::default();

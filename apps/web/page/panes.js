@@ -202,6 +202,13 @@ function blink() {
 clearInterval(blinkTimer);
 blinkTimer = setInterval(blink, 600);
 
+/** The pane is closed. Only the server says so: it sends the rows that changed since its last frame,
+ * also for a pane that did not show for a while, such as one of another machine. */
+export function gone(id) {
+  contents.get(id)?.free();
+  contents.delete(id);
+}
+
 export function forget() {
   for (const pane of contents.values()) pane.free();
   contents.clear();
@@ -335,7 +342,6 @@ export function arrange(now, focus, actions) {
     bar(slot, pane, now.bars || !!pane.strip, actions);
   }
   dividers(now.dividers);
-  for (const id of contents.keys()) if (actions.gone(id)) { contents.get(id).free(); contents.delete(id); }
   schedule();
 }
 

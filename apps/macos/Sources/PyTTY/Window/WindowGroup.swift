@@ -44,6 +44,13 @@ final class WindowGroup {
         view.onPressAgent = { [weak self] index in self?.pressAgent(index) }
         view.onMove = { [weak self] from, to in self?.moveSpace(from, to: to) }
         view.menuOfRow = { [weak self] index in self?.spaceMenu(index) }
+        view.menuOfAgent = { [weak self] pane in self?.agentMenu(pane) }
+        view.canMoveAgent = { [weak self] pane, space in
+            guard let self, let row = self.agentRow(pane) else { return false }
+            return self.core.moveTabToSpaceUnavailable(row.tab, space: space) == nil
+        }
+        view.onMoveAgent = { [weak self] pane, space in self?.moveAgent(pane, to: space) }
+        view.onNewSpace = { [weak self] in self?.perform("new_space") }
         view.onToggleSort = { [weak self] in self?.perform("toggle_agents_sort") }
         view.onDragDivider = { [weak self] share in self?.dividerDragged(to: share) }
         view.onResetDivider = { [weak self] in self?.dividerReset() }
@@ -617,6 +624,47 @@ final class WindowGroup {
         })
         menu.addItem(.separator())
         menu.addItem(closureMenuItem("Close Space") { perform("close_space") })
+        return menu
+    }
+
+    /// The row of `pane` in the agents list, nil for a pinned pane, which is in no tab.
+    private func agentRow(_ pane: PaneID) -> AgentPaneInfo? {
+        agentRows.first { $0.kind == PYTTY_AGENT_ROW_KIND_AGENT && $0.pane == pane && $0.tab != 0 }
+    }
+
+    /// Moves the tab of an agent row, also a tab of another space or window.
+    private func moveAgent(_ pane: PaneID, to space: UInt64) {
+        guard let row = agentRow(pane) else { return }
+        core.moveTabToSpace(row.tab, space: space)
+    }
+
+    /// The menu of an agent row, built at the click: "Move to Space" with the other spaces of
+    /// this window on the machine of the tab, or one dimmed item with the reason.
+    private func agentMenu(_ pane: PaneID) -> NSMenu? {
+        guard let row = agentRow(pane),
+              let here = core.spaces(row.window)?.spaces.first(where: { $0.id == row.space }) else { return nil }
+        let targets = NSMenu()
+        targets.autoenablesItems = false
+        // The number of a space counts the spaces of its machine.
+        let spaces = (core.spaces(id)?.spaces ?? []).filter { $0.machine == here.machine }
+        for (index, space) in spaces.enumerated() where space.id != here.id {
+            if let reason = core.moveTabToSpaceUnavailable(row.tab, space: space.id) {
+                targets.removeAllItems()
+                targets.addItem(closureMenuItem(reason, enabled: false) {})
+                break
+            }
+            targets.addItem(closureMenuItem("\(index + 1) \(space.name)") { [weak self] in
+                self?.moveAgent(pane, to: space.id)
+            })
+        }
+        if targets.items.isEmpty {
+            targets.addItem(closureMenuItem("Needs 2 or more spaces", enabled: false) {})
+        }
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        let item = NSMenuItem(title: "Move to Space", action: nil, keyEquivalent: "")
+        item.submenu = targets
+        menu.addItem(item)
         return menu
     }
 

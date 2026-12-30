@@ -14,7 +14,7 @@ shot empty
 # The first rule: Add, Web address (the first kind), a pattern, Program, Microsoft Edge, Save.
 prefs-row Add Rule
 exec sleep 0.5
-prefs-combo kinds Kind of link=[Web address]|Folder|Image|File with a line number|Other file
+prefs-combo kinds Kind of link=[Web address]|Folder|Image|File with a line number|Executable file|Other file
 prefs-combo browsers Program=[Select a Program]|Firefox|Microsoft Edge|Choose Program…|Custom Command
 prefs-subtitle draft-kind Kind of link: Web address
 prefs-subtitle draft-open Open with: Program
@@ -30,7 +30,7 @@ shot no-program
 prefs-choose Program=Microsoft Edge
 exec sleep 0.5
 prefs-combo edge Program=Select a Program|Firefox|[Microsoft Edge]|Choose Program…|Custom Command
-prefs-combo edge-open Open with=[Program]|Program in a new window|Program in a new tab|Editor|File manager|System default
+prefs-combo edge-open Open with=[Program]|Program in a new window|Program in a new tab|Program in a pane to the right|Program in a pane below|Editor|File manager|System default
 prefs-shows edge-no-command Command != Command
 prefs-cut edge-cut
 shot edge
