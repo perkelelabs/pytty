@@ -28,7 +28,7 @@
 # padding = 6                 # points around the grid
 # opacity = 1.0
 # blur = false                # blur behind a translucent background
-# dim_inactive_panes = 0.75   # dim unfocused split panes; 0.0 is off
+# dim_inactive_panes = 0.25   # dim unfocused split panes; 0.0 is off
 # confirm_close = true
 # undo_close_seconds = 10     # seconds to keep a closed pane, tab or window for Undo Close; 0 is off
 # tab_order = "manual"        # attention puts blocked, error and done tabs first, in that order

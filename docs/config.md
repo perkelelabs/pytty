@@ -88,7 +88,7 @@ offers Open Configuration.
 | `padding` | integer, 0 to 100 | `6` | Space around the grid, in points. |
 | `opacity` | number, 0 to 1 | `1.0` | Background opacity, 0.0 (clear) to 1.0 (opaque). |
 | `blur` | bool | `false` | Blur what shows through a translucent background (where the platform can). |
-| `dim_inactive_panes` | number, 0 to 1 | `0.75` | Dim split panes other than the tab's focused one: a veil of the background colour at this opacity; 0.0 is off. |
+| `dim_inactive_panes` | number, 0 to 1 | `0.25` | Dim split panes other than the tab's focused one: a veil of the background colour at this opacity; 0.0 is off. |
 | `confirm_close` | bool | `true` | Ask before closing a window with running programs. |
 | `undo_close_seconds` | integer, 0 to 3600 | `10` | Seconds to keep a closed pane, tab or window running so Undo Close can bring it back; 0 turns undo off. |
 | `tab_order` | `manual`, `attention` | `"manual"` | Keep tabs in manual order, or group them by their most urgent pane. Blocked tabs come first, followed by error, done, and the rest. Each group keeps its manual order. |

@@ -205,7 +205,7 @@ code; revisit only if users hit gaps.
 Each pane visual has one child visual drawn with Direct2D above the renderer's swap chain
 (DComp draws children over a visual's content): when more than one pane is shown (a split tab,
 or any tab next to a pinned pane) every pane but the focused one is
-covered with its terminal background at `window.dim_inactive_panes` (0.75 by default; 0 is off).
+covered with its terminal background at `window.dim_inactive_panes` (0.25 by default; 0 is off).
 While a pane is dragged by its title bar, the overlay also draws the part of the drop
 highlight that lies over its terminal (below).
 Otherwise the overlay's surface is released. Badges and the visual bell are not drawn here:

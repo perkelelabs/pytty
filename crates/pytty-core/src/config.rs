@@ -253,7 +253,7 @@ section! {
         /// Blur what shows through a translucent background (where the platform can).
         blur: bool = false, "Blur background";
         /// Dim split panes other than the tab's focused one: a veil of the background colour at this opacity; 0.0 is off.
-        dim_inactive_panes: f32 = 0.75, "Dim inactive panes", float(0.0, 1.0);
+        dim_inactive_panes: f32 = 0.25, "Dim inactive panes", float(0.0, 1.0);
         /// Ask before closing a window with running programs.
         confirm_close: bool = true, "Confirm close";
         /// Seconds to keep a closed pane, tab or window running so Undo Close can bring it back; 0 turns undo off.
