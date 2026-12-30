@@ -135,7 +135,7 @@ offers Open Configuration.
 | `cursor` | colour | unset | Cursor colour; unset uses the colour of the text under it. |
 | `cursor_text` | colour | unset | Text under a block cursor; unset uses the background. |
 | `selection_foreground` | colour | unset | Selected text; unset keeps the text colour. |
-| `selection_background` | colour | unset | Selection background; default `#b3d7ff`. |
+| `selection_background` | colour | unset | Selection background; default `#1f3a5c` (dark) or `#b3d7ff` (light). |
 | `palette` | list of colours | `[]` | The 16 ANSI colours (0-7 normal, 8-15 bright); fewer entries set a prefix. |
 | `palette_overrides` | table | `{}` | Further palette entries by index, 0-255, e.g. `{ 208 = "#ff8700" }`. |
 | `search_match` | colour | unset | Search matches. |
@@ -152,7 +152,7 @@ offers Open Configuration.
 | `cursor` | colour | unset | Cursor colour; unset uses the colour of the text under it. |
 | `cursor_text` | colour | unset | Text under a block cursor; unset uses the background. |
 | `selection_foreground` | colour | unset | Selected text; unset keeps the text colour. |
-| `selection_background` | colour | unset | Selection background; default `#b3d7ff`. |
+| `selection_background` | colour | unset | Selection background; default `#1f3a5c` (dark) or `#b3d7ff` (light). |
 | `palette` | list of colours | `[]` | The 16 ANSI colours (0-7 normal, 8-15 bright); fewer entries set a prefix. |
 | `palette_overrides` | table | `{}` | Further palette entries by index, 0-255, e.g. `{ 208 = "#ff8700" }`. |
 | `search_match` | colour | unset | Search matches. |
@@ -169,7 +169,7 @@ offers Open Configuration.
 | `cursor` | colour | unset | Cursor colour; unset uses the colour of the text under it. |
 | `cursor_text` | colour | unset | Text under a block cursor; unset uses the background. |
 | `selection_foreground` | colour | unset | Selected text; unset keeps the text colour. |
-| `selection_background` | colour | unset | Selection background; default `#b3d7ff`. |
+| `selection_background` | colour | unset | Selection background; default `#1f3a5c` (dark) or `#b3d7ff` (light). |
 | `palette` | list of colours | `[]` | The 16 ANSI colours (0-7 normal, 8-15 bright); fewer entries set a prefix. |
 | `palette_overrides` | table | `{}` | Further palette entries by index, 0-255, e.g. `{ 208 = "#ff8700" }`. |
 | `search_match` | colour | unset | Search matches. |
