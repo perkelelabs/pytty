@@ -404,6 +404,15 @@ struct FirstAgentPick {
     current_in_candidates: bool,
 }
 
+/// A pane whose `Done` result the user just saw (via `first_agent` or while focused):
+/// it keeps its `Done` sort key in the `priority` list until its program works again,
+/// moves to another active state, loses focus, or closes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct HeldAgent {
+    pane: PaneId,
+    recency: Reverse<u64>,
+}
+
 /// The program names of the panes, the worker that reads them, and the work in the panes.
 #[derive(Default)]
 pub(super) struct AgentPanes {
@@ -414,11 +423,11 @@ pub(super) struct AgentPanes {
     attention: HashMap<PaneId, Attention>,
     /// Counts the batches of events in which a pane began to need attention.
     attention_count: u64,
-    /// The pane where `first_agent` went last, or whose program finished while the pane had
-    /// the focus ([`Workspace::see_result_in_focus`]): the first row of the `priority` order
+    /// The pane whose `Done` result the user just saw via `first_agent` or while focused
+    /// ([`Workspace::see_result_in_focus`]): keeps its `Done` place in the `priority` order
     /// until its program works again or the focus leaves it
     /// ([`Workspace::release_first_agent`]).
-    held: Option<PaneId>,
+    held: Option<HeldAgent>,
     /// Active consecutive `first_agent` cycle, cleared by any other user action.
     cycle: Option<PriorityCycle>,
     /// Counts the changes of the list ([`Workspace::agent_panes_revision`]).
@@ -743,9 +752,10 @@ impl Workspace {
             let mut rows: Vec<AgentPaneRow> =
                 groups.into_iter().flat_map(|group| group.rows).collect();
             // A stable sort: rows with the same key keep the order of the windows and tabs.
-            // The pane where `first_agent` went stays first, also after the user saw its result.
-            let held = self.agent_panes.held;
-            rows.sort_by_key(|row| (held != Some(row.pane), self.priority_key(row)));
+            // A pane whose `Done` result was just seen keeps its `Done` sort key while held,
+            // so it stays in place instead of dropping below `Working` panes or jumping ahead
+            // of `Blocked` or `Error` panes.
+            rows.sort_by_key(|row| self.list_priority_key(row));
             return rows.into_iter().map(AgentsListRow::Agent).collect();
         }
         let mut list = Vec::new();
@@ -774,9 +784,9 @@ impl Workspace {
     /// their order, the tabs of a space in the order of the tab bar, the panes of a tab in
     /// layout order, and the pinned panes of a window after its tabs; `priority` orders by
     /// [`AgentPaneState`] first, and in `Blocked`, `Error` and `Done` the pane that came to
-    /// the state last is first. The pane where `first_agent` went, or that finished while it
-    /// had the focus, stays the first row until its program works again or the focus leaves
-    /// it. It never asks the PTY.
+    /// the state last is first. A pane whose `Done` result was just seen via `first_agent` or
+    /// while it had the focus keeps its `Done` place until its program works again or the
+    /// focus leaves it. It never asks the PTY.
     pub fn agent_panes(&self, window: WindowId) -> Vec<AgentPaneRow> {
         let rows = self.agents_list(window).into_iter();
         rows.filter_map(|row| match row {
@@ -997,13 +1007,23 @@ impl Workspace {
 
     /// As [`Workspace::see_result`], for a result that comes in the pane that the user is in,
     /// or that came there while another application was in front. The user did not go to the
-    /// pane for the result, so its row does not fall to the idle ones: it is the first row of
-    /// the `priority` order until the pane is released ([`Workspace::release_first_agent`]).
+    /// pane for the result, so its row keeps its `Done` place in the `priority` order instead
+    /// of falling to the idle ones until the pane is released ([`Workspace::release_first_agent`]).
     pub(super) fn see_result_in_focus(&mut self, pane: PaneId) {
         let window = self.window_of(pane);
         let focused = window.and_then(|window| self.focused_pane(window)) == Some(pane);
+        let existing_done = self
+            .agent_panes
+            .attention
+            .get(&pane)
+            .filter(|a| a.state == AgentPaneState::Done)
+            .map(|a| Reverse(a.since));
         if self.see_result(pane) && focused {
-            self.agent_panes.held = Some(pane);
+            let recency = existing_done.unwrap_or_else(|| {
+                self.agent_panes.attention_count += 1;
+                Reverse(self.agent_panes.attention_count)
+            });
+            self.agent_panes.held = Some(HeldAgent { pane, recency });
             self.agent_panes.revision += 1;
         }
     }
@@ -1130,6 +1150,25 @@ impl Workspace {
         (row.agent.state, self.agent_panes.recency(row.pane))
     }
 
+    /// The sort key of `row` as shown in the `priority` sidebar list: [`Workspace::priority_key`],
+    /// except a held pane keeps its `Done` key while `Idle` or `Unknown` so it stays in place
+    /// instead of dropping below `Working` panes or jumping ahead of `Blocked`/`Error` panes.
+    fn list_priority_key(&self, row: &AgentPaneRow) -> (AgentPaneState, Reverse<u64>) {
+        let key = self.priority_key(row);
+        match self.agent_panes.held {
+            Some(held)
+                if held.pane == row.pane
+                    && matches!(
+                        row.agent.state,
+                        AgentPaneState::Idle | AgentPaneState::Unknown
+                    ) =>
+            {
+                (AgentPaneState::Done, held.recency)
+            }
+            _ => key,
+        }
+    }
+
     /// The pane where `first_agent`, `next_agent` or `previous_agent` goes from `current`.
     pub(super) fn agent_pane_for(&self, action: Action, current: PaneId) -> Option<PaneId> {
         match action {
@@ -1168,6 +1207,8 @@ impl Workspace {
             return false;
         };
         let pane = pick.pane;
+        let done_recency = (self.pane_state(pane) == Some(AgentPaneState::Done))
+            .then(|| self.agent_panes.recency(pane));
         let target_window = self.window_of(pane);
         let went = if target_window == self.window_of(current) {
             self.focus_pane_inner(pane)
@@ -1175,8 +1216,11 @@ impl Workspace {
             self.activate_pane_inner(pane)
         };
         if went {
-            self.agent_panes.held = Some(pane);
-            self.agent_panes.revision += 1;
+            let next_held = done_recency.map(|recency| HeldAgent { pane, recency });
+            if self.agent_panes.held != next_held {
+                self.agent_panes.held = next_held;
+                self.agent_panes.revision += 1;
+            }
             if let Some(window) = target_window {
                 match &mut self.agent_panes.cycle {
                     Some(cycle) => {
@@ -1205,18 +1249,23 @@ impl Workspace {
         went
     }
 
-    /// Let the held pane (where `first_agent` went, or that finished in focus) take its own place in the `priority` order when
-    /// its program works again (the user sent something), when another pane has the focus in
-    /// its window, or when it closed. Navigation mode only passes panes: it ends nothing.
-    /// Whether the list changed.
+    /// Let the held pane (whose `Done` result was just seen via `first_agent` or in focus)
+    /// take its own place in the `priority` order when its program starts new work or enters
+    /// another active state, when another pane has the focus in its window, or when it closed.
+    /// Navigation mode only passes panes: it ends nothing. Whether the list changed.
     fn release_first_agent(&mut self) -> bool {
-        let Some(pane) = self.agent_panes.held else {
+        let Some(held) = self.agent_panes.held else {
             return false;
         };
+        let pane = held.pane;
         let window = self.window_of(pane);
         let focused = window.and_then(|window| self.focused_pane(window)) == Some(pane);
         let left = !focused && !(window.is_some() && self.focus_history_paused());
-        if !left && self.pane_state(pane) != Some(AgentPaneState::Working) {
+        let active = matches!(
+            self.pane_state(pane),
+            Some(AgentPaneState::Working | AgentPaneState::Blocked | AgentPaneState::Error)
+        );
+        if !left && !active {
             return false;
         }
         self.agent_panes.held = None;
@@ -1225,8 +1274,8 @@ impl Workspace {
 
     /// `window` got the keyboard focus: the user left a held pane of another window.
     pub(super) fn release_first_agent_outside(&mut self, window: WindowId) {
-        if let Some(pane) = self.agent_panes.held
-            && self.window_of(pane) != Some(window)
+        if let Some(held) = self.agent_panes.held
+            && self.window_of(held.pane) != Some(window)
         {
             self.agent_panes.held = None;
             self.agent_panes.revision += 1;
