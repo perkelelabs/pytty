@@ -1930,6 +1930,11 @@ typedef struct {
 
 typedef void (*PyTTYUpdateNoticeCallback)(void *userdata, const PyTTYUpdateNotice *notice);
 
+/**
+ * Gets the devices as JSON text (docs/usb.md), valid during the call. Runs on any thread.
+ */
+typedef void (*PyTTYUsbCallback)(void *userdata, const char *devices);
+
 #ifdef __cplusplus
 extern "C" {
 #endif // __cplusplus
@@ -4727,6 +4732,20 @@ uint64_t pytty_app_waiting_hotkey_window(PyTTYApp *app);
  * `app` is a live `PyTTYApp` (main thread).
  */
 bool pytty_app_hotkey_was_shown(PyTTYApp *app);
+
+/**
+ * Asks the connected machines for their USB devices, and calls `callback` one time. With a
+ * `device` it first brings that to the machine `to`, or home when `to` is NULL.
+ *
+ * # Safety
+ * `app` is a live `PyTTYApp` (main thread); the strings are valid or NULL; `callback` can be
+ * called with `userdata` from any thread at any time.
+ */
+void pytty_app_usb_devices(PyTTYApp *app,
+                           const char *device,
+                           const char *to,
+                           PyTTYUsbCallback callback,
+                           void *userdata);
 
 #ifdef __cplusplus
 }  // extern "C"
