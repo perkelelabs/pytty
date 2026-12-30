@@ -979,6 +979,48 @@ fn the_agent_title_has_its_own_line_in_grouped_and_priority_orders() {
     assert_eq!(rows[1].title.as_deref(), Some("Second agent task"));
 }
 
+/// Without a directory (no shell integration), the agent title still has its own line, and
+/// the first line is `Tab <number>` or the user-set tab title.
+#[test]
+fn the_agent_title_has_its_own_line_without_a_directory() {
+    // A configured program, not one of the tab: pytty knows no directory for its pane.
+    let mut h = Harness::new(|config| {
+        let script = concat!(
+            "printf '\\033]0;Cluster-beacon PR review\\033\\\\",
+            "\\033]7501;state=working:app=claude\\033\\\\'; read x"
+        );
+        config.terminal.command = vec!["/bin/sh".into(), "-c".into(), script.into()];
+    });
+    h.ws.set_shows_spaces(true);
+    let window = h.ws.open_window(None).unwrap();
+    let agent = h.ws.focused_pane(window).unwrap();
+    h.wait_until("the report and title", |ws| {
+        ws.agent_pane(agent).is_some()
+            && ws
+                .session(agent)
+                .is_some_and(|s| s.title() == "Cluster-beacon PR review")
+    });
+    assert!(h.ws.session(agent).unwrap().cwd().is_none());
+
+    for order in ["grouped", "priority"] {
+        let row = &h.ws.agent_panes(window)[0];
+        assert_eq!(row.heading, "Tab 1", "{order}");
+        assert_eq!(
+            row.title.as_deref(),
+            Some("Cluster-beacon PR review"),
+            "{order}"
+        );
+        assert_eq!(row.place, "1 Cluster-beacon PR review", "{order}");
+        assert!(h.ws.perform(Action::ToggleAgentsSort, agent).unwrap());
+    }
+
+    let tab = h.ws.agent_panes(window)[0].tab.unwrap();
+    assert!(h.ws.set_tab_title(tab, Some("Hello".into())));
+    let row = &h.ws.agent_panes(window)[0];
+    assert_eq!(row.heading, "1 Hello");
+    assert_eq!(row.title.as_deref(), Some("Cluster-beacon PR review"));
+}
+
 /// Redundant self-titles (`agy` for `agy`, `Claude Code` for `claude`) are suppressed in both
 /// `grouped` and `priority` orders. In `priority` order with a compact location, a fallback
 /// tab name matching the space name also collapses `title` to `None`, while a distinct tab

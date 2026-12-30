@@ -12,7 +12,7 @@
 # session bus and the log (a runtime directory), and the dconf database and the extension
 # directory of the user (bind mounts). PYTTY_GNOME_EXTENSION=on|off,
 # PYTTY_GNOME_EXTENSION_VERSION, PYTTY_MONITORS,
-# PYTTY_EXTRA_CA_CERTS and PYTTY_GTK_LIBS as for COMPOSITOR=gnome. PYTTY_LAYOUT=physical:
+# SSL_CERT_FILE and PYTTY_GTK_LIBS as for COMPOSITOR=gnome. PYTTY_LAYOUT=physical:
 # pyttyLayout of docker/gnome-shell-test.js keeps the physical layout mode, which GNOME 46
 # has without scale-monitor-framebuffer.
 # (timeout fails as PID 1 of a container: a shell runs it, and its last command is `exit`, as

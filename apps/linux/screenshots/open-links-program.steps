@@ -15,11 +15,11 @@ exec sleep 0.5
 prefs-choose Kind of link=Other file
 prefs-choose Program=Glow (Markdown)
 exec sleep 0.3
-prefs-combo sets-window Open with=Program|[Program in a new window]|Program in a new tab|Editor|File manager|System default
+prefs-combo sets-window Open with=Program|[Program in a new window]|Program in a new tab|Program in a pane to the right|Program in a pane below|Editor|File manager|System default
 prefs-choose Open with=Program in a new tab
 prefs-choose Program=less
 exec sleep 0.3
-prefs-combo keeps-tab Open with=Program|Program in a new window|[Program in a new tab]|Editor|File manager|System default
+prefs-combo keeps-tab Open with=Program|Program in a new window|[Program in a new tab]|Program in a pane to the right|Program in a pane below|Editor|File manager|System default
 # Another kind: the list changes, and the command that does not fit shows its problem.
 prefs-choose Kind of link=Web address
 exec sleep 0.3
@@ -29,7 +29,7 @@ prefs-in-view kind-problem {path} is not for this kind of link: use {url}
 shot kind-problem
 prefs-choose Program=Firefox
 exec sleep 0.3
-prefs-combo sets-program Open with=[Program]|Program in a new window|Program in a new tab|Editor|File manager|System default
+prefs-combo sets-program Open with=[Program]|Program in a new window|Program in a new tab|Program in a pane to the right|Program in a pane below|Editor|File manager|System default
 # The row hides when no program opens the link.
 prefs-choose Kind of link=Folder
 prefs-choose Open with=System default

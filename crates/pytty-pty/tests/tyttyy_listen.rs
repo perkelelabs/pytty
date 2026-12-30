@@ -7,7 +7,7 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -115,6 +115,8 @@ fn read_until(reader: &mut impl Read, needle: &str) {
 struct Network {
     port: u16,
     open: Arc<Mutex<Vec<TcpStream>>>,
+    /// The connections of now bring nothing any more, and nobody hears of it.
+    dead: Arc<Mutex<Arc<AtomicBool>>>,
 }
 
 impl Network {
@@ -123,6 +125,8 @@ impl Network {
         let port = listener.local_addr().unwrap().port();
         let open: Arc<Mutex<Vec<TcpStream>>> = Arc::default();
         let all = open.clone();
+        let dead: Arc<Mutex<Arc<AtomicBool>>> = Arc::default();
+        let now_dead = dead.clone();
         thread::spawn(move || {
             for client in listener.incoming() {
                 let client = client.unwrap();
@@ -130,10 +134,15 @@ impl Network {
                 let copy = |s: &TcpStream| s.try_clone().unwrap();
                 (all.lock().unwrap()).extend([copy(&client), copy(&server)]);
                 let ways = [(copy(&client), copy(&server)), (server, client)];
+                let dead = now_dead.lock().unwrap().clone();
                 for (mut from, mut to) in ways {
+                    let dead = dead.clone();
                     thread::spawn(move || {
                         let mut buf = [0; 4096];
                         while let Ok(n @ 1..) = from.read(&mut buf) {
+                            if dead.load(Ordering::Relaxed) {
+                                continue;
+                            }
                             thread::sleep(Duration::from_nanos(n as u64 * 1_000_000_000 / rate));
                             if to.write_all(&buf[..n]).is_err() {
                                 break;
@@ -144,7 +153,11 @@ impl Network {
                 }
             }
         });
-        Self { port, open }
+        Self { port, open, dead }
+    }
+
+    fn die_silently(&self) {
+        std::mem::take(&mut *self.dead.lock().unwrap()).store(true, Ordering::Relaxed);
     }
 
     fn cut(&self) {
@@ -161,7 +174,7 @@ fn a_terminal_over_tcp_survives_the_network() {
     };
     let network = Network::to(machine.port, 100_000_000);
     let conn = machine.connect_to(network.port);
-    assert_eq!(conn.protocol(), (1, 5));
+    assert_eq!(conn.protocol(), (1, 7));
     let command = ["/bin/sh", "-c", "stty -echo; echo ready; cat"].map(str::to_owned);
     let (_, mut pty) = conn
         .spawn_and_attach(None, &command, None, &[], PtySize::default(), &[])
@@ -179,6 +192,56 @@ fn a_terminal_over_tcp_survives_the_network() {
     read_until(&mut pty.reader, "two");
     assert!(conn.wait_connected(WAIT));
     assert!(conn.open_port(port).is_ok());
+}
+
+#[test]
+fn a_connection_that_died_silently_comes_back_soon() {
+    let Some(machine) = Machine::start() else {
+        return;
+    };
+    let network = Network::to(machine.port, 100_000_000);
+    let conn = machine.connect_to(network.port);
+    let command = ["/bin/sh", "-c", "stty -echo; echo ready; cat"].map(str::to_owned);
+    let (_, mut pty) = conn
+        .spawn_and_attach(None, &command, None, &[], PtySize::default(), &[])
+        .unwrap();
+    read_until(&mut pty.reader, "ready");
+    let first = conn.generation();
+    conn.check_soon();
+    thread::sleep(Duration::from_secs(6));
+    assert_eq!(conn.generation(), first, "a good connection stays");
+
+    network.die_silently();
+    pty.writer.write_all(b"sent meanwhile\n").unwrap();
+    let started = Instant::now();
+    conn.check_soon();
+    read_until(&mut pty.reader, "sent meanwhile");
+    assert!(started.elapsed() < WAIT, "{:?}", started.elapsed());
+    assert_ne!(conn.generation(), first);
+}
+
+#[test]
+fn a_slow_connection_is_not_a_dead_one() {
+    let Some(machine) = Machine::start() else {
+        return;
+    };
+    // The answer waits behind much more than the check has time for.
+    let network = Network::to(machine.port, 20_000);
+    let conn = machine.connect_to(network.port);
+    let server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = server.local_addr().unwrap().port();
+    thread::spawn(move || {
+        let (mut stream, _) = server.accept().unwrap();
+        while stream.write_all(&[7; 1 << 16]).is_ok() {}
+    });
+    let mut stream = conn.open_port(port).unwrap();
+    thread::spawn(move || io::copy(&mut stream, &mut io::sink()));
+    thread::sleep(Duration::from_secs(1));
+    let first = conn.generation();
+    conn.check_soon();
+    thread::sleep(Duration::from_secs(7));
+    assert!(conn.is_connected());
+    assert_eq!(conn.generation(), first);
 }
 
 #[test]

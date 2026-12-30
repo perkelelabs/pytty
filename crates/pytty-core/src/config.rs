@@ -253,7 +253,7 @@ section! {
         /// Blur what shows through a translucent background (where the platform can).
         blur: bool = false, "Blur background";
         /// Dim split panes other than the tab's focused one: a veil of the background colour at this opacity; 0.0 is off.
-        dim_inactive_panes: f32 = 0.75, "Dim inactive panes", float(0.0, 1.0);
+        dim_inactive_panes: f32 = 0.25, "Dim inactive panes", float(0.0, 1.0);
         /// Ask before closing a window with running programs.
         confirm_close: bool = true, "Confirm close";
         /// Seconds to keep a closed pane, tab or window running so Undo Close can bring it back; 0 turns undo off.
@@ -268,7 +268,7 @@ section! {
         pane_title_bars: PaneTitleBars = PaneTitleBars::Split, "Pane title bars";
         /// Linux: when the menu bar (File, Edit, View, Profiles, Window, Help) shows. `alt`: a tap of the Alt key shows it over the top row, and the terminal keeps its size; `always`: it has its own row above the tabs; `never`: stays hidden and ignores Alt taps.
         menu_bar: MenuBarMode = MenuBarMode::Alt, "Menu bar";
-        /// Show the buttons in the tab bar (Show Spaces, New Space and New Tab on macOS and Linux; the New Tab button on Windows).
+        /// Show the buttons in the tab bar (Show Spaces, New Space and New Tab on macOS and Linux; the New Tab and Settings buttons on Windows).
         tab_bar_buttons: bool = true, "Show tab bar buttons";
     }
 }
@@ -292,6 +292,10 @@ choice! {
     }
 }
 
+const fn default_scrollback_mb() -> u32 {
+    if cfg!(target_os = "ios") { 4 } else { 64 }
+}
+
 section! {
     /// `[terminal]`.
     pub struct TerminalConfig {
@@ -302,7 +306,7 @@ section! {
         /// Extra environment variables. Keep secrets out: use your shell profile or a keychain.
         env: BTreeMap<String, String> = BTreeMap::new(), "Environment", OptionKind::Environment;
         /// Scrollback memory budget per session, in MiB; 0 keeps no scrollback.
-        scrollback_mb: u32 = 64, "Scrollback (MiB)", int(0, 65536);
+        scrollback_mb: u32 = default_scrollback_mb(), "Scrollback (MiB)", int(0, 65536);
         /// Cursor shape.
         cursor_style: CursorStyleName = CursorStyleName::Block, "Cursor style";
         /// Blink the cursor.
@@ -533,6 +537,8 @@ section! {
     pub struct NotificationsConfig {
         /// Show desktop notifications programs send (OSC 9, OSC 777).
         desktop: bool = true, "Program notifications";
+        /// Notify when an agent finishes (OSC 7501 `done`).
+        agent_finished: bool = false, "Agent finished";
         /// Notify when a command that ran at least this many seconds finishes; 0 is off. Needs shell integration.
         long_command_seconds: u32 = 10, "Long command finished (s)", int(0, 86_400);
         /// Only notify while the pane is not focused.
@@ -803,7 +809,7 @@ section! {
         show: SidebarShow = SidebarShow::Auto, "Show";
         /// Default width of the sidebar in logical pixels (points on macOS), 140 to 960. Dragging the edge changes one window, until this setting changes.
         width: u32 = crate::workspace::SIDEBAR_WIDTH, "Width", int(crate::workspace::SIDEBAR_WIDTH_MIN as i64, crate::workspace::SIDEBAR_WIDTH_MAX as i64);
-        /// The agent panes of the `space` on screen, of `all` windows, or of the `window`. Next Agent and Previous Agent follow it. First Agent by Priority looks in all windows with `space` too. Where pytty shows no spaces (Windows), `space` is the same as `all`.
+        /// The agent panes of the `space` on screen, of `all` windows, or of the `window`. Next Agent and Previous Agent follow it. First Agent by Priority looks in all windows with `space` too.
         agents_scope: AgentsScope = AgentsScope::Space, "Agents of";
         /// `spaces` (Grouped): the order of the windows, spaces and tabs, with a heading row for each space. `priority` (Priority): needs you, failed, finished, working, idle, unknown, and in each of these the newest work first (to look at a result does not count). Sort Agents by Priority (`toggle_agents_sort`) changes the order of one window, until this setting changes.
         agents_sort: AgentsSort = AgentsSort::Spaces, "Order of agents";
@@ -1966,6 +1972,7 @@ impl Config {
             grapheme_clustering: terminal.grapheme_clustering,
             link_rules: self.link_rules(),
             notify_long_commands: self.long_command_threshold(),
+            notify_agent_finished: self.notifications.agent_finished,
             notify_only_unfocused: self.notifications.only_when_unfocused,
             clipboard_read: self.clipboard.osc52_read,
             clipboard_write: self.clipboard.osc52_write,

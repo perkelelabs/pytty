@@ -1,0 +1,19 @@
+# What the sidebar shows while the user drags a row or a tab over it: the row that takes the
+# drop has the accent colour, or a line at the edge where a moved row lands; the rows that do
+# not take it are dim; the picture at the pointer does not hide the row. Look at the
+# screenshots sidebar-drop-drag-*.png. Run with COMPOSITOR=x11.
+exec mkdir -p ~/alpha ~/beta ~/bin && cp "$(command -v sleep)" ~/bin/claude && cp "$(command -v sleep)" ~/bin/codex
+type PS1='$ '; cd ~/alpha; clear; ~/bin/claude 600\n
+do new_tab
+type PS1='$ '; cd ~/alpha; clear; ~/bin/codex 600\n
+do new_space
+type PS1='$ '; cd ~/beta; clear; echo beta\n
+expect beta
+do new_space
+do select_space:1
+exec sleep 3
+drag agent-to-other agent 1 space 2
+sidebar agent-moved [1 ~]|2 beta|3 beta
+drag agent-to-own agent 1 space 1
+drag space-down space 1 space 3
+drag space-up space 3 space 1

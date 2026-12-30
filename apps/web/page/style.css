@@ -257,9 +257,14 @@ dialog.wide[open] { display: flex; flex-direction: column; }
 #write button { width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; flex: none; }
 #write button.attach { background: color-mix(in srgb, currentColor 10%, transparent); }
 #write button.send { background: var(--accent); color: #fff; }
+#hand:not(.direct) #keys .direct-only { display: none; }
+#hand.direct #keys { padding-bottom: 0; }
+#hand.direct #write { position: fixed; left: 0; bottom: 0; width: 1px; height: 1px; opacity: 0;
+  overflow: hidden; pointer-events: none; padding: 0; margin: 0; }
 /* The keyboard of a phone on its side leaves room for the field and a line or two. The bar that Safari
    has above its keyboard covers the page there. */
-.hand.tight :is(#top, #keys) { display: none; }
+.hand.tight #top { display: none; }
+.hand.tight #hand:not(.direct) #keys { display: none; }
 @supports (-webkit-touch-callout: none) { .hand.tight #hand { padding-bottom: 54px; } }
 .bubble { position: absolute; left: 50%; top: 10px; z-index: 8; transform: translateX(-50%); display: flex; gap: 2px; }
 .bubble button { white-space: nowrap; min-height: 36px; padding: 0 10px; font-weight: 700; }

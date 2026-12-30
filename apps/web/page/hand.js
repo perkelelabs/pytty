@@ -14,6 +14,12 @@ const KEYS = [
   ["Esc", "Escape", () => press("Escape")],
   ["Tab", "Tab", () => press("Tab")],
   ["Paste", "Paste", () => paste()],
+  [icon("list-add"), "Send Files", () => chooseFiles((files) => sendFiles(files, S.focus)), "direct-only"],
+  [icon("input-keyboard"), "Keyboard", () => {
+    const field = $("text");
+    if (document.activeElement === field) field.blur();
+    else field.focus({ preventScroll: true });
+  }, "direct-only"],
   ["⌫", "Backspace", () => press("Backspace")],
   ["↑", "Up", () => press("ArrowUp")],
   ["↓", "Down", () => press("ArrowDown")],
@@ -33,7 +39,7 @@ let draftOf = null;
 /** A button of the key row: the field for text keeps the focus, so the keyboard stays. */
 function key([text, name, act, extra]) {
   const button = el(`button${extra ? `.${extra}` : ""}`, { ariaLabel: name, tabIndex: -1 }, text);
-  const repeats = /^[↑↓←→⌫]$/.test(text);
+  const repeats = typeof text === "string" && /^[↑↓←→⌫]$/.test(text);
   let repeat = 0;
   let repeated = false;
   // No preventDefault here: WebKit then sends no click.
@@ -64,15 +70,18 @@ export function showHand() {
   if (draftOf !== S.focus) {
     // Each pane has its own text that is not sent yet.
     if (draftOf !== null) drafts.set(draftOf, draft());
+    left = null;
     setDraft(drafts.get(S.focus) ?? kept() ?? "");
     draftOf = S.focus;
   }
   const field = $("text");
+  const isDirect = direct();
+  $("hand").classList.toggle("direct", isDirect);
   // A command is no sentence.
   field.setAttribute("autocapitalize", reading ? "sentences" : "none");
   field.setAttribute("autocorrect", reading ? "on" : "off");
   field.spellcheck = reading;
-  $("hint").textContent = reading ? `Message to ${agentOf(focusedPane())}` : direct() ? "Keys for the program" : "Command";
+  $("hint").textContent = reading ? `Message to ${agentOf(focusedPane())}` : isDirect ? "Keys for the program" : "Command";
   bubble();
   settle();
 }
@@ -83,6 +92,8 @@ const FILLER = "\u200b".repeat(24);
 const filled = (value) => /^\u200b*/.exec(value)[0].length;
 const draft = () => $("text").value.replaceAll("\u200b", "");
 let erased = -Infinity;
+/** The message that just left the field. */
+let left = null;
 
 /** The page loads again: the text that is not sent stays. */
 export function keepDraft() {
@@ -103,8 +114,18 @@ function setDraft(text, caret = text.length) {
   grow();
 }
 
+/** The keyboard of a phone (its suggestions, the dictation) can put the text that it still holds
+ * back into the field after Send. The whole message at once is not typed again: it goes. */
+function cameBack() {
+  if (left === null || draft() !== left.text) return false;
+  setDraft("");
+  return true;
+}
+
 function changed(event) {
   const field = event.target;
+  if (event.inputType !== "insertFromPaste" && cameBack()) return;
+  left = null;
   if (event.inputType?.startsWith("delete")) erased = event.timeStamp;
   else if (direct() && !event.isComposing) {
     // From an input method, the dictation or the menu of the field.
@@ -119,9 +140,11 @@ function changed(event) {
 }
 
 /** A program with the whole screen, as vim or less, gets each character at once and as a key: a line
- * that is sent as a whole comes as a paste, which vim writes into the text. */
+ * that is sent as a whole comes as a paste, which vim writes into the text. An agent gets a message
+ * at Send, also when it has the whole screen: else the same field would work in two ways. */
 function direct() {
-  return !readsNow() && !!focusedPane()?.full;
+  const pane = focusedPane();
+  return !!pane?.full && !pane.agent;
 }
 
 function typesAtOnce(event) {
@@ -171,6 +194,11 @@ function submit(now = false) {
     send("read_send_now", { pane: S.focus });
   } else press("Enter");
   setDraft("");
+  // One letter can be typed again as fast.
+  left = text.length > 1 ? { text } : null;
+  const sent = left;
+  for (const time of [100, 400, 1000]) setTimeout(() => { if (left === sent) cameBack(); }, time);
+  setTimeout(() => { if (left === sent) left = null; }, 1500);
 }
 
 /** The pane of the last long press. */
@@ -334,6 +362,8 @@ function startTouch() {
       if (touch.reading && (touch.way === "scroll" || !getSelection().isCollapsed)) { touch = null; return; }
       if (touch.way === "swipe" && Math.min(touch.start, innerWidth - touch.start) < 16 && !standalone.matches) touch.way = "none";
       strip.setPointerCapture(event.pointerId);
+      // A program that scrolls itself wants to know where.
+      if (touch.way === "scroll") send("mouse", { pane: touch.at.pane, action: "motion", button: null, mods: 0, x: touch.at.x, y: touch.at.y });
       if (touch.way === "swipe") {
         cancelAnimationFrame(row.frame);
         // From here, not from the first touch: no jump at the start.
@@ -388,6 +418,11 @@ function startTouch() {
   };
   strip.addEventListener("pointerup", end);
   strip.addEventListener("pointercancel", end);
+  // Keep keyboard opening reliable inside a direct user click gesture when #write is hidden.
+  strip.addEventListener("click", (event) => {
+    if (!isHand() || !direct() || event.target.closest("a, .bar, .read")) return;
+    $("text").focus({ preventScroll: true });
+  });
   // The drawer closes with a swipe to the left.
   let from = 0;
   $("sidebar").addEventListener("touchstart", (event) => { from = event.touches[0].clientX; }, { passive: true });

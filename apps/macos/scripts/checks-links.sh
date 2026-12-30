@@ -102,13 +102,13 @@ TOML
 # The pop-ups of the form: 0 the kind, 1 "Open with", 2 the program. The fields: 0 the name,
 # 1 the pattern, 2 the command.
 o1() {
-  ui press 0  # Add Rule
+  ui press 1  # Add Rule (after Add of the editor)
   ui items 2 > "$tmp/o-web.txt"
   ui pick 2 Safari
   ui set 1 'https://github.com/acme-*'
   save
   cp "$PYTTY_CONFIG" "$tmp/o-safari.toml"
-  ui press 2  # Edit
+  ui press 3  # Edit
   ui set 1 '*.md'
   ui pick 0 'Other file'
   ui items 2 > "$tmp/o-file.txt"
@@ -116,7 +116,7 @@ o1() {
   ui pick 2 less
   save
   cp "$PYTTY_CONFIG" "$tmp/o-less.toml"
-  ui press 4  # Add Rule (one row above)
+  ui press 5  # Add Rule (one row above)
   ui pick 2 'Custom Command'
   ui set 2 'nosuch {url}'
   texts > "$tmp/o-missing.txt"
@@ -130,7 +130,7 @@ o1() {
   texts > "$tmp/o-app.txt"
   save
   cp "$PYTTY_CONFIG" "$tmp/o-app.toml"
-  ui press 3; ui press 1  # Remove the first rule, confirmed
+  ui press 4; ui press 1  # Remove the first rule, confirmed
   cp "$PYTTY_CONFIG" "$tmp/o-removed.toml"
 }
 check links open-links
