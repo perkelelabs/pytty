@@ -336,6 +336,19 @@ pub unsafe extern "C" fn pytty_app_pane_place(app: *mut PyTTYApp, pane: u64) -> 
         .map_or(std::ptr::null_mut(), |place| owned_string(&place))
 }
 
+/// The title of `pane` as that of a tab, for a frontend that shows each pane of a split tab
+/// as a tab of its own (iOS). Owned (`pytty_string_free`); NULL when the pane is gone.
+///
+/// # Safety
+/// `app` is a live `PyTTYApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pytty_app_pane_tab_title(app: *mut PyTTYApp, pane: u64) -> *mut c_char {
+    unsafe { self::app(app) }
+        .ws
+        .pane_tab_title(self::pane(pane))
+        .map_or(std::ptr::null_mut(), |title| owned_string(&title))
+}
+
 /// A reason as its text for people (owned, `pytty_string_free`), NULL for none.
 fn reason(why: Option<Unavailable>) -> *mut c_char {
     why.map_or(std::ptr::null_mut(), |why| owned_string(&why.to_string()))
@@ -464,6 +477,77 @@ pub unsafe extern "C" fn pytty_app_move_tab_to_space(
     unsafe { self::app(app) }
         .ws
         .move_tab_to_space(TabId::from_raw(tab), SpaceId::from_raw(space))
+}
+
+/// Marks `tab` as a favorite, on all computers of the cluster. False when the tab is gone.
+///
+/// # Safety
+/// `app` is a live `PyTTYApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pytty_app_set_tab_favorite(
+    app: *mut PyTTYApp,
+    tab: u64,
+    favorite: bool,
+) -> bool {
+    let ws = &mut unsafe { self::app(app) }.ws;
+    ws.set_tab_favorite(TabId::from_raw(tab), favorite)
+}
+
+/// Why `tab` cannot move to `machine` (a name of `pytty_app_machines`, NULL for this computer) in
+/// `window` (owned text for people), or NULL when it can. A tab with a program needs a move
+/// command here or on another member of the cluster (ADR 0038).
+///
+/// # Safety
+/// `app` is a live `PyTTYApp` (main thread); `machine` is NULL or a C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pytty_app_move_tab_to_machine_unavailable(
+    app: *mut PyTTYApp,
+    tab: u64,
+    window: u64,
+    machine: *const c_char,
+) -> *mut c_char {
+    let ws = &unsafe { self::app(app) }.ws;
+    let machine = unsafe { crate::read_str(machine) };
+    let (tab, window) = (TabId::from_raw(tab), WindowId::from_raw(window));
+    reason(ws.move_tab_to_machine_unavailable(tab, window, machine))
+}
+
+/// What to ask the user before the move of `tab` to `machine`, because it ends a program that
+/// works (owned text), or NULL when there is nothing to ask.
+///
+/// # Safety
+/// `app` is a live `PyTTYApp` (main thread); `machine` is NULL or a C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pytty_app_move_tab_to_machine_question(
+    app: *mut PyTTYApp,
+    tab: u64,
+    machine: *const c_char,
+) -> *mut c_char {
+    let ws = &unsafe { self::app(app) }.ws;
+    let machine = unsafe { crate::read_str(machine) };
+    ws.move_tab_to_machine_question(TabId::from_raw(tab), machine)
+        .map_or(std::ptr::null_mut(), |text| c_string(&text).into_raw())
+}
+
+/// Moves `tab` to `machine`: to `space`, or with 0 to the space there with the name of its
+/// space, which can be new. It takes some seconds: `PYTTY_EVENT_KIND_TAB_MOVE` says how it
+/// goes. False when `pytty_app_move_tab_to_machine_unavailable` gives a reason.
+///
+/// # Safety
+/// `app` is a live `PyTTYApp` (main thread); `machine` is NULL or a C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pytty_app_move_tab_to_machine(
+    app: *mut PyTTYApp,
+    tab: u64,
+    window: u64,
+    machine: *const c_char,
+    space: u64,
+) -> bool {
+    let ws = &mut unsafe { self::app(app) }.ws;
+    let machine = unsafe { crate::read_str(machine) };
+    let space = (space != 0).then(|| SpaceId::from_raw(space));
+    let (tab, window) = (TabId::from_raw(tab), WindowId::from_raw(window));
+    ws.move_tab_to_machine(tab, window, machine, space)
 }
 
 /// A click on an agent row: `pane` gets the focus, its space and its tab show, and

@@ -49,6 +49,7 @@ fn file(path: &Path) -> OpenItem<'_> {
         line: None,
         column: None,
         directory: false,
+        executable: false,
     }
 }
 
@@ -58,6 +59,7 @@ fn folder(path: &Path) -> OpenItem<'_> {
         line: None,
         column: None,
         directory: true,
+        executable: false,
     }
 }
 
@@ -67,6 +69,7 @@ fn at(path: &Path, line: u32, column: Option<u32>) -> OpenItem<'_> {
         line: Some(line),
         column,
         directory: false,
+        executable: false,
     }
 }
 
@@ -218,6 +221,45 @@ fn the_first_rule_that_matches_wins() {
     assert_eq!(argv("https://github.com/AMD-AGI"), "first");
     assert_eq!(argv("https://github.com/perkelelabs/pytty"), "second");
     assert_eq!(argv("https://example.com"), "System");
+}
+
+#[test]
+fn a_rule_for_executable_files() {
+    let config = config(
+        r#"
+        [links]
+        editor = "code {path}"
+        [[links.open]]
+        kind = "file"
+        pattern = "*.sh"
+        open = "split_down"
+        program = "bash {path}"
+        [[links.open]]
+        kind = "executable"
+        open = "split_down"
+        program = "env {path}"
+        "#,
+    );
+    let open = |path: &str, executable| {
+        config.open_with(&OpenItem::File {
+            path: Path::new(path),
+            line: None,
+            column: None,
+            directory: false,
+            executable,
+        })
+    };
+    assert_eq!(
+        open("/bin/tool", true),
+        command(&["env", "/bin/tool"], OpenPlace::SplitDown)
+    );
+    assert_eq!(open("/bin/tool", false), editor(&["code", "/bin/tool"]));
+    // An executable file is a file too: the first rule wins.
+    assert_eq!(
+        open("/x.sh", true),
+        command(&["bash", "/x.sh"], OpenPlace::SplitDown)
+    );
+    assert!(config.opens_executables());
 }
 
 #[test]
@@ -520,7 +562,8 @@ fn each_link_has_one_kind() {
             path: image,
             line: Some(3),
             column: None,
-            directory: true
+            directory: true,
+            executable: false,
         }),
         "folder"
     );

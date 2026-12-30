@@ -21,6 +21,7 @@
 - Run tasks with `just` recipes (`just` lists them), not with the commands behind them. If a task you do more than once has no recipe, add one to the `justfile`. A new recipe of one platform goes to the module of that platform (`linux.just`, `macos.just`, `ios.just`, `windows.just`, `web.just`)
 - All Rust code uses the default rustfmt style (no `rustfmt.toml`). Run `just fmt` before each commit: the lint workflow fails on unformatted files, and `just fmt-check` lists them
 - Use conventional commits, because the release changelog is generated from them. Types: `feat`, `fix`, `docs`, `chore`. After the type, start with a capitalized verb in present tense (`feat: Remove X from Y`, `fix: Prevent X from doing Y`). Title at most 72 characters, body lines at most 80. A commit that changes only tests is `chore`. For a breaking change, use `feat!` or `fix!` and start the body with `BREAKING CHANGE: <what breaks and why>`
+- Keep the human who submits the change as the author of commits and pull requests. Do not add AI attribution (`Co-Authored-By: Claude`, "Generated with ...", or similar)
 
 ## Architecture decision records
 

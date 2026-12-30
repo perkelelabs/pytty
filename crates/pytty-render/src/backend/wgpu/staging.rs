@@ -325,6 +325,7 @@ mod tests {
 
     #[test]
     fn the_ring_holds_the_frames_in_flight_however_fast_the_gpu_is() {
+        let _gpu = super::super::gpu::test_lock();
         let frames = MAX_IN_FLIGHT as u64 + 1;
         assert_eq!(ring_buffers(true), frames, "polled after each frame");
         assert_eq!(ring_buffers(false), frames, "polled only to wait");

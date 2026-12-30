@@ -10,6 +10,9 @@ final class TerminalView: UIView, UIGestureRecognizerDelegate, UIEditMenuInterac
     private var surface: OpaquePointer?
     private let renderer: PaneRenderer
     private var hasLink = false
+    private var isRegistered = false
+    private var wasReading = false
+    private var surfaceTrimmed = false
     private var blinkTimer: Timer?
     private var blinkOn = true
     /// Control and Option of the key bar, for the next key.
@@ -82,12 +85,14 @@ final class TerminalView: UIView, UIGestureRecognizerDelegate, UIEditMenuInterac
     /// The pane closed: frees the renderer.
     func teardown() {
         NotifyRouter.shared.unregister(pane: pane)
+        isRegistered = false
         reading?.close()
         reading = nil
         isClosed = true
         renderer.detach(freeing: surface, layer: layer)
         surface = nil
         sentPreview = nil
+        surfaceTrimmed = false
         blinkTimer?.invalidate()
         autoscroll?.invalidate()
         scrollGlide?.invalidate()
@@ -148,10 +153,38 @@ final class TerminalView: UIView, UIGestureRecognizerDelegate, UIEditMenuInterac
 
     private func readingShows() {
         reading?.isHidden = reading?.isSure == false
-        reading?.isLive = !isPreview
+        // Also the pages next to that of the user: a swipe shows them at once.
+        reading?.isLive = true
+        reading?.isInFront = !isPreview
         reading?.accessibilityElementsHidden = isPreview
-        isAccessibilityElement = !isPreview && !isReading
+        let nowReading = isReading
+        isAccessibilityElement = !isPreview && !nowReading
         accessibilityElementsHidden = !isAccessibilityElement
+        if nowReading != wasReading {
+            wasReading = nowReading
+            if nowReading {
+                if isRegistered {
+                    NotifyRouter.shared.unregister(pane: pane)
+                    isRegistered = false
+                }
+                if let surface, !surfaceTrimmed {
+                    surfaceTrimmed = true
+                    renderer.setSurface(nil)
+                    pytty_surface_trim(surface)
+                }
+            } else {
+                if hasLink, !isRegistered, !isClosed {
+                    NotifyRouter.shared.register(renderer, pane: pane)
+                    isRegistered = true
+                }
+                setNeedsLayout()
+                if let surface, UIApplication.shared.applicationState != .background {
+                    surfaceTrimmed = false
+                    renderer.setSurface(surface)
+                    redraw()
+                }
+            }
+        }
         syncPreview()
     }
 
@@ -172,7 +205,10 @@ final class TerminalView: UIView, UIGestureRecognizerDelegate, UIEditMenuInterac
         if !hasLink {
             hasLink = true
             renderer.attach(CADisplayLink(target: renderer, selector: #selector(PaneRenderer.tick(_:))))
+        }
+        if !isReading, !isRegistered, !isClosed {
             NotifyRouter.shared.register(renderer, pane: pane)
+            isRegistered = true
         }
         setNeedsLayout()
         redraw()
@@ -181,6 +217,14 @@ final class TerminalView: UIView, UIGestureRecognizerDelegate, UIEditMenuInterac
     override func layoutSubviews() {
         super.layoutSubviews()
         guard window != nil, bounds.width >= 1, bounds.height >= 1 else { return }
+        if isReading {
+            if let surface, !surfaceTrimmed {
+                surfaceTrimmed = true
+                renderer.setSurface(nil)
+                pytty_surface_trim(surface)
+            }
+            return
+        }
         metalLayer.contentsScale = scale
         let width = UInt32((bounds.width * scale).rounded()), height = UInt32((bounds.height * scale).rounded())
         if let surface {
@@ -189,6 +233,7 @@ final class TerminalView: UIView, UIGestureRecognizerDelegate, UIEditMenuInterac
             surface = pytty_surface_new(core.handle, pane, Unmanaged.passUnretained(metalLayer).toOpaque(),
                                         width, height, Float(scale))
             sentPreview = nil
+            surfaceTrimmed = false
             syncPreview()
             if UIApplication.shared.applicationState != .background { renderer.setSurface(surface) }
         }
@@ -196,25 +241,55 @@ final class TerminalView: UIView, UIGestureRecognizerDelegate, UIEditMenuInterac
     }
 
     /// iOS lets no app use the GPU in the background, where the machine runs on.
-    @objc private func stopDrawing() { renderer.setSurface(nil) }
+    @objc private func stopDrawing() {
+        renderer.setSurface(nil)
+        if let surface {
+            surfaceTrimmed = true
+            pytty_surface_trim(surface)
+        }
+    }
 
     @objc private func startDrawing() {
-        guard let surface else { return }
+        guard !isReading, let surface else { return }
+        surfaceTrimmed = false
         renderer.setSurface(surface)
         redraw()
+    }
+
+    /// Frees spare GPU buffers and cached render state under memory pressure.
+    func trimMemory() {
+        renderer.setSurface(nil)
+        if let surface {
+            surfaceTrimmed = true
+            pytty_surface_trim(surface)
+            if !isReading, !isPreview, window != nil, UIApplication.shared.applicationState != .background {
+                surfaceTrimmed = false
+                renderer.setSurface(surface)
+                redraw()
+            }
+        }
     }
 
     func reloadFont() {
         guard let surface else { return }
         pytty_surface_reload_font(surface, core.handle, pane)
-        renderer.wake()
+        if !isReading { renderer.wake() }
     }
 
     /// The view was not on the screen: its last frame can be old.
     func redraw() {
-        guard let surface else { return }
+        guard !isReading, let surface else { return }
         pytty_surface_redraw(surface)
         renderer.wake()
+    }
+
+    /// Refreshes the visible terminal or conversation after returning from background.
+    func resumedFromBackground(reopen: Bool) {
+        if isReading {
+            reading?.resumedFromBackground(reopen: reopen)
+        } else {
+            redraw()
+        }
     }
 
     func outputDidChange() {
@@ -274,7 +349,9 @@ final class TerminalView: UIView, UIGestureRecognizerDelegate, UIEditMenuInterac
         let created = !KeyBar.isReady
         KeyBar.shared.terminal = self
         KeyBar.shared.show(mods: latched)
-        focus()
+        // iOS gives the keyboard back to this view when a popover closes, also after the choice of
+        // another tab in it.
+        if AppModel.shared.activeTab?.pane == pane { focus() }
         if created {
             // Re-attach once after iOS 27's first UIInputView.init re-entry skipped it.
             DispatchQueue.main.async { [weak self] in self?.reloadInputViews() }
@@ -501,6 +578,10 @@ final class TerminalView: UIView, UIGestureRecognizerDelegate, UIEditMenuInterac
     }
 
     @objc private func panned(_ pan: UIPanGestureRecognizer) {
+        // The finger pulls the keyboard down with it.
+        if hasKeyboard, pan.state == .changed, pan.location(in: self).y > bounds.height + 12, pan.velocity(in: self).y > 0 {
+            hideKeyboard(byUser: true)
+        }
         if pan.state == .began {
             stopGlide()
             // A program that scrolls itself wants to know where.

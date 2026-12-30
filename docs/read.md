@@ -21,6 +21,11 @@ log are on the screen. When it is not certain, the view shows the text of the te
 The end of the log comes first, at least 60 items when there are so many. A log that shrinks, is written again
 or gives way to another file starts the view again.
 
+A connection that breaks loses little: the reader goes on where it was when the machine answers again, so a
+frontend does not open it again after a sleep. It reads in steps of 128 KB, and a step that broke goes on from
+what came. When an answer does not come, or the network of a phone changes, `TyttyyConnection::check_soon` asks
+the machine for a sign of life and connects again after 5 seconds of silence.
+
 ## `pytty-read`
 
 `Reader::open(pane, agent, source, send)` follows the log until the reader is dropped, and gives each message to
@@ -32,26 +37,32 @@ or gives way to another file starts the view again.
 - `answer(texts, to)` for a button. The mark of the terminal moves one step for each `screen` call, and Enter
   goes out only when the mark is on the answer and the question is still the same.
 
+`screen.rs` finds a question in the rows of the terminal: a list with numbers, also with a second column and a row
+that opens more (`/model` of Claude Code), or a list where only the mark shows it and the last rows name the keys
+(`/resume`, *Trust this folder?*). The view has the answers that are on the screen: a long list goes on in the
+terminal. Where the screen says that Esc ends the question, it has *Cancel* too.
+
 Messages to the page, each with `pane`:
 
 | `t` | Has |
 |---|---|
 | `read` | `state` (`log`, `empty`, `unknown`, `old`, `none`, `offline`), `fresh` (all that was there goes), `items`, `more` |
 | `read_older` | `items`, `more`, `failed` |
-| `read_status` | `work`, `limits`, `question`, `tail` (the last rows, when nothing else explains the screen), `waits` |
+| `read_status` | `work`, `limits`, `question`, `tail` (the last rows, when nothing else explains the screen), `waits`, `stream` (live in-progress assistant reply extracted from the terminal screen while streaming) |
+| `read_link` | `away`: the machine does not answer. What the page has stays, also what the user sent |
 | `read_text` | The text of the terminal, for the states without a log |
-| `read_box` | `box`: the state of the box of the agent, or null |
-| `read_box_done` | `problem`: why the last change of the box did not work, or null |
+| `read_box` | `box`: the state of the koppi of the agent, or null |
+| `read_box_done` | `problem`: why the last change of the koppi did not work, or null |
 
 From the page: `read` (`open`), `read_screen`, `read_older`, `read_answer` (`choices`, `to`), `read_send_now`,
-`read_box` (a request of the box: `do` is `answer`, `give` or `kill`).
+`read_box` (a request to the koppi: `do` is `answer`, `give` or `kill`).
 
-## The box of an agent
+## The koppi of an agent
 
-A program can keep an agent in a container that sees only its project, such as `koppi box`
-([koppi](https://github.com/perkelelabs/koppi/blob/main/docs/box.md) has the format). Its process has `TYTTYY_CONTROL` in its
+A program can keep an agent in a container that sees only its project, a koppi
+([koppi](https://github.com/perkelelabs/koppi/blob/main/docs/isolation.md) has the format). Its process has `TYTTYY_CONTROL` in its
 environment, a socket that tells what the agent asks for and may do. `tyttyy` 1.7 carries one line to it and
-one back. Then the view has a bar with the project and the rights, where the user gives more or ends the box, and each question
+one back. Then the view has a bar with the project and the rights, where the user gives more or ends the koppi, and each question
 is a card: allow, always allow, do not allow. pytty decides nothing by itself. Without such a program, or with an older `tyttyy`,
 nothing of this shows.
 

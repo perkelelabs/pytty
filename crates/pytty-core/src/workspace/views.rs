@@ -83,7 +83,8 @@ impl Workspace {
     }
 
     /// A frontend without a screen has a window that only keeps the tabs: it gives no terminal
-    /// a size. A terminal that no view shows then keeps the size of the last one that did.
+    /// a size. A terminal that no view shows then keeps the size of the last one that did, but
+    /// this pytty does not send it again: the terminal can be on the screen of another one.
     pub fn set_windows_unseen(&mut self) {
         self.windows_unseen = true;
     }
@@ -333,22 +334,33 @@ impl Workspace {
                 log::debug!("a terminal did not get its size: {err}");
             }
         }
+        if self.windows_unseen {
+            for (&pane, shown) in &self.panes {
+                if shown.session.gave_size() && !self.sharing().any(|w| self.shows(w, pane)) {
+                    shown.session.release_size();
+                }
+            }
+        }
+    }
+
+    /// Whether the user can see `pane` in `w`.
+    fn shows(&self, w: &Window, pane: PaneId) -> bool {
+        let seen = match w.kind {
+            ViewKind::Window => !self.windows_unseen,
+            ViewKind::View => true,
+            ViewKind::Hidden => false,
+        };
+        let layout = &w.layout;
+        seen && !layout.is_empty() && (layout.active_tab().contains(pane) || layout.is_pinned(pane))
     }
 
     fn fit_session(&mut self, pane: PaneId) -> Result<()> {
-        let shows = |w: &&Window| {
-            let seen = match w.kind {
-                ViewKind::Window => !self.windows_unseen,
-                ViewKind::View => true,
-                ViewKind::Hidden => false,
-            };
-            seen && {
-                let layout = &w.layout;
-                !layout.is_empty() && (layout.active_tab().contains(pane) || layout.is_pinned(pane))
-            }
-        };
         let by_use = |w: &&Window| (w.used, w.focused);
-        let Some(shown) = self.sharing().filter(shows).max_by_key(by_use) else {
+        let Some(shown) = self
+            .sharing()
+            .filter(|w| self.shows(w, pane))
+            .max_by_key(by_use)
+        else {
             return Ok(());
         };
         // Without a size, the frontend gives it to the session itself.
@@ -356,7 +368,11 @@ impl Workspace {
             return Ok(());
         };
         let (id, session) = (shown.id, self.session_handle(pane));
-        let Some(session) = session.filter(|session| session.pane_size() != size) else {
+        // One that was released gets its size again, also when it is the same.
+        let other = |session: &std::sync::Arc<crate::Session>| {
+            session.pane_size() != size || !session.gave_size()
+        };
+        let Some(session) = session.filter(other) else {
             return Ok(());
         };
         // A window that sizes its sessions itself gets its size back when the user is there
@@ -557,7 +573,15 @@ mod tests {
         ws.set_view_size(phone, pane, small).unwrap();
         ws.perform(Action::NewTab, pane).unwrap();
         assert_ne!(ws.focused_pane(phone), Some(pane));
+        let gave = |ws: &Workspace| ws.session(pane).unwrap().gave_size();
         assert_eq!(ws.session(pane).unwrap().pane_size(), small);
+        assert!(!gave(&ws), "another pytty can have it on its screen");
+        // Back at the terminal, it has the size of the phone again, until the phone goes.
+        ws.perform(Action::PreviousTab, pane).unwrap();
+        assert_eq!(ws.focused_pane(phone), Some(pane));
+        assert!(gave(&ws));
+        ws.close_view(phone);
+        assert!(!gave(&ws));
     }
 
     /// Without a window (pytty as a server), and back.

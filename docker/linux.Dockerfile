@@ -1,7 +1,7 @@
 # Linux build + headless test image for pytty (GTK 4.22, libadwaita 1.9).
 # Used through scripts/linux.sh; the repo is bind-mounted at /src, cargo registry and
 # target dir live in named volumes (never in the macOS bind mount).
-# PYTTY_EXTRA_CA_CERTS: docker_build (scripts/ci/lib.sh) sets BASE to a copy that trusts them.
+# SSL_CERT_FILE: docker_build (scripts/ci/lib.sh) sets BASE to a copy that trusts them.
 ARG BASE=docker.io/library/fedora:44
 FROM ${BASE}
 

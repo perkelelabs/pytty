@@ -82,12 +82,28 @@ if [[ $mode == check ]]; then
   exit 0
 fi
 
+# Over ssh the login keychain is locked. With a profile the archive gets the signature of the
+# distribution certificate, from a keychain of its own (docs/ios.md).
+provisioning=(-allowProvisioningUpdates ${auth[@]+"${auth[@]}"})
+signing=("${provisioning[@]}")
+export_signing="	<key>signingStyle</key><string>automatic</string>"
+if [[ -n ${PYTTY_APP_PROFILE:-} ]]; then
+  : "${PYTTY_BUNDLE_ID:?PYTTY_APP_PROFILE needs PYTTY_BUNDLE_ID}"
+  signing=(CODE_SIGN_STYLE=Manual "CODE_SIGN_IDENTITY=Apple Distribution" "PROVISIONING_PROFILE_SPECIFIER=$PYTTY_APP_PROFILE")
+  if [[ -n ${PYTTY_KEYCHAIN:-} ]]; then
+    security unlock-keychain -p "$(cat "${PYTTY_KEYCHAIN_PASSWORD_FILE:?}")" "$PYTTY_KEYCHAIN"
+    signing+=("OTHER_CODE_SIGN_FLAGS=--keychain $PYTTY_KEYCHAIN")
+  fi
+  export_signing="	<key>signingStyle</key><string>manual</string>
+	<key>signingCertificate</key><string>Apple Distribution</string>
+	<key>provisioningProfiles</key><dict><key>$PYTTY_BUNDLE_ID</key><string>$PYTTY_APP_PROFILE</string></dict>"
+fi
+
 archive_path="$ios/build/PyTTYStore.xcarchive"
 rm -rf "$archive_path"
 xcodebuild -project PyTTY.xcodeproj -scheme PyTTYStore -configuration "$configuration" -sdk "$sdk" \
   -derivedDataPath build/StoreDerivedData -archivePath "$archive_path" \
-  CURRENT_PROJECT_VERSION="$build_number" -allowProvisioningUpdates \
-  ${auth[@]+"${auth[@]}"} ${xcargs[@]+"${xcargs[@]}"} archive
+  CURRENT_PROJECT_VERSION="$build_number" "${signing[@]}" ${xcargs[@]+"${xcargs[@]}"} archive
 app="$archive_path/Products/Applications/PyTTY.app"
 verify_bundle "$app"
 actual_build=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$app/Info.plist")
@@ -107,13 +123,13 @@ if [[ $mode == upload ]]; then
 <dict>
 	<key>method</key><string>app-store-connect</string>
 	<key>destination</key><string>upload</string>
-	<key>signingStyle</key><string>automatic</string>
+$export_signing
 	<key>manageAppVersionAndBuildNumber</key><false/>
 $team_entry
 </dict>
 </plist>
 EOF
   xcodebuild -exportArchive -archivePath "$archive_path" -exportOptionsPlist "$export_plist" \
-    -allowProvisioningUpdates ${auth[@]+"${auth[@]}"}
+    "${provisioning[@]}"
   echo "uploaded build $actual_build to App Store Connect"
 fi

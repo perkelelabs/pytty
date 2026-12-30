@@ -88,7 +88,7 @@ offers Open Configuration.
 | `padding` | integer, 0 to 100 | `6` | Space around the grid, in points. |
 | `opacity` | number, 0 to 1 | `1.0` | Background opacity, 0.0 (clear) to 1.0 (opaque). |
 | `blur` | bool | `false` | Blur what shows through a translucent background (where the platform can). |
-| `dim_inactive_panes` | number, 0 to 1 | `0.75` | Dim split panes other than the tab's focused one: a veil of the background colour at this opacity; 0.0 is off. |
+| `dim_inactive_panes` | number, 0 to 1 | `0.25` | Dim split panes other than the tab's focused one: a veil of the background colour at this opacity; 0.0 is off. |
 | `confirm_close` | bool | `true` | Ask before closing a window with running programs. |
 | `undo_close_seconds` | integer, 0 to 3600 | `10` | Seconds to keep a closed pane, tab or window running so Undo Close can bring it back; 0 turns undo off. |
 | `tab_order` | `manual`, `attention` | `"manual"` | Keep tabs in manual order, or group them by their most urgent pane. Blocked tabs come first, followed by error, done, and the rest. Each group keeps its manual order. |
@@ -96,7 +96,7 @@ offers Open Configuration.
 | `new_tab_split_ratio` | number, 0.1 to 0.9 | `0.6` | Share of the tab given to the first pane when `new_tab_split` is enabled (0.6 is 60/40). |
 | `pane_title_bars` | `split`, `always`, `never` | `"split"` | A title bar on each pane: drag it to move the pane, click its pin to show the pane in every tab. `split`: while a tab shows more than one pane. |
 | `menu_bar` | `alt`, `always`, `never` | `"alt"` | Linux: when the menu bar (File, Edit, View, Profiles, Window, Help) shows. `alt`: a tap of the Alt key shows it over the top row, and the terminal keeps its size; `always`: it has its own row above the tabs; `never`: stays hidden and ignores Alt taps. |
-| `tab_bar_buttons` | bool | `true` | Show the buttons in the tab bar (Show Spaces, New Space and New Tab on macOS and Linux; the New Tab button on Windows). |
+| `tab_bar_buttons` | bool | `true` | Show the buttons in the tab bar (Show Spaces, New Space and New Tab on macOS and Linux; the New Tab and Settings buttons on Windows). |
 
 ## `[terminal]` Terminal
 
@@ -246,7 +246,7 @@ Configuration** uses `editor` and no rule.
 | Field | Value |
 |---|---|
 | `name` | A name for the rule (optional) |
-| `kind` | `web` (default), `folder`, `image`, `file_line` or `file`. Each link has one kind |
+| `kind` | `web` (default), `folder`, `image`, `file_line`, `executable` or `file`. Each link has one kind; an executable file is also a `file` |
 | `pattern` | The links of the kind that the rule is for; unset: all |
 | `open` | `program` (default), `window` (the program in a new pytty window), `tab` (the program in a new pytty tab), `split_right` (a split pane to the right), `split_down` (a split pane below), `editor`, `file_manager` or `system` (the default application) |
 | `program` | For `program`, `window`, `tab`, `split_right` and `split_down`: the command |
@@ -258,6 +258,7 @@ Configuration** uses `editor` and no rule.
 | `folder` | Folders | The file manager |
 | `image` | Files with the extension png, jpg, jpeg, gif, webp, svg, bmp, tif, tiff, avif, heic, ico or jxl | The default application |
 | `file_line` | Files with a line (`src/main.rs:12`), also images | `editor`, else the default application |
+| `executable` | Files without a line that you can run, also without an extension. `env {path}` as the command runs the file itself | As `file` |
 | `file` | All other files | `editor`, else the default application |
 
 Patterns are globs: `*`, `?`, `[ab]`, `{a,b}`.
@@ -383,7 +384,7 @@ on_exit = "shell"
 |---|---|---|---|
 | `show` | `auto`, `always` | `"auto"` | When a window shows its sidebar by default. `auto`: with two or more spaces; `always`: also with one space. Show Sidebar (`toggle_sidebar`) overrides one window, until this setting changes. |
 | `width` | integer, 140 to 960 | `200` | Default width of the sidebar in logical pixels (points on macOS), 140 to 960. Dragging the edge changes one window, until this setting changes. |
-| `agents_scope` | `space`, `all`, `window` | `"space"` | The agent panes of the `space` on screen, of `all` windows, or of the `window`. Next Agent and Previous Agent follow it. First Agent by Priority looks in all windows with `space` too. Where pytty shows no spaces (Windows), `space` is the same as `all`. |
+| `agents_scope` | `space`, `all`, `window` | `"space"` | The agent panes of the `space` on screen, of `all` windows, or of the `window`. Next Agent and Previous Agent follow it. First Agent by Priority looks in all windows with `space` too. |
 | `agents_sort` | `spaces`, `priority` | `"spaces"` | `spaces` (Grouped): the order of the windows, spaces and tabs, with a heading row for each space. `priority` (Priority): needs you, failed, finished (in each of these the newest first), working, idle, unknown. Sort Agents by Priority (`toggle_agents_sort`) changes the order of one window, until this setting changes. |
 | `agent_programs` | list of strings | `["claude", "codex", "agy", "antigravity", "pi", "opencode"]` | Foreground program names that make a pane an agent pane. A pane whose program reports its state (OSC 7501) or a status (OSC 21337) is an agent pane also without its name here. Names match exactly (on Windows, case and a final `.exe` are optional), and on macOS the name of the file that runs or the name that started the program (the `claude` of the installer runs a file `2.1.345`; the Homebrew cask of `agy` runs `antigravity`). Linux keeps only the first 15 characters of a program name, so a longer name never matches there. Empty: only the reports make agent panes. |
 | `navigation_follows` | bool | `false` | In navigation mode (`navigate_sidebar`), show each space and agent pane while the selection moves; Esc goes back to the pane where the mode started. Off: the window changes only at Enter. An agent pane of another window shows only at Enter. |
@@ -539,8 +540,8 @@ the sidebar:
 ```toml
 [[hosts]]
 name = "main"
-transport = ["peti", "connect", "main"]
-move_command = ["peti-sync", "move"]
+transport = ["koppi", "connect", "main"]
+move_command = ["koppi-sync", "move"]
 ```
 
 | Key | Default | Meaning |
@@ -550,6 +551,11 @@ move_command = ["peti-sync", "move"]
 | `move_command` | | The command of this computer that moves the programs of a tab to the machine and back. Without it, only a tab with no program can move |
 | `udp` | `true` | Change to UDP after the SSH handshake. Not used with `transport` |
 | `predictive_echo_ms` | `50` | Show typed text before the machine echoes it, from this latency |
+
+On a slow connection typed text and deletions show at once, underlined, until the machine answers, as in mosh. This
+works where the program is known to echo what you type at the cursor: at a prompt after its first command, in the
+field of an agent, or in the insert mode of an editor. A password never shows. After Tab, Enter or an arrow key the
+next text waits for the answer, because only the machine knows the line then.
 
 - Each machine has its own spaces. A new tab, split, space or window starts on the machine on
   screen. A tab with a command or a directory of its own starts on this computer.
@@ -570,6 +576,7 @@ the other machine, and says how each one continues there. It gets one JSON objec
 
 - `from` and `to` are names of `[[hosts]]`, and `null` is this computer. Between two other machines,
   pytty uses the command of `to`.
+- Without a command here, another pytty of the [cluster](cluster.md#moves) that has one does the move.
 - `pid` is the first process of the pane, on the machine of the pane, or `null` when it ended. `session` is its `tyttyy`
   session or `null`. `cwd` can be `null`. `command` is empty when only a shell runs, and always for a
   pane of another machine.
@@ -641,7 +648,7 @@ imported: a scheme or quake key you never set stays pytty's default.
 
 `[keybindings]` maps shortcuts to action ids, layered over the platform defaults (Cmd on
 macOS, Ctrl+Shift elsewhere, with the exceptions of ADR 0033: the prefix `ctrl+f`, the
-agent chords `alt+shift+up` and `alt+shift+down`, and on Linux and macOS the space chords
+agent chords `alt+shift+up` and `alt+shift+down`, and the space chords
 `ctrl+1` to `ctrl+9`, `alt+up`, `alt+down`, `ctrl+shift+s` and `ctrl+shift+b`);
 `"unbind"` removes a default. Shortcut syntax and the action list are in
 [core-api.md](core-api.md#actions).

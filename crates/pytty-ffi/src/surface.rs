@@ -216,6 +216,23 @@ pub unsafe extern "C" fn pytty_surface_new(
     }))
 }
 
+/// Frees spare GPU buffers and the session's cached render state while a surface is hidden
+/// or covered, or under memory pressure. Safe to call from any thread.
+///
+/// # Safety
+/// `surface` is live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pytty_surface_trim(surface: *mut PyTTYSurface) {
+    let surface = unsafe { &*surface };
+    let mut guard = surface.lock();
+    if let Some(renderer) = guard.renderer.as_mut() {
+        renderer.trim();
+    }
+    surface.session.trim_render_state();
+    guard.force = true;
+    guard.stale = true;
+}
+
 /// Frees the surface and its renderer. The frontend's render thread must no longer use it.
 ///
 /// # Safety

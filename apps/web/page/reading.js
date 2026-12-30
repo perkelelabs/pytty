@@ -20,6 +20,8 @@ let onToggle = null;
 /** Staged attachments per pane for conversation mode: `{ name, path, file, pic }[]`. */
 const staged = new Map();
 const uploading = new Map();
+/** By pane: the text in the field of a computer that is not sent, also while the terminal shows. */
+const drafts = new Map();
 
 export const setOnReadingToggle = (fn) => { onToggle = fn; };
 
@@ -148,7 +150,11 @@ export function showReading() {
     each.view.element.remove();
     stop(id, each);
     const pane = S.layout.panes.find((one) => one.id === id);
-    if (pane || !S.row.some((place) => place.pane === id)) { clearAttachments(id); each.view.close(); open.delete(id); }
+    if (pane || !S.row.some((place) => place.pane === id)) {
+      if (!pane) { clearAttachments(id); drafts.delete(id); }
+      each.view.close();
+      open.delete(id);
+    }
   }
   for (const pane of wanted) {
     const box = $("panes").querySelector(`.pane[data-pane="${pane.id}"]`);
@@ -234,6 +240,7 @@ function insert(text) {
 function field(pane, { view, agent }) {
   const attachments = el("div.attachments");
   const area = el("textarea", { rows: 1, placeholder: `Message to ${AGENTS[agent]}`, ariaLabel: `Message to ${AGENTS[agent]}` });
+  area.value = drafts.get(pane) ?? "";
   const resize = () => { area.style.height = "auto"; area.style.height = `${Math.min(200, area.scrollHeight + 2)}px`; };
   const submit = (now = false) => {
     if (!uploading.get(pane) && !staged.get(pane)?.length && !area.value.trim()) {
@@ -248,9 +255,11 @@ function field(pane, { view, agent }) {
     send("compose", { pane, text: whole, submit: true, now });
     view.sent(whole);
     area.value = "";
+    drafts.delete(pane);
     resize();
   };
-  area.oninput = resize;
+  area.oninput = () => { drafts.set(pane, area.value); resize(); };
+  if (area.value) requestAnimationFrame(resize);
   area.onfocus = () => { if (S.focus !== pane) go(pane); };
   area.onkeydown = (event) => {
     if (event.isComposing) return;

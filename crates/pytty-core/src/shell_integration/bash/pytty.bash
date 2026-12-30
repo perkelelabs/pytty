@@ -12,6 +12,12 @@ if [[ -n "${PYTTY_BASH_INJECT-}" ]]; then
         builtin export -n HISTFILE
         builtin unset PYTTY_BASH_UNEXPORT_HISTFILE
     fi
+    # The login shell can be bash only because the user cannot change it: a startup file then
+    # starts zsh. Point ZDOTDIR at pytty's .zshenv while these files run, so that this zsh
+    # loads the integration and puts ZDOTDIR back.
+    builtin declare _pytty_zdotdir="$PYTTY_SHELL_INTEGRATION_DIR/zsh"
+    if [[ -n "${ZDOTDIR+set}" ]]; then builtin export PYTTY_ZSH_ZDOTDIR="$ZDOTDIR"; fi
+    builtin export ZDOTDIR="$_pytty_zdotdir"
     if [[ $_pytty_inject == *login* ]]; then
         if [[ -r /etc/profile ]]; then builtin source /etc/profile; fi
         for _pytty_rc in "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
@@ -24,7 +30,15 @@ if [[ -n "${PYTTY_BASH_INJECT-}" ]]; then
         if [[ -r /etc/bash.bashrc ]]; then builtin source /etc/bash.bashrc; fi
         if [[ -r $HOME/.bashrc ]]; then builtin source "$HOME/.bashrc"; fi
     fi
-    builtin unset _pytty_inject _pytty_rc
+    # bash stays: put ZDOTDIR back, unless a startup file set its own.
+    if [[ "${ZDOTDIR-}" == "$_pytty_zdotdir" ]]; then
+        if [[ -n "${PYTTY_ZSH_ZDOTDIR+set}" ]]; then
+            ZDOTDIR="$PYTTY_ZSH_ZDOTDIR"
+        else
+            builtin unset ZDOTDIR
+        fi
+    fi
+    builtin unset _pytty_inject _pytty_rc _pytty_zdotdir PYTTY_ZSH_ZDOTDIR
 fi
 
 if [[ $- == *i* && -z "${_pytty_features-}" ]] &&

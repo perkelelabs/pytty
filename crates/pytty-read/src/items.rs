@@ -195,7 +195,32 @@ pub mod claude {
         if special(&text, at, items) || (text.is_empty() && pictures == 0) {
             return;
         }
+        let text = without_paste_marks(&text);
         items.push(json!({ "is": "me", "at": at, "text": text, "pictures": pictures }));
+    }
+
+    /// Claude Code puts `<pasted_content id="d49c">` and `</pasted_content id="d49c">` around text
+    /// that came as a paste, as a message of many lines does.
+    fn without_paste_marks(text: &str) -> String {
+        const START: &str = "<pasted_content id=\"";
+        let (mut made, mut rest) = (String::new(), text);
+        while let Some((before, after)) = rest.split_once(START) {
+            let Some((id, after)) = after.split_once("\">") else {
+                break;
+            };
+            let Some((inside, after)) = after.split_once(&format!("</pasted_content id=\"{id}\">"))
+            else {
+                break;
+            };
+            made.push_str(before);
+            made.push_str(inside.trim_matches('\n'));
+            rest = after;
+        }
+        if made.is_empty() {
+            return text.to_owned();
+        }
+        made.push_str(rest);
+        made.trim().to_owned()
     }
 
     pub fn entry(entry: &Value, items: &mut Items) {
@@ -237,7 +262,7 @@ pub mod claude {
             }
             // A message that waits while the agent works. Notices for the agent wait there too.
             Some("queue-operation") => {
-                let text = text_of(&entry["content"]);
+                let text = without_paste_marks(&text_of(&entry["content"]));
                 items.push(json!({
                     "is": "queue", "does": entry["operation"], "text": text,
                     "hidden": text.starts_with('<'),
@@ -486,6 +511,27 @@ mod tests {
             format!("{}{}{error}", item["is"].as_str().unwrap(), parts.concat())
         };
         items.iter().map(tell).collect()
+    }
+
+    #[test]
+    fn a_paste_shows_without_its_marks() {
+        let user = |text: &str| json!({ "type": "user", "message": { "content": text } });
+        let paste = "\n\n<pasted_content id=\"d49c\">\none\n\ntwo\n</pasted_content id=\"d49c\">\n";
+        let entries = [
+            user(paste),
+            user(&format!("look at{paste}and tell")),
+            // Not a whole paste: the user wrote it.
+            user("what is <pasted_content id=\"1\"> for"),
+            json!({ "type": "queue-operation", "operation": "enqueue", "content": paste }),
+        ];
+        let told = told(claude::entry, &entries);
+        let expected = [
+            "me one\n\ntwo",
+            "me look at\n\none\n\ntwo\nand tell",
+            "me what is <pasted_content id=\"1\"> for",
+            "queue one\n\ntwo",
+        ];
+        assert_eq!(told, expected);
     }
 
     #[test]
