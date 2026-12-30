@@ -880,7 +880,7 @@ each option that has no effect on your desktop.
   chosen screen and slides in, but not from an edge where another screen is.
 - **KDE Plasma, Sway, Hyprland**: the window opens at the chosen edge and slides in, but
   not from an edge where another screen is. It is
-  on every workspace. With "Screen with the Pointer" or "Screen with the Focused Window",
+  on every workspace. With "Screen with Pointer" or "Screen with Focused Window",
   the desktop chooses the screen.
 - **GNOME on Wayland**: GNOME chooses where a new window opens, on the screen with the
   pointer, so the position sets only the shape of the window: wide for Top and Bottom, tall

@@ -20,7 +20,7 @@ use pytty_core::config::{
 use pytty_core::link_programs::ProgramChoice;
 
 use super::app::with_ws;
-use super::preferences::Prefs;
+use super::preferences::{Prefs, widen_combo_row};
 use super::program_field::{self, Change, Found, ProgramField};
 
 /// A help text of more characters has a button in place of a subtitle: a subtitle of this
@@ -725,6 +725,7 @@ fn combo(field: &EntryField, labels: &[&str]) -> adw::ComboRow {
         .title(field.title)
         .use_subtitle(long_help)
         .build();
+    widen_combo_row(&row);
     row.set_model(Some(&gtk::StringList::new(labels)));
     if long_help {
         row.add_suffix(&help_button(field.help));

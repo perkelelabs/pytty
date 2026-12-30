@@ -78,6 +78,7 @@
 //! | `prefs-resize <w> <h>` | Resize the open preferences window (logical pixels) |
 //! | `prefs-value <what> <title> = <text>` | Print `<PYTTY_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the text field of the row titled `title` (a spin or entry row) shows `text` |
 //! | `prefs-cut <what>` | Print `<PYTTY_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when no shown label of the open preferences window is cut short with "..." (a drop-down value that has no space) |
+//! | `prefs-popover-shot <name>` | Save a PNG of the open popover in the preferences window as `<stem>-<name>.png` |
 //! | `menu-items <what> <submenu> = <items>` | Print `<PYTTY_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the submenu titled `submenu` of the main menu has the item labels `items` (as written in the menu model), separated by `\|`, with `-` between sections |
 //! | `main-menu-items <what> = <items>` | The same check for the main menu itself |
 //! | `main-menu <what> open\|closed` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the main menu is open (F10 opens it) or closed |
@@ -1995,6 +1996,34 @@ async fn run(win: &PyTTYWindow, script: &str, screenshot: Option<&std::path::Pat
                     .and_dynamic_cast::<gtk::Editable>()
                     .map_or_else(|_| "no text field".into(), |row| row.text().to_string());
                 check(screenshot, what, shown == want, &shown);
+            }
+            "prefs-popover-shot" => {
+                settle(win).await;
+                let Some(base) = screenshot else { continue };
+                let path = base.with_file_name(format!("{}-{arg}.png", stem(screenshot)));
+                let saved = preferences::debug_window()
+                    .and_then(|window| {
+                        find(window.upcast_ref(), &|w| {
+                            w.is_mapped() && w.is::<gtk::Popover>()
+                        })
+                    })
+                    .and_downcast::<gtk::Popover>()
+                    .map(|popover| {
+                        let paintable = gtk::WidgetPaintable::new(Some(&popover));
+                        let snapshot = gtk::Snapshot::new();
+                        let (width, height) =
+                            (f64::from(popover.width()), f64::from(popover.height()));
+                        paintable.snapshot(&snapshot, width, height);
+                        let node = snapshot.to_node().ok_or("empty snapshot")?;
+                        let renderer = popover.renderer().ok_or("popover has no renderer")?;
+                        let texture = renderer.render_texture(&node, None);
+                        texture.save_to_png(&path).map_err(|e| e.to_string())
+                    });
+                match saved {
+                    Some(Ok(())) => {}
+                    Some(Err(err)) => eprintln!("PYTTY_DEBUG_SCRIPT: {step}: {err}"),
+                    None => eprintln!("PYTTY_DEBUG_SCRIPT: {step}: no popover is open"),
+                }
             }
             "prefs-cut" => {
                 let cut = preferences::debug_window()

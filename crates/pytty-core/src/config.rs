@@ -447,8 +447,8 @@ choice! {
 choice! {
     /// Which screen the hotkey window appears on.
     pub enum HotkeyScreen {
-        Pointer => "pointer", "Screen with the Pointer";
-        Focused => "focused", "Screen with the Focused Window";
+        Pointer => "pointer", "Screen with Pointer";
+        Focused => "focused", "Screen with Focused Window";
         Primary => "primary", "Primary Screen";
     }
 }

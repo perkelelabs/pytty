@@ -406,7 +406,11 @@ page scrolls to its header, so its items can be below the visible part.
   Window, Notifications, Links, Triggers). `preferences.rs` leaves out
   `[colors]`, `[dark_colors]` and `[light_colors]` (see Appearance page), and maps each
   `OptionKind` to a row: `Bool` to `AdwSwitchRow`, `Integer`/`Float` to `AdwSpinRow`,
-  `Choice` and `ColorScheme` (from the scheme list, with palette swatches) to `AdwComboRow`,
+  `Choice` and `ColorScheme` (from the scheme list, with palette swatches) to `AdwComboRow`
+  (with custom factories in place of libadwaita's 20-character cap: closed rows keep values
+  up to 220 px unellipsized so multi-line subtitles do not crush them and ellipsize longer
+  custom names between 20 and 32 characters; popovers widen up to 48 characters with
+  tooltips for longer names),
   `Color` to a `GtkColorDialogButton`, `FontFamily` to a monospace-filtered
   `GtkFontDialogButton`, `Text` to `AdwEntryRow`, `Shortcut` (`hotkey.shortcut`) to the
   row and record dialog of the Keyboard Shortcuts page (see "Quick terminal and global
