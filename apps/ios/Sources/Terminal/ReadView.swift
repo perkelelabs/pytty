@@ -182,7 +182,11 @@ final class ReadView: UIView, WKNavigationDelegate, WKScriptMessageHandler, UITe
         spinner.startAnimating()
 
         web.scrollView.panGestureRecognizer.addTarget(self, action: #selector(scrolled))
-        bar.addGestureRecognizer(PullDownRecognizer { [weak self] in
+        bar.addGestureRecognizer(PullRecognizer(.up) { [weak self] in
+            guard let self, !field.isFirstResponder else { return }
+            _ = field.becomeFirstResponder()
+        })
+        bar.addGestureRecognizer(PullRecognizer(.down) { [weak self] in
             // A long message scrolls first.
             guard let self, field.isFirstResponder, field.contentOffset.y <= 0 else { return }
             terminal.hideKeyboard(byUser: true)
@@ -589,6 +593,9 @@ final class ReadView: UIView, WKNavigationDelegate, WKScriptMessageHandler, UITe
         case "terminal": AppModel.shared.read(false, pane: pane)
         case "write": _ = field.becomeFirstResponder()
         case "stop": terminal.press(Key.escape)
+        case "read_send_now":
+            sendNow(text)
+            core.poll()
         default:
             pytty_app_read_message(core.handle, pane, text)
             core.poll()
@@ -652,13 +659,19 @@ final class ReadView: UIView, WKNavigationDelegate, WKScriptMessageHandler, UITe
         fieldChanged()
     }
 
+    private func sendNow(_ message: String) {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        pytty_app_read_message(core.handle, pane, message)
+    }
+
     fileprivate func submit(now: Bool = false) {
         // What the keyboard still has under its line belongs to the message.
         field.unmarkText()
         let text = field.text ?? ""
         if text.isEmpty {
             if now {
-                pytty_app_read_message(core.handle, pane, "{\"t\":\"read_send_now\"}")
+                call("hurry()")
+                sendNow("{\"t\":\"read_send_now\"}")
             } else {
                 terminal.press(Key.enter)
             }
@@ -667,6 +680,7 @@ final class ReadView: UIView, WKNavigationDelegate, WKScriptMessageHandler, UITe
                 AppModel.shared.problem = "The message was not sent."
                 return
             }
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
             call("sent(text)", text)
             field.text = ""
             fieldChanged()

@@ -64,7 +64,10 @@ struct MachinesView: View {
                     #endif
                 }
                 .listSectionSpacing(.compact)
+                .refreshable { model.reconnect() }
                 .onAppear {
+                    // A computer that got its pytty a moment ago would else wait for minutes.
+                    model.reconnect()
                     // The favorites are at the top.
                     guard !model.spaces.contains(where: { $0.tabs.contains(where: \.isFavorite) }) else { return }
                     reader.scrollTo(model.activeTab.map { Row.ID.tab($0.id) }, anchor: .center)

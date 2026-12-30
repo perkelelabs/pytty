@@ -40,7 +40,9 @@ on a keyboard) finds an open tab of any machine by its title, space, machine or 
 *Undo Close*: it is the [command palette](core-api.md#command-palette) of the core. *New Agent* runs the
 command from the settings in a new tab. With *Close Keyboard After Return* in the settings, a Return without
 Control or Option closes the keyboard of iOS. A finger that pulls the row of keys, the message bar or the text above them
-down closes the keyboard too.
+down closes the keyboard too, also with a quick flick on the row. Without a keyboard, a finger that pulls up from the lower
+edge of the terminal or from the message bar opens it. iOS gives an app no touches on its own keys.
+A new terminal shows at once, before its machine answers, and what the user types meanwhile goes to it.
 
 Each space lists its tabs. A tap on the row of a space shows or hides them, and only a tap on a tab goes to a terminal. A tab with an agent has the state of the agent, what it works on, and below that the number and
 the name of the tab. With the order *Priority* (the button with the arrows, on without a choice) the tabs with an agent
@@ -97,8 +99,8 @@ settings is the name of the device.
   loopback, sends each connection through `tyttyy` to the machine, and shows the page in the app: behind Safari, iOS would
   stop the app and the port with it. *Open in Safari* is in the page for the rest.
 - When the network changes (Wi-Fi, mobile), the app tells the library, which iOS does not do. The connections stay.
-- iOS ends the sockets of an app that sleeps. After more than a minute the app ends all connections when it wakes, and the
-  core connects again.
+- iOS ends the sockets of an app that sleeps. After more than 15 s the app ends the connections that it had when it
+  wakes, after it made new sockets, and the core connects again.
 
 The app and the Tailscale in the Linux (below) are two devices.
 

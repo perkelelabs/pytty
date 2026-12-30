@@ -32,6 +32,13 @@ final class AppModel {
     var asksMove: TabMove?
     /// The title and the machine of a tab on its way.
     private(set) var moving: (title: String, machine: String)?
+    /// A new terminal that the screen shows before its machine answers.
+    struct Opening {
+        let machine: String
+        let name: String
+        fileprivate var typed: [(TerminalView) -> Void] = []
+    }
+    private(set) var opening: Opening?
     /// A new terminal waits for the Linux in the app.
     private(set) var isWaitingForLinux = false
     /// Brief foreground-resume indicator while stale remote connections recover.
@@ -69,7 +76,7 @@ final class AppModel {
     @ObservationIgnored private var core: Core?
     @ObservationIgnored private var window: UInt64 = 0
     @ObservationIgnored private var views: [UInt64: TerminalView] = [:]
-    @ObservationIgnored private var opening: Task<Void, Never>?
+    @ObservationIgnored private var openingTask: Task<Void, Never>?
     @ObservationIgnored private let notificationDelegate = NotificationDelegate()
     /// The spaces and the agents of the core as `refresh` saw them last.
     @ObservationIgnored private var revision: (UInt64, UInt64) = (0, 0)
@@ -153,13 +160,42 @@ final class AppModel {
     func newTab(on machine: String, in space: Core.Space? = nil, agent: Bool = false) {
         // The one before can wait for Linux, which can take long.
         stopWaiting()
-        opening = Task { await openTab(on: machine, in: space, agent: agent) }
+        openingTask = Task {
+            await showOpening(on: machine)
+            guard !Task.isCancelled else { return }
+            await openTab(on: machine, in: space, agent: agent)
+            if !Task.isCancelled { opened() }
+        }
+    }
+
+    /// The core waits for the machine: the screen comes first.
+    private func showOpening(on machine: String) async {
+        opening = Opening(machine: machine, name: machines.first { $0.id == machine }?.name ?? machine)
+        // The field of a conversation would take what is for the new terminal.
+        if let view = activeTab.flatMap({ views[$0.pane] }), view.isReading { view.hideKeyboard() }
+        try? await Task.sleep(for: .milliseconds(30))
+    }
+
+    /// The terminal is there, or does not come. What the user typed meanwhile goes to it.
+    private func opened(_ isThere: Bool = true) {
+        let typed = opening?.typed ?? []
+        opening = nil
+        guard isThere, let pane = activeTab?.pane, let view = self.view(for: pane) else { return }
+        typed.forEach { $0(view) }
+    }
+
+    /// Keeps a key for the terminal that opens. False when none does.
+    func typeAhead(_ key: @escaping (TerminalView) -> Void) -> Bool {
+        guard opening != nil else { return false }
+        opening?.typed.append(key)
+        return true
     }
 
     /// The user goes to another terminal. Linux starts all the same.
     private func stopWaiting() {
         returning = nil
-        opening?.cancel()
+        openingTask?.cancel()
+        opening = nil
         isWaitingForLinux = false
     }
 
@@ -175,8 +211,10 @@ final class AppModel {
             }
         }
         #endif
-        // The first connection to another computer.
-        for _ in 0..<100 where machines.first(where: { $0.id == machine })?.link == PY_TTY_MACHINE_LINK_CONNECTING {
+        // The first connection to another computer, or one that ended while the phone slept.
+        if link(of: machine) == PY_TTY_MACHINE_LINK_OFFLINE { reconnect() }
+        for _ in 0..<100 where [PY_TTY_MACHINE_LINK_CONNECTING, PY_TTY_MACHINE_LINK_OFFLINE].contains(link(of: machine)) {
+            if Task.isCancelled { return }
             try? await Task.sleep(for: .milliseconds(100))
         }
         #if PYTTY_VM
@@ -196,10 +234,13 @@ final class AppModel {
             try? await Task.sleep(for: .milliseconds(200))
         }
         isWaitingForLinux = false
+        opened(false)
         let row = machines.first { $0.id == machine }
         let refuses = row?.link == PY_TTY_MACHINE_LINK_REFUSED
         problem = "\(row?.name ?? machine) \(refuses ? "refused the connection" : "does not answer")"
     }
+
+    private func link(of machine: String) -> PyTTYMachineLink? { machines.first { $0.id == machine }?.link }
 
     private func open(on machine: String, in space: Core.Space?) -> Bool {
         guard let core else { return false }
@@ -222,8 +263,15 @@ final class AppModel {
 
     func newSpace(on machine: String) {
         guard let core, let space = spaces.first(where: { $0.machine == machine }) else { return newTab(on: machine) }
-        core.perform("new_space", pane: pytty_app_space_pane(core.handle, space.id))
-        core.poll()
+        stopWaiting()
+        openingTask = Task {
+            await showOpening(on: machine)
+            guard !Task.isCancelled else { return }
+            let isThere = core.perform("new_space", pane: pytty_app_space_pane(core.handle, space.id))
+            needsRefresh = true
+            core.poll()
+            opened(isThere)
+        }
     }
 
     /// The space of the machine that showed last, or a first terminal there.
