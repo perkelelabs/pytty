@@ -5,7 +5,7 @@
 //! and text decorations.
 
 mod collection;
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(not(any(target_vendor = "apple", windows)))]
 mod colr;
 mod config;
 mod face;
@@ -335,7 +335,7 @@ mod tests {
     #[test]
     fn postscript_names_name_installed_families() {
         assert_eq!(family_for_postscript_name("NoSuchFont-Regular"), None);
-        let (name, family) = if cfg!(target_os = "macos") {
+        let (name, family) = if cfg!(target_vendor = "apple") {
             ("Menlo-Bold", "Menlo")
         } else if cfg!(windows) {
             ("Consolas-Bold", "Consolas")
@@ -346,7 +346,7 @@ mod tests {
         if !under_wine() {
             assert_eq!(family_for_postscript_name(name).as_deref(), Some(family));
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         for name in ["SFMono-Regular", ".SFNSMono-BoldItalic"] {
             assert_eq!(
                 family_for_postscript_name(name).as_deref(),

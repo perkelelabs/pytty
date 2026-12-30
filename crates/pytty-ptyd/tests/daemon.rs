@@ -147,6 +147,15 @@ impl Shell {
             .unwrap();
     }
 
+    /// Replace the shell with a program that `SIGHUP` always ends; the process id stays.
+    /// An interactive bash 5.3 can lose a `SIGHUP` that comes just after its prompt, and
+    /// the wait for its end would then never return.
+    fn become_plain_program(&mut self) {
+        // The quotes keep the echo of the command line from matching.
+        self.run("exec /bin/sh -c 'echo pl\"\"ain; exec sleep 600'");
+        self.output.wait_for("plain");
+    }
+
     /// The process id the shell itself reports, after it returns to its `$ ` prompt.
     /// Waiting for the prompt ensures bash 5.3 has entered readline before a test sends
     /// `SIGHUP` (a `SIGHUP` arriving between a command's output and prompt setup can be
@@ -202,7 +211,8 @@ fn a_session_survives_its_client_and_keeps_what_it_wrote_meanwhile() {
         go.display(),
         done.display()
     ));
-    shell.output.wait_for("done"); // the command line's echo: the shell has it
+    // The echo of the command line, not its end, which can wrap: the shell has it.
+    shell.output.wait_for("meanwhile-$word");
 
     // Leave as the app does on quit: stop reading, snapshot, detach, disconnect.
     shell.child.stop_reading();
@@ -250,7 +260,8 @@ fn a_session_survives_its_client_and_keeps_what_it_wrote_meanwhile() {
     );
     assert_eq!(shell.reported_pid(), pid);
 
-    // Closing the pane: the hang-up ends the shell.
+    // Closing the pane: the hang-up ends the program.
+    shell.become_plain_program();
     shell.child.hangup().unwrap();
     assert_eq!(shell.child.wait().unwrap().signal, Some(libc::SIGHUP));
     assert!(!alive(pid));
@@ -292,6 +303,7 @@ fn a_crash_leaves_sessions_running_and_a_goodbye_ends_them() {
     let mut shell = Shell::of(attached.pty);
     assert_eq!(shell.reported_pid(), pid);
 
+    shell.become_plain_program();
     daemon.end_sessions().unwrap();
     assert_eq!(shell.child.wait().unwrap().signal, Some(libc::SIGHUP));
     drop(shell);
@@ -513,7 +525,8 @@ fn buffered_output_after_the_report_wins() {
         go.display(),
         done.display()
     ));
-    shell.output.wait_for("done"); // the command line's echo: the shell has it
+    // The echo of the command line, not its end, which can wrap: the shell has it.
+    shell.output.wait_for("left-%s");
     crash(shell, daemon);
     std::fs::write(&go, "meanwhile\n").unwrap();
     assert_eq!(std::fs::read_to_string(&done).unwrap(), "x\n");
@@ -859,7 +872,7 @@ fn a_daemon_replaces_itself_and_keeps_its_sessions() {
     let (go, done) = (dir.fifo("go"), dir.fifo("done"));
     let daemon = dir.connect();
     let daemon_pid = daemon.pid();
-    assert_eq!(daemon.protocol(), (1, 10));
+    assert_eq!(daemon.protocol(), (1, 11));
     #[cfg(target_os = "linux")]
     let cgroup = std::fs::read_to_string(format!("/proc/{daemon_pid}/cgroup")).unwrap();
     let mut shell = Shell::spawn(&daemon);
@@ -919,6 +932,7 @@ fn a_daemon_replaces_itself_and_keeps_its_sessions() {
     );
     let mut shell = Shell::of(attached.pty);
     assert_eq!(shell.reported_pid(), pid);
+    shell.become_plain_program();
     daemon.end_sessions().unwrap();
     assert_eq!(shell.child.wait().unwrap().signal, Some(libc::SIGHUP));
 }

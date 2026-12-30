@@ -59,9 +59,9 @@ Rules:
 | `windows()` | Open window ids. |
 | `snapshot(window) -> WindowSnapshot` | The window as plain data (below): the tabs that it shows, which are the tabs of its active space. |
 | `spaces(window) -> WindowSpaces` | All spaces of the window with their tabs as plain data (below), also the tabs that the window does not show. The palette, the activity list and scripting read it. Each window has one space until `new_space` makes a second one (ADR 0030). |
-| `set_shows_spaces(shows)`, `shows_spaces() -> bool` | The frontend shows the spaces of a window: it has a control that selects a space. Call it one time at start, before a restore. Without it, each window has one space, because the tabs of a space that is not on screen would have no tab button: the space actions are not available (`Unavailable::NoSpaces`), `lookup_key` finds no shortcut of a space action (the key goes to the program), `palette_items`, `shortcuts` and `search_shortcuts` do not list the space actions, and a restore puts all tabs of a window into one space. The C ABI has `pytty_app_set_shows_spaces`. The Linux and macOS frontends call it; Windows does not yet. |
-| `set_shows_machines(shows)`, `shows_machines() -> bool` | The frontend shows the machines above the spaces (ADR 0037). Call it one time at start, after `set_shows_spaces` and before a restore. It connects to the `[[hosts]]` and keeps the connections. Without it all spaces are spaces of this computer, `machines` is empty, and the machine actions are not in the lists of actions. |
-| `machines(window) -> Vec<MachineRow { machine, name, active, link, state }>` | The machines list: this computer (`machine` is `None`, `name` its host name), the `[[hosts]]` in their order, then other machines that have a space. `link` is `Here`, `Connected`, `Connecting` or `Offline`; `state` is the most urgent `space_state`. Empty with no other machine and in the hotkey window. Read it again when `agent_panes_revision` changes. |
+| `set_shows_spaces(shows)`, `shows_spaces() -> bool` | The frontend shows the spaces of a window: it has a control that selects a space. Call it one time at start, before a restore. Without it, each window has one space, because the tabs of a space that is not on screen would have no tab button: the space actions are not available (`Unavailable::NoSpaces`), `lookup_key` finds no shortcut of a space action (the key goes to the program), `palette_items`, `shortcuts` and `search_shortcuts` do not list the space actions, and a restore puts all tabs of a window into one space. The C ABI has `pytty_app_set_shows_spaces`. The Linux, macOS and Windows frontends call it. |
+| `set_shows_machines(shows)`, `shows_machines() -> bool` | The frontend shows the machines above the spaces (ADR 0037). Call it one time at start, after `set_shows_spaces` and before a restore. It connects to the `[[hosts]]` and keeps the connections. A restore then gives each tab a space of its machine, also from a file of a frontend that showed no machines: a space with tabs of several machines becomes one space for each. Without it all spaces are spaces of this computer, `machines` is empty, and the machine actions are not in the lists of actions. |
+| `machines(window) -> Vec<MachineRow { machine, name, active, link, state }>` | The machines list: this computer (`machine` is `None`, `name` its host name), the `[[hosts]]` in their order, then other machines that have a space. `link` is `Here`, `Connected`, `Connecting`, `Offline` (no answer) or `Refused` (the machine is there, but nothing listens or it closed the connection at once; only the transport `tcp` can tell); `state` is the most urgent `space_state`. Empty with no other machine and in the hotkey window. Read it again when `agent_panes_revision` changes. |
 | `select_machine(window, Option<&str>) -> Result<bool>` | A click on a machine: shows the space of it that the window showed last, or makes one. An error, with the event `MachineUnreachable { window, machine }`, when it needs a new tab and the machine does not answer. |
 | `new_space(pane, &SpawnOptions, name) -> Result<Option<OpenedTab { space, tab, pane }>>` | The `new_space` action with a result: a new space after the other spaces of the window of `pane`, on screen. Its one tab is the tab that `new_tab` makes (profile, `window.new_tab_split`), in the directory of `pane` when the options have none. From a pane of tmux it is a tab of pytty. `name` is the name of the user; `None` or an empty name follows the directory. `None` when the frontend does not show spaces, in the hotkey window, and when `pane` is gone. |
 | `new_tab(pane, space: Option<SpaceId>, &SpawnOptions) -> Result<Option<OpenedTab>>` | A new tab at the end of `space` (default: the space of `pane`), in the directory of `pane` when the options have none. The tab becomes the active tab of its space, and the window shows the same space as before. `None` when `pane` or `space` is gone, and when `pane` shows tmux and no `space` is given (tmux makes the tab later). With a `space`, the tab is always a tab of pytty. |
@@ -73,12 +73,12 @@ Rules:
 | `space_showing(pane) -> Option<SpaceId>`, `tab_showing(pane) -> Option<TabId>`, `space_pane(space) -> Option<PaneId>`, `window_of_space(space) -> Option<WindowId>` | Lookups in all spaces: the space and the tab that show a pane (for a pinned pane: the ones on screen), the pane that gets the focus when a space shows (`activate_pane` with it shows the space and raises the window), and the window of a space. |
 | `panes_of_space(space) -> Vec<PaneId>` | The panes of all tabs of a space, tab by tab, without the pinned panes: they show in each tab, but they are in no tab. The status of a space in a sidebar uses these panes, as the indicator of a tab uses the panes of the tab. Empty when the space is gone. |
 | `move_tab_to_machine(tab, window, Option<&str>, Option<SpaceId>) -> bool` | A drop of a tab on a machine (ADR 0038): moves it to a space of that machine in `window`: the given one, else the one with the name of its space (a new one when there is none). It takes some seconds. The event `TabMove { window, tab, title, machine, state }` says `Started`, then `Done { space }` or `Failed(reason)`. The space on screen stays |
-| `move_tab_to_machine_unavailable(tab, window, Option<&str>) -> Option<Unavailable>` | Why it cannot: `SameMachine`, `NoMoveCommand` (a program runs, and the `[[hosts]]` entry has no `move_command`), `Moving`, `TmuxTab`, `NoMachines`, `HotkeyWindow`, `NotNow` |
+| `move_tab_to_machine_unavailable(tab, window, Option<&str>) -> Option<Unavailable>` | Why it cannot: `SameMachine`, `NoMoveCommand` (a program runs, and neither the `[[hosts]]` entry nor another member of the cluster has a move command), `Moving`, `TmuxTab`, `NoMachines`, `HotkeyWindow`, `NotNow` |
 | `move_tab_to_machine_question(tab, Option<&str>) -> Option<String>` | Ask the user this before the move: an agent works, or a program is not an agent. `None`: no question, also without `window.confirm_close` |
 | `space_name(window, space) -> Option<String>` | The name of a space for people (`SpaceSnapshot::name` has the same text): the name that the user gave (`custom_name`); else the name of the git repository of the directory of the space; else the name of that directory (`~` for the home folder); else `Space N`. The directory of a space is that of the focused pane of its first tab in the order of the user (not the attention order): the directory that the shell reported (OSC 7), else the one that the pane started in. The repository is the nearest directory, of that directory and its 9 parents, that has `.git`; a git worktree (`.git` is a file) gives the name of its own directory. The search ends before the home folder: a home folder that is a repository (dotfiles) does not give its name to the directories in it. The search runs on a thread through `pytty_pty::path_kind` (ADR 0021), the core keeps each answer and asks again when a read finds it older than 30 seconds. Until the first answer the name is the answer of the nearest parent directory that has one (so a `cd` in a repository keeps the name), else that of the directory. An answer that changes a name of a window with two or more spaces changes `spaces_revision()`; nothing shows the name of the one space of a window. A directory on another machine gives its last path component, with no search. |
 | `sidebar_shown(window) -> bool` | Whether the window shows its sidebar (the list of its spaces): while [navigation mode](#navigation-mode) is on in the window, else the override of the `toggle_sidebar` action when the user set one, else what `[sidebar] show` says (`auto`: two or more spaces; `always`: also one space). Always `false` in the hotkey window and while the frontend does not show spaces. The session file keeps the override (`sidebar` of a window). `new_space` clears an override that hides the sidebar, so the new space shows in the sidebar; an override that shows it stays. A change of `[sidebar] show` clears each window's override and sends `LayoutChanged`. The `toggle_sidebar` action sends `LayoutChanged`, and its `ActionInfo::checked` is this value without navigation mode. |
-| `sidebar_width(window) -> u32`, `set_sidebar_width(window, width) -> bool` | The width of the sidebar of a window in logical pixels (macOS: points). A new window has `[sidebar] width` (default `SIDEBAR_WIDTH`, 200). The frontend calls `set_sidebar_width` when the user drags the edge of the sidebar; the core puts the width in the limits `SIDEBAR_WIDTH_MIN` (140: a row still shows its icon, its number and some letters of its name) and `SIDEBAR_WIDTH_MAX` (960: wide windows can show long titles while leaving room for panes), so read `sidebar_width` for the width to show. A frontend can show a narrower sidebar in a narrow window and keep the width of the core (Linux leaves the panes 240 px). `false` when the width did not change. Dragging back to `[sidebar] width` clears the per-window override; the session file keeps `sidebar_width` when it differs from `[sidebar] width`. A change of `[sidebar] width` clears each window's override and sends `LayoutChanged`. The C ABI has `pytty_app_sidebar_width` and `pytty_app_set_sidebar_width`. The Linux and macOS frontends use them (macOS also leaves the panes 240 pt); Windows does not yet. |
-| `sidebar_look() -> SidebarLook` | The colours and the font of the sidebar, so that it looks like a part of the terminal. The sidebar looks like a new pane with no profile of its own: the colours come from `Config::theme(appearance, None)`, so they follow the colour scheme of the appearance and the colours of `default_profile`. The font is `[font]`, not the font of `default_profile`, and the zoom of a window does not change it. The colours: `background`, `foreground`, `dim` (text of less importance: the colour of faint text in the terminal, the foreground mixed half into the background), `selected` (the background of a selected row: the selection colour of the scheme, else the foreground mixed 20 % into the background), `selected_foreground` (the text of a selected row: the selection text colour of the scheme, else the foreground), and one colour for each `AgentPaneState` (`state_color(state)`): `blocked` and `error` are palette colour 1 (red), `done` is palette colour 3 (yellow), `working` is the foreground, `idle` is palette colour 12 (bright blue) mixed half with the foreground (a blue-grey) and `unknown` is `dim`. Each state colour and `dim` have a contrast ratio of at least `STATE_CONTRAST` (3:1) with `background`: a colour with less moves toward the foreground until it has 3:1 (`Rgb::ensure_contrast_toward`). When the foreground itself has less than 3:1, the colour moves toward black or white (`Rgb::ensure_contrast`). A light scheme thus gives a dark `working` colour. `font_family` is `[font] family` (`None`: the monospace font of the platform) and `font_size` is `[font] size`. It sends no event: read it again at `ConfigReloaded` and after `set_appearance`. The C ABI has `pytty_app_sidebar_look(app)`, which returns a `PyTTYSidebarLook` with the colours as 0xRRGGBB and the font size, `pytty_app_sidebar_font_family(app)`, which returns the family as an owned string (NULL: the monospace font of the platform; free it with `pytty_string_free`), and `pytty_app_sidebar_font_files(app, callback, userdata)`, which yields resolved `[font] files` paths. The Linux and macOS frontends use it; Windows does not yet. |
+| `sidebar_width(window) -> u32`, `set_sidebar_width(window, width) -> bool` | The width of the sidebar of a window in logical pixels (macOS: points). A new window has `[sidebar] width` (default `SIDEBAR_WIDTH`, 200). The frontend calls `set_sidebar_width` when the user drags the edge of the sidebar; the core puts the width in the limits `SIDEBAR_WIDTH_MIN` (140: a row still shows its icon, its number and some letters of its name) and `SIDEBAR_WIDTH_MAX` (960: wide windows can show long titles while leaving room for panes), so read `sidebar_width` for the width to show. A frontend can show a narrower sidebar in a narrow window and keep the width of the core (Linux leaves the panes 240 px). `false` when the width did not change. Dragging back to `[sidebar] width` clears the per-window override; the session file keeps `sidebar_width` when it differs from `[sidebar] width`. A change of `[sidebar] width` clears each window's override and sends `LayoutChanged`. The C ABI has `pytty_app_sidebar_width` and `pytty_app_set_sidebar_width`. The Linux, macOS and Windows frontends use them (macOS also leaves the panes 240 pt, and Windows 240 DIP). |
+| `sidebar_look() -> SidebarLook` | The colours and the font of the sidebar, so that it looks like a part of the terminal. The sidebar looks like a new pane with no profile of its own: the colours come from `Config::theme(appearance, None)`, so they follow the colour scheme of the appearance and the colours of `default_profile`. The font is `[font]`, not the font of `default_profile`, and the zoom of a window does not change it. The colours: `background`, `foreground`, `dim` (text of less importance: the colour of faint text in the terminal, the foreground mixed half into the background), `selected` (the background of a selected row: the selection colour of the scheme, else the foreground mixed 20 % into the background), `selected_foreground` (the text of a selected row: the selection text colour of the scheme, else the foreground), and one colour for each `AgentPaneState` (`state_color(state)`): `blocked` and `error` are palette colour 1 (red), `done` is palette colour 3 (yellow), `working` is the foreground, `idle` is palette colour 12 (bright blue) mixed half with the foreground (a blue-grey) and `unknown` is `dim`. Each state colour and `dim` have a contrast ratio of at least `STATE_CONTRAST` (3:1) with `background`: a colour with less moves toward the foreground until it has 3:1 (`Rgb::ensure_contrast_toward`). When the foreground itself has less than 3:1, the colour moves toward black or white (`Rgb::ensure_contrast`). A light scheme thus gives a dark `working` colour. `font_family` is `[font] family` (`None`: the monospace font of the platform) and `font_size` is `[font] size`. It sends no event: read it again at `ConfigReloaded` and after `set_appearance`. The C ABI has `pytty_app_sidebar_look(app)`, which returns a `PyTTYSidebarLook` with the colours as 0xRRGGBB and the font size, `pytty_app_sidebar_font_family(app)`, which returns the family as an owned string (NULL: the monospace font of the platform; free it with `pytty_string_free`), and `pytty_app_sidebar_font_files(app, callback, userdata)`, which yields resolved `[font] files` paths. The Linux, macOS and Windows frontends use it. |
 | `sidebar_split(window) -> Option<u32>`, `set_sidebar_split(window, share) -> bool` | The place of the divider between the spaces list and the agents list of the sidebar of a window: the share of the spaces list in the height of the sidebar, in parts of 1000. `None` until the user drags the divider: then the frontend puts the divider below the last row of the spaces list, with some empty room between them, so that a short list does not look cramped (Linux: five rows of the spaces list, less when the agents list needs the room for its heading and two rows). The frontend calls `set_sidebar_split` when the user drags the divider; the core puts the share in the limits `SIDEBAR_SPLIT_MIN` (100) and `SIDEBAR_SPLIT_MAX` (900), so read `sidebar_split` for the place to show. `None` puts the divider back to its place with no drag. `false` when the share did not change. Each window has its own divider; a new window has none. It is state of the window, not a setting: the session file keeps it (`sidebar_split` of a window, only when it is set). It sends no event. The C ABI has `pytty_app_sidebar_split` and `pytty_app_set_sidebar_split`, with 0 for none. The Linux and macOS frontends use them; Windows does not yet. |
 | `spaces_revision() -> u64` | A number that changes each time the list of the spaces of a window can change: a layout change (a space opens, closes, moves, shows or gets a name, and each change of its tabs and panes), a new directory of a pane (the name of a space follows it, and a `cd` sends no layout event), and the answer of a repository search. While a list of spaces shows, read `spaces(window)` again when the number is different after `poll_events` and the handling of its events, as for `activity_revision()`. The read does not wait for the PTY. |
 | `layout_rects(tab, area, gap, strip) -> LayoutRects` | Pane and divider rectangles for a tab inside `area` (any unit), `gap` between panes and `strip` units for sibling panes collapsed by zoom. Zoomed tabs keep the panes outside the zoom root as thin strips (`PaneRect::collapsed = Some(axis)`) with non-draggable dividers (`DividerRect::draggable = false`); a split zoom root keeps its own layout and draggable dividers. The window's pinned subtree and all its dividers are part of every tab, zoomed or not. |
@@ -89,9 +89,12 @@ Rules:
 | `select_tab(window, tab)` | Select a tab (e.g. its tab button was clicked). A tab of another space shows with its space. |
 | `set_tab_dragging(window, dragging)` | Hold automatic ordering during a native tab drag. Report the drop before clearing the hold, including when the tab crosses windows. Clear it on cancellation too. |
 | `move_tab_to(tab, Some(window) or None, index) -> Option<WindowId>` | Tab drag-reorder (same window), drag between windows, drag-out / "Move Tab to New Window" (`None` creates a window), "Merge All Windows" (move each tab). `index` is clamped; the moved tab keeps its panes, splits and title. It becomes active except for moves within an attention-ordered window, which preserve selection. Emits `LayoutChanged` for both windows, `WindowOpened` for a new window and `WindowClosed` when the source lost its last tab. Returns the destination, `None` for an unknown tab or window. |
+| `set_tab_favorite(tab, bool)`, `is_tab_favorite(tab)` | The mark of a favorite, on all computers of the cluster and after a restart; also `favorite` of `TabSnapshot` and `AgentPaneRow`. The palette has the favorites first among its tabs |
 | `set_tab_title(tab, Some(title))` | User-set tab title; `None` follows the focused pane again (its directory basename first, then its terminal title, e.g. `pytty: agy`). `tab_custom_title(tab)` reads the user-set title (`None` when automatic). |
 | `set_pane_reported_title(pane, Some(title))` | Per-pane dynamic title reported via IPC (`set-pane-title`), delegating to `Session::set_reported_title`; overrides the VT OSC title in `pane_title`, automatic tab titles, and the agents list until cleared (`None`), superseded by an OSC title, prompt mark, reset, or program exit. |
 | `move_pane(pane, target, dir) -> bool` | A pane dragged by its title bar and dropped on `target`: it moves to the `dir` side of `target`, sharing its space. `PaneRect::drop_side(x, y)` turns the pointer position into `dir` (the nearest side). Works across tabs and windows (`LayoutChanged` for both, `WindowClosed` for a window left empty); a tab left empty closes. A pinned pane moved this way is unpinned; `false` for the same pane, a pinned target and panes of a tmux client. |
+| `merge_tab(tab, target, dir) -> bool`, `can_merge_tab(tab, target) -> bool` | A tab becomes a split of another tab: all its panes move to the `dir` side of the pane `target` and keep their splits, the tab of `target` shows, and `tab` closes (also a space or a window left empty). `false` for a pane of the same tab, a pinned target, tmux, another machine, and a tab that moves to another machine. A drop target reads `can_merge_tab` first. |
+| `file_link(pane, cell) -> Option<FileLink>`, `run_file_link(pane, &link)`, `edit_file_link(pane, &link)` | The context menu of a file in a terminal, without the rules of `[[links.open]]`. `FileLink::run` is the command that runs the file: itself when the user can execute it, `bash` for another `.sh` or `.bash` file, else `None`. It runs in a split pane below that stays. The editor is `links.editor`, else `Event::OpenFile` for the default application. |
 | `set_split_ratio(split, ratio)` | Divider drag. `DividerRect::ratio_at(x, y)` converts a pointer position. Clamped to 0.05..0.95. |
 | `set_window_focused(window, focused)` | Forward native window focus (focus reports, hollow cursor). |
 | `close_pane(pane)`, `close_window(window)` | Close and hang up; emptied tabs and windows close too (`WindowClosed`). These never ask; the `close_*` actions and `quit` do (below). |
@@ -117,7 +120,7 @@ Rules:
 ```rust
 struct WindowSnapshot { id: WindowId, active_tab: usize, font_size: f32, pinned: Vec<PaneId>, tabs: Vec<TabSnapshot> }
 struct WindowSpaces { id: WindowId, active_space: usize, spaces: Vec<SpaceSnapshot> }
-struct SpaceSnapshot { id: SpaceId, machine: Option<String>, number: usize, name: String, custom_name: Option<String>, active_tab: usize, tabs: Vec<TabSnapshot> }
+struct SpaceSnapshot { id: SpaceId, machine: Option<String>, number: usize, name: String, custom_name: Option<String>, icon: Option<Arc<ProjectIcon>>, active_tab: usize, tabs: Vec<TabSnapshot> }
 struct TabSnapshot { id: TabId, title: String, focused: PaneId, zoomed: bool, zoomed_pane: Option<PaneId>, zoomed_split: Option<SplitId>, title_bars: bool, nodes: Vec<LayoutNode> }
 struct LayoutNode { parent: Option<u32>, kind: LayoutNodeKind }
 enum LayoutNodeKind {
@@ -125,6 +128,15 @@ enum LayoutNodeKind {
     Split { id: SplitId, axis: Axis, ratio: f32, first: u32, second: u32 },
 }
 ```
+
+`SpaceSnapshot::icon` is the favicon of the project of the space (`ProjectIcon::Svg`, the file,
+or `ProjectIcon::Pixels`, at most 64 by 64), when all its tabs are in one git repository that has
+one; a space of two projects or of another machine has none. A thread searches `favicon.svg`,
+`.png` and `.ico`, `icon.svg` and `.png` and `apple-touch-icon.png` in the repository and in
+the usual folders of web projects (`public`, `static`, `src/app`, `apps/*/public`...), 4 levels
+deep at most; the nearest one wins. The core keeps the answer for 5 minutes, and another icon
+changes `spaces_revision()`. The core decodes the pixels; an SVG file has the content that the
+repository gives it. Only a frontend with `set_shows_spaces(true)` gets icons.
 
 `nodes` is the split tree in pre-order: `nodes[0]` is the root, every split is followed by
 its first subtree, then its second; `first`/`second`/`parent` are indices into `nodes`.
@@ -139,6 +151,11 @@ root keeps its own layout, and every subtree outside it collapses to thin strips
 be a pinned pane); it is the zoom root when `zoomed_split` is `None`. `zoomed_split` is the
 split that is the zoom root. The C form (`PyTTYTabSnapshot`) has the same fields, with 0
 for none.
+
+The C ABI gives the machines as `pytty_app_set_shows_machines`, `pytty_app_machines(app, window,
+callback, userdata)`, `pytty_app_select_machine(app, window, machine)` (NULL: this computer) and
+the event `PYTTY_EVENT_KIND_MACHINE_UNREACHABLE` (`text` is the machine). It has no call yet that
+moves a tab to another machine.
 
 The C ABI (`crates/pytty-ffi/src/spaces.rs`) gives the spaces as `pytty_app_spaces(app,
 window)` (a `PyTTYWindowSpaces`, free with `pytty_spaces_free`; each `PyTTYSpaceSnapshot`
@@ -178,6 +195,44 @@ strip (a horizontal bar or a rotated vertical strip) that expands into zoom when
 While dragging, the pane under the pointer highlights the half the pane would take
 (`PaneRect::drop_side`); the drop calls `move_pane`. A change of the option emits
 `LayoutChanged`.
+
+### Views and shared spaces
+
+By default each window has its own spaces. From the first `open_view` on, or with `[cluster]`, all windows
+except the hotkey window show one set of spaces. Each keeps its own active space, tab, focus and zoom,
+and gets `LayoutChanged` when the set changes. The ids of panes, tabs, spaces and splits are the same in all.
+
+| Call | Does |
+|---|---|
+| `open_view() -> Result<WindowId>` | A view for a browser. All calls with a `WindowId` work with it. It is not in `windows()`, is not saved and has no `WindowOpened`. It starts a terminal only when there is no tab at all. |
+| `close_view(view)`, `is_view(window) -> bool` | The browser went away. No program ends. When the last tab closes, a view gets `WindowClosed` like a window. |
+| `use_view(view)` | The user types or clicks there: call it before the input. What is said of a pane, tab or space alone acts there now, and its terminals get its sizes. `set_window_focused(view, true)` does the same. |
+| `current_view() -> Option<WindowId>` | The one that the user used last. `None` when the windows have spaces of their own. |
+| `set_view_size(view, pane, size)` | The room for `pane` in `view`. The session gets it while `view` is the last used one that shows the pane, else when it becomes that. A native window can go on to call `Session::resize`. |
+| `set_windows_unseen()` | For a frontend without a screen (`pytty-headless`): its window keeps the tabs but gives no terminal a size. |
+
+### Several pyttys
+
+With `[cluster]` the shared set is that of all pyttys of the user ([cluster.md](cluster.md)). It starts at the end
+of `restore_on_launch`, or when the setting changes, and then needs only `poll_events`. Tabs come and go
+with `LayoutChanged` and never take the focus.
+
+| Call | Does |
+|---|---|
+| `cluster_members() -> Vec<ClusterMember { name, address, connected }>` | The others. |
+| `cluster_problem() -> Option<String>` | Why it does not work here, for people. |
+| `cluster::owner(&Config) -> io::Result<String>` | Whose devices can connect. It asks Tailscale, so not on the UI thread. |
+| `cluster::Tailscale::admit_address(ip, owner)` | Whether the device with this address can use this computer. |
+
+An app that is a device of the tailnet itself (iPhone) also has these. Without a window at launch it gets
+`WindowOpened` when the first tabs come. After the user closed the last window, `open_window` shows the
+shared tabs again.
+
+| Call | Does |
+|---|---|
+| `set_cluster_setup(ClusterSetup { listen, gate, dial, dir })` | How it reaches the others; before the restore. `Gate` says who gets in. |
+| `set_cluster_found(name, address, peers)` | What it finds out later. |
+| `cluster_accept(stream, address)` | A connection that it accepted and checked. |
 
 ### Pinned pane
 
@@ -230,7 +285,7 @@ gives the size the frontend gave. New panes start with an estimate (the source p
 | `key(pane, &KeyEvent) -> bool` | Shortcut lookup first: a bound key performs its action (and its release is swallowed too), on key repeats only when the action repeats ([Held shortcuts](#held-shortcuts)); anything else is encoded for the terminal (kitty keyboard protocol, cursor/keypad modes, Option-as-Alt). A key press or repeat that sends bytes to the program scrolls to the bottom and clears the selection. A modifier key alone and a key release do not clear the selection. Also typed into the rest of the pane's [broadcast group](#broadcast-input). In [copy mode](#copy-mode) keys move its cursor instead. In [navigation mode](#navigation-mode) a key sequence that waits gets its second key first, then the mode gets its keys; another key goes to the shortcuts, and without a shortcut it does nothing. |
 | `lookup_key(&KeyEvent) -> Option<Action>` | Just the lookup of a shortcut of one chord. A shortcut of a space action is not found while the frontend does not show spaces (`set_shows_spaces`), so `key` sends the key to the program and `key_is_bound` is false. The action stays in the list of `actions` (for a menu), but not in `shortcuts`. In the hotkey window, which has one space, `key` and `key_held` also do not use a shortcut of a space action, and the program gets the key. `lookup_key` and `key_is_bound` get no pane and do not know this: after `key_is_bound`, give the key to `key` and use what it returns. |
 | `key_is_bound(&KeyEvent) -> bool` | Whether a key press goes to `key` before the input method: it has a shortcut, it starts a [key sequence](#key-sequences), a key sequence waits for it, it repeats the held second key of a sequence, [navigation mode](#navigation-mode) is on, or it is the held key that ended navigation mode. |
-| `held_key() -> Option<KeyCode>`, `held_key_released(code)` | The key that the core holds until its release (the second key of a sequence, the key that ended navigation mode): its repeats go to no program. A frontend must keep its repeats from a text field that its action opened (Rename Space, the palette, the settings search), and call `held_key_released` when the release comes to such a field. Linux and macOS do this; on Windows the repeats of a held key can type in such a field. |
+| `held_key() -> Option<KeyCode>`, `held_key_released(code)` | The key that the core holds until its release (the second key of a sequence, the key that ended navigation mode): its repeats go to no program. A frontend must keep its repeats from a text field that its action opened (Rename Space, the palette, the settings search), and call `held_key_released` when the release comes to such a field. Linux and macOS do this; on Windows only Rename Space drops the repeats, and a held key can type in the other fields. |
 | `prefix_pending() -> bool` / `pending_sequence_label() -> Option<String>` / `end_key_sequence()` | A [key sequence](#key-sequences) waits for its second key; the label of its first key (`Ctrl+F`, `⌃F`) for the indicator; end the wait with no action (call it before text goes to a pane past `key`, such as an input method commit that goes to `Session::key`). |
 | `text_without_key(pane) -> bool` | Call it before text with no key goes to `pane` past `key` (an input method commit): it ends the wait of a key sequence, and is `false` while [navigation mode](#navigation-mode) is on in the window of the pane. Then the text must not go to the program. |
 | `key_held(pane, &KeyEvent) -> bool` | For a frontend whose menus run shortcuts (macOS), asked before the menu sees a key repeat: `true` when the key is bound to an action that acts once per press. The core did what holding means and the event must go nowhere else ([Held shortcuts](#held-shortcuts)). `key` checks this itself. |
@@ -296,6 +351,13 @@ While a sequence waits:
 - A key for another pane, a mouse press, a paste, `set_window_focused(window, false)`, a
   change of the focused pane, a config reload and `perform` (menus, the palette, scripts)
   end the wait.
+- Held-prefix cycling for `first_agent`: when `prefix` (or its modifier, such as `Ctrl` in
+  `ctrl+f`) stays down while the user presses `first_agent`'s second key (default `space`,
+  also matching `prefix+ctrl+space` when that chord has no separate binding), `key` keeps
+  the prefix indicator on screen (`prefix_pending() == true`, moving `PrefixPending` across
+  windows) and lets each further press of that second key repeat `first_agent` until the
+  prefix key or modifier is released, another key is pressed, or focus leaves the cycle.
+  `first_agent` also repeats while its second key stays held (`Action::repeats`).
 
 `send_prefix` types the key event of the last press of the prefix (before the first
 press: an event made from the chord, US layout) in the pane and its broadcast group. It is
@@ -441,7 +503,7 @@ out, so that a user cannot give a shortcut to an action that cannot run. `action
 | `navigate_sidebar` | Navigate Sidebar | Starts [navigation mode](#navigation-mode) in the window of the pane (`SidebarNavigation`), or ends it as Esc does when it is on there (`ActionInfo::checked`). It shows the sidebar while the mode is on. A space action: not in the hotkey window, and only where the frontend shows spaces. `prefix+w` |
 | `focus_pane:left/right/up/down` `focus_next_pane` `focus_previous_pane` | Focus Pane Left... | `LayoutChanged` |
 | `focus_last_pane` | Last Focused Pane | The pane that had the focus before (`last_pane`), in any tab or window: a second use comes back. A pane of another window gets the focus as with `activate_pane` (`LayoutChanged`, `ActivateWindow`). Disabled with `NoLastPane` when no other open pane had the focus. `prefix+prefix` |
-| `first_agent` | First Agent by Priority | The first pane of the agents list of the window of the pane in the `priority` order, also when the list shows the `spaces` order. A pane of another window gets the focus as with `activate_pane` (`LayoutChanged`, `ActivateWindow`). Disabled with `NoAgentPane` when no pane is in the list or the pane is the first one. The pane stays the first row of the `priority` order until its program works again or the focus leaves it (see `agent_panes`). `prefix+space` |
+| `first_agent` | First Agent by Priority | Cycle through the agent panes in `priority` order, also when the list shows the `spaces` order (and across all windows when `agents_scope = "space"`). While any pane needs attention (`Blocked`, `Error`, `Done`), the cycle visits only attention panes and stops once the last `Done` pane clears or when the sole attention pane already has focus; a fresh cycle with zero attention panes cycles through all agent panes. Any other user action resets the cycle to the top. A pane of another window gets the focus as with `activate_pane` (`LayoutChanged`, `ActivateWindow`). Disabled with `NoAgentPane` when no candidate other than the focused pane exists. The focused pane stays the first row of the `priority` order until its program works again or the focus leaves it (see `agent_panes`). Repeats while held (`Action::repeats`), and supports held-prefix cycling. `prefix+space` |
 | `next_agent` `previous_agent` | Next Agent, Previous Agent | The next (previous) pane of the agents list of the window of the pane (`agent_panes`), round the end of the list; from a pane that is not in the list, the first (last) row. A pane of another window gets the focus as with `activate_pane` (`LayoutChanged`, `ActivateWindow`). Disabled with `NoAgentPane` when no other pane is in the list. `prefix+a` / `prefix+shift+a`; also `alt+shift+down` / `alt+shift+up` |
 | `resize_pane:left/right/up/down` `equalize_panes` | Resize Pane Left... | `LayoutChanged`. A resize of a split outside the zoom root, and `equalize_panes`, end the zoom |
 | `toggle_zoom` | Zoom Pane | `LayoutChanged`: the pane is the zoom root, or, when it is the zoom root already, the zoom ends. With a split zoom root, the first use zooms the pane alone. Checked only while the pane is the zoom root |
@@ -486,21 +548,21 @@ Default shortcuts are Cmd-based on macOS (iTerm2 style: `cmd+t`, `cmd+d`, `cmd+s
 `cmd+left/right` for tabs, `cmd+alt+arrows`, `cmd+shift+up/down` for prompts, `cmd+1..9`)
 and Ctrl+Shift-based on Windows and Linux (`ctrl+shift+t`, `ctrl+alt+arrows`, `alt+1..9`,
 `f3`, `f11`), so most plain Ctrl keys reach the shell. The exceptions (ADR 0033) are the
-default prefix `ctrl+f` and `alt+shift+up/down` for the agent panes on each platform and, on
-Linux and macOS, `ctrl+1..9` and `alt+up/down` for the spaces. Linux uses
+default prefix `ctrl+f`, `alt+shift+up/down` for the agent panes, and `ctrl+1..9` and
+`alt+up/down` for the spaces, on each platform. Linux uses
 `super+d`/`super+shift+d` to split (Cmd+D on an Apple keyboard), `super+alt+left/right` for
 tabs and `ctrl+super+arrows` to resize panes; menus show these first. Windows uses
 `ctrl+shift+d` and `ctrl+shift+alt+d` to split, because the shell owns Win+D and
-Ctrl+Win+arrows (virtual desktops). Linux and macOS also have the direct shortcuts of the
+Ctrl+Win+arrows (virtual desktops). Each platform has the direct shortcuts of the
 spaces: `ctrl+shift+s` (`new_space`), `alt+down` / `alt+up` (`next_space` /
 `previous_space`), `ctrl+1..9` (`select_space:N`) and `ctrl+shift+b` (`toggle_sidebar`).
-They are in `SPACE_DEFAULTS` (Linux and macOS; Windows does not show spaces yet), and they
+They are in `SPACE_DEFAULTS`, and they
 take their keys from the programs only where the frontend shows spaces (`lookup_key`), and
 not in the hotkey window (`key`). `increase_font_size` has `cmd+plus` / `ctrl+plus` first
 (the `+` key, which needs no Shift on Nordic and German layouts), then `=` and `shift+=` for
 US layouts. The full tables are `MAC_DEFAULTS`, `PC_DEFAULTS`, `LINUX_DEFAULTS`,
 `WINDOWS_DEFAULTS` and `SPACE_DEFAULTS` (macOS uses `MAC_DEFAULTS`, then `SPACE_DEFAULTS`;
-Windows uses `WINDOWS_DEFAULTS`, then `PC_DEFAULTS`; Linux uses `LINUX_DEFAULTS`,
+Windows uses `WINDOWS_DEFAULTS`, `SPACE_DEFAULTS`, then `PC_DEFAULTS`; Linux uses `LINUX_DEFAULTS`,
 `SPACE_DEFAULTS`, then `PC_DEFAULTS`) in `crates/pytty-core/src/action.rs`, and
 `PREFIX_DEFAULTS` for the key sequences of the prefix (the same on each platform);
 `[keybindings]` in the config overrides them.
@@ -516,6 +578,7 @@ Windows uses `WINDOWS_DEFAULTS`, then `PC_DEFAULTS`; Linux uses `LINUX_DEFAULTS`
 | `Pane { pane, event }` | Session events: `OpenUrl(url)` and `OpenFile { path, line, column, directory }` (open them with the default application of the system), `ShowInFileManager { path, directory }` (see [Links](#links-and-smart-selection)), `ProgramFailed { program, error }` (a program for this pane did not start: tell the user), `CommandFinished { exit_code, duration, command_line }`, `StatusChanged(PaneStatus)` (see [Shell integration](#shell-integration-and-program-status)), `TitleChanged`, `CwdChanged(Cwd { path, host })`, `Bell`, `Notification { title, body }` (OSC 9/777), `Progress` (OSC 9;4), `ClipboardWrite { target, text }` (OSC 52 write), `ClipboardReadRequest { target, confirm }` (OSC 52 read, see the Sessions table), `BadgeFormat(format)` (OSC 1337 SetBadgeFormat, decoded; empty removes the badge), `RemoteHostChanged(Option<RemoteHost { user, host }>)` (the machine the shell runs on changed), `Semantic(SemanticMark)` (OSC 133 A/B/C/D), `ITerm2 { key, value }` (OSC 1337 pass-through), `Download { name, data }` (a file the program sent with OSC 1337 File `inline=0`; ask before saving; none with `[images] downloads = "deny"`), `ChildExited(ExitStatus)`. |
 | `CopyToClipboard { text, target }` | Write the clipboard (`Standard`) or primary selection (`Primary`). |
 | `PasteRequested { pane, target }` | Read that clipboard, call `paste(pane, text)`. |
+| `FilesReady { pane, text, confirm }`, `FilesFailed { pane, error }` | The answer to `send_files` (see [Quoting of dropped paths](#quoting-of-dropped-paths)). |
 | `PasteEscapedRequested { pane }` | Read the clipboard (`Standard`), call `paste_escaped(pane, text)` (see [Quoting of dropped paths](#quoting-of-dropped-paths)). |
 | `ShowFind { pane }`, `SearchUpdated { pane, status }` | Show / update the find bar (`status.total_matches`, `status.selected`, `status.complete`); for Find Globally re-read `search_results()`. |
 | `ActivateWindow(window)` | Bring the window to the front and focus it (`reveal_match` jumped there). |
@@ -669,6 +732,8 @@ with it) and colour scheme (makes it `theme.dark` or `theme.light`, per the sche
 background), so frontends only draw a native list. `subtitle` is a human category: `Pane`,
 `Tab`, `Window`, `View`, `Edit`, `Find`, `Terminal`, `Configuration`, `Application` for
 actions; `Profile`; `Colour scheme, dark/light (current)`; the tab's position and directory.
+A tab has one more row (id `pane:<id>`) for each pane of its splits that has no focus in it,
+with the title of that pane (`pane_tab_title`).
 The tab rows are the tabs of all spaces of all windows, also the tabs that a window does not
 show; `run_palette_item` shows the space of the tab. The position is `Tab 3`, then the name
 of the space when the window has two or more spaces (`Tab 3 of pytty`, with the number of
@@ -683,11 +748,14 @@ open when one is chosen. Tabs, profiles and colour schemes are always enabled.
 An empty query lists enabled actions, tabs, profiles and colour schemes in that order, then
 the disabled actions; otherwise titles are ranked by the frizbee fuzzy matcher (fzf-like
 scoring; space-separated words must all match; `'exact`, `^prefix`, `suffix$`, `!not`).
+Below them come the tabs that have each word, as it is, in the title or in the names of their
+machine and space or in their directory: `main pytty` finds the tabs of `pytty` on `main`.
 Typo-tolerant matches (one typo per four query characters) are added, below the others,
 only when fewer than three enabled items match exactly; disabled matches do not count, so
 the enabled results are the same as without them. In every result, the enabled items come
 first (in rank order) and the disabled ones after them (in rank order). `matched` holds the
-character indices of `title` to embolden and is never empty for a non-empty query. Actions
+character indices of `title` to embolden; for a non-empty query it is empty only for a tab that
+its machine, space or directory found. Actions
 run on the focused pane of the focused window; ids are `action:<id>`, `tab:<id>`,
 `profile:<name>`, `scheme:<name>`, and `pane:<id>` for the rows of the
 [activity list](#activity-list). Re-query on every keystroke; it takes microseconds.
@@ -821,7 +889,7 @@ Agent go through it, and `pytty list --json` gives the agent program of each age
 ws.agents_list(window) -> Vec<AgentsListRow>  // Heading(AgentsHeading { window, space, title }) or Agent(row)
 ws.agent_panes(window) -> Vec<AgentPaneRow { pane, window, space, tab, heading, title, place, agent }>
 ws.agents_sort(window) -> AgentsSort
-ws.agent_pane(pane) -> Option<AgentPane { name, state, label }>
+ws.agent_pane(pane) -> Option<AgentPane { name, state, label }> // .icon() -> AgentIcon { id(), svg() }
 ws.pane_state(pane) -> Option<AgentPaneState>
 ws.space_state(window, space) -> Option<AgentPaneState>
 ws.agent_panes_revision() -> u64   // changes when the list can change
@@ -876,7 +944,9 @@ ws.agent_panes_revision() -> u64   // changes when the list can change
   pane where `first_agent` went, or whose program finished while the pane had the focus, is
   the first row, whatever its state, until its program
   works again, another pane or window gets the focus, or it closes. `first_agent` itself
-  ignores this, so on that pane it goes on to the next agent. `place` is where the pane is: `<tab number> <tab title>` or `Pinned` (the tab
+  ignores this held row and tracks a consecutive priority cycle so repeated presses move
+  through all panes that need attention (`Blocked`, `Error`, `Done`) before wrapping around,
+  stopping when the last `Done` pane clears until another user action resets the cycle. `place` is where the pane is: `<tab number> <tab title>` or `Pinned` (the tab
   number is the number in its space); before it `<space> · ` when the window has two or
   more spaces, and before that `Window <number> · ` when two or more normal windows are
   open (so only with `agents_scope = "all"`). The hotkey window keeps its number then.
@@ -1042,10 +1112,10 @@ ws.end_sidebar_navigation()
   reader does not read the selection of a list that has no keyboard focus. Linux: see
   [linux.md](linux.md#navigation-mode). macOS draws the frame of the selection on the space
   and agent rows, scrolls it into view and tells each new row to VoiceOver with an
-  announcement ([macos.md](macos.md)). Windows
-  shows no sidebar yet, so the mode cannot start there. The C ABI has the event `PYTTY_EVENT_KIND_SIDEBAR_NAVIGATION`,
+  announcement ([macos.md](macos.md)). The
+  sidebar of Windows does not show the selection yet, so the frontend ends the mode at once. The C ABI has the event `PYTTY_EVENT_KIND_SIDEBAR_NAVIGATION`,
   `pytty_app_sidebar_navigation(app, window)` (a `PyTTYSidebarNavigation`: `on`, the
-  `kind` of the row, the `id` of its space or pane, and `row`) and
+  `kind` of the row, the `id` of its space or pane or the index of its machine, and `row`) and
   `pytty_app_end_sidebar_navigation`.
 
 ## Quoting of dropped paths
@@ -1067,6 +1137,23 @@ when a path has a control character (in any mode: Ctrl-A, Ctrl-K and CR in a fil
 a shell line). On Windows it is also set for `$`, a backtick, `%`, `!`, `&`, `^`, `'`, `"`,
 `|`, `<`, `>` and U+2018 to U+201F in a path, whatever shell was detected: the detection
 can be wrong, and cmd reads `|`, `<` and `>` in the single quotes of the other shells.
+
+```rust
+ws.send_files(pane, files) -> bool   // FileToSend::Path(path) | Data { name, data }
+```
+
+A path of this computer means nothing to a program on another machine. For a pane of a remote
+`tyttyy` host, `send_files` copies the files there, at most 100 MB each and no folders. `Data`
+is for bytes that are in no file, such as an image on the clipboard, and also works in a pane
+of this computer. The files go to `pasted/` in the state directory of pytty on the machine
+of the pane, readable only by the user, and those older than 30 days are removed at the next
+one. The copy goes through a short-lived session of the `tyttyy` connection
+(`TyttyyConnection::put_file`, or `put_file_from` for data in parts), so it needs no other login, but `sh`, `head`, `mktemp` and
+`base64` on the machine. The answer is an event: `FilesReady { pane, text, confirm }` has the
+quoted paths with a space at the end, to paste as `DroppedPaths`, and `FilesFailed { pane,
+error }` typed nothing. `false` means that there is nothing to copy: use `dropped_paths`. The C
+ABI is `pytty_app_send_files` and `pytty_app_send_data`. The macOS and Windows apps call it. A
+program behind an `ssh` that runs in a pane is not found: such a pane is on this computer.
 
 ```rust
 ws.paste_escaped(pane, text) -> Result<QuotedPaste>   // Pasted | NeedsConfirmation(quoted)
@@ -1363,7 +1450,8 @@ scripts send) the core knows where prompts, commands and their output are:
   The marks and the jumps use only the prompts of the active screen (normal or alternate).
   In an agent pane that draws on the whole screen, the jumps go to the messages of the user:
   the core turns the mouse wheel for the program and reads its screen (`message_jump.rs`),
-  until a message is at the top, or the user scrolls, clicks or types.
+  until a message is at the top, or the user scrolls, clicks or types. When the agent prints
+  its conversation on the normal screen, the core finds the messages in the scrollback.
   The workspace hides prompt mark overlays while a pane is an agent pane (some agent
   programs draw their interface on the normal screen), and restores them when it ends.
 - `Event::Semantic(mark)` passes every mark on.
@@ -1956,7 +2044,7 @@ A key repeat of a bound key performs the action again only when `Action::repeats
 
 | Repeats while held | Acts once per press |
 |---|---|
-| `focus_pane:*`, `focus_next_pane`, `focus_previous_pane`, `resize_pane:*`, `move_tab:*`, `move_space:*`, `paste_selection`, `find_next`, `find_previous`, `scroll_line_*`, `scroll_page_*`, `scroll_to_prompt:*`, `send_prefix`, `increase_font_size`, `decrease_font_size` | everything else: `select_tab:*`, `next_tab`, `previous_tab`, `paste`, new and close (window, tab, pane), `split:*`, every toggle (`toggle_zoom`, `pin_pane`, `broadcast_*`, `copy_mode`, `toggle_timestamps`, `toggle_fullscreen`), `scroll_to_top`, `scroll_to_bottom`, `reset_font_size`, the windows an action opens (settings, palette, find) |
+| `focus_pane:*`, `focus_next_pane`, `focus_previous_pane`, `first_agent`, `resize_pane:*`, `move_tab:*`, `move_space:*`, `paste_selection`, `find_next`, `find_previous`, `scroll_line_*`, `scroll_page_*`, `scroll_to_prompt:*`, `send_prefix`, `increase_font_size`, `decrease_font_size` | everything else: `select_tab:*`, `next_tab`, `previous_tab`, `paste`, new and close (window, tab, pane), `split:*`, every toggle (`toggle_zoom`, `pin_pane`, `broadcast_*`, `copy_mode`, `toggle_timestamps`, `toggle_fullscreen`), `scroll_to_top`, `scroll_to_bottom`, `reset_font_size`, the windows an action opens (settings, palette, find) |
 
 The rule: stepping within what is on screen repeats; a held key must not flip a toggle
 back and forth, open a row of tabs, run through the tabs, paste again and again, or keep
@@ -2118,6 +2206,7 @@ off until the next one.
 | `scroll(Scroll::Lines/Pages/Top/Bottom/Prompt(n))` | Viewport scrolling. |
 | `scroll_lines(f64)` | Precise scrolling with wheel routing (what `Workspace::scroll` calls). |
 | `wheel_reported()` | The program gets the wheel as mouse reports (it enabled mouse reporting): it chooses its own scroll speed, so a frontend does not scale touchpad motion for it. |
+| `is_full_screen()` | The program is on the alternate screen, as an editor or a pager. |
 | `scroll_glide_start(f64)`, `scroll_glide_tick(Duration)`, `scroll_glide_stop()` | The glide after the fingers lift from a touchpad (what the `Workspace` glide functions call). |
 | `needs_render()` | Something visible changed since the last `fill_frame`. |
 | `close()` | Hang up and stop notifying while other handles live on (dropping the last handle does the same). |
@@ -2410,7 +2499,7 @@ ws.move_entry(kind, from, to)?      // the entries between move by one
 - Triggers have `regex`, `action` (highlight, notify, send_text, set_user_var, mark), `color`,
   `text_color`, `text`, `var`, `instant` and `profile`; link rules have `name`, `regex`,
   `url` and `action` (select, url, email, file); the rules of Open Links
-  (`LinkOpen`) have `name`, `kind` (web, folder, image, file_line, file), `pattern`, `open`
+  (`LinkOpen`) have `name`, `kind` (web, folder, image, file_line, executable, file), `pattern`, `open`
   (program, window, tab, editor, file_manager, system) and `program`, which shows only for
   `open` program, window and tab. `LinkKind::from_value` turns the value of `kind` (`None`: the
   default `web`) into the kind for `link_programs`. `check_entry` does not look for the program:
@@ -2435,8 +2524,8 @@ ws.move_entry(kind, from, to)?      // the entries between move by one
   that the file writes as `triggers = [{ ... }]` is edited as such.
 
 The C ABI gives the same to Swift (`crates/pytty-ffi/src/entries.rs`; `kind` is
-`PYTTY_ENTRY_TRIGGER`, `PYTTY_ENTRY_LINK_RULE` or `PYTTY_ENTRY_LINK_OPEN`; an entry is an array
-of `count` strings with NULL for a value that is not set): `pytty_entry_text(kind, which)`
+`PYTTY_ENTRY_TRIGGER`, `PYTTY_ENTRY_LINK_RULE`, `PYTTY_ENTRY_LINK_OPEN` or
+`PYTTY_ENTRY_MACHINE`; an entry is an array of `count` strings with NULL for a value that is not set): `pytty_entry_text(kind, which)`
 (0 title, 1 description, 2 add label, 3 noun, 4 empty text; owned), `pytty_entry_fields` (one
 `PyTTYEntryField` for each field), `pytty_app_entries` (a `PyTTYEntry` for each entry: the
 values, the title and subtitle, and its first problem or NULL), `pytty_app_entry_summary`
@@ -2806,6 +2895,8 @@ it, each with its `PathKind` at the end of its links (`Missing` for a link to no
 the order of the file system and `MAX_LIST_ENTRIES` (100 000) at most; in Flatpak the host
 agent's `ListDir` request (`ErrorKind::Unsupported` from an agent before protocol 1.4). It
 waits for the disk and the agent with no limit: call it on a worker thread.
+`read_file(&Path, max) -> io::Result<Vec<u8>>` gives the content of a regular file of at most
+`max` bytes in the same way (the `ReadFile` request, protocol 1.11).
 `spawn_on_host(argv, failed)` starts a program outside the terminal: in Flatpak with `flatpak-spawn --host`, elsewhere as
 `spawn_detached` does. `failed` gets the reason, on another thread, when the program ends with an
 error in the first 3 s (not on Windows, where the exit status does not tell). The environment gets

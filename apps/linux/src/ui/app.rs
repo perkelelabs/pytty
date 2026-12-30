@@ -30,6 +30,13 @@ use super::window::PyTTYWindow;
 use super::{debug, file_manager, gnome_extension, hotkey, preferences, quick, relaunch};
 use crate::APP_ID;
 
+/// Coalesced cross-thread notifications from the workspace core.
+#[derive(Default)]
+struct PendingNotifies {
+    panes: std::collections::HashSet<PaneId>,
+    workspace: bool,
+}
+
 /// The app's action (and option) that toggles the quick terminal.
 pub const TOGGLE_QUICK: &str = "toggle-quick-terminal";
 /// The app's action that a click on a pane's desktop notification activates.
@@ -54,6 +61,8 @@ mod imp {
         pub workspace: OnceCell<RefCell<Workspace>>,
         /// Scripting socket (`pytty` CLI, docs/scripting.md); `None` if another instance has it.
         pub ipc: OnceCell<pytty_ipc::Server>,
+        /// The web page of `[web]` (docs/web.md).
+        pub web: RefCell<pytty_web::Web>,
         pub windows: RefCell<HashMap<WindowId, glib::WeakRef<PyTTYWindow>>>,
         pub panes: RefCell<HashMap<PaneId, glib::WeakRef<TerminalWidget>>>,
         pub pump_scheduled: Cell<bool>,
@@ -88,6 +97,7 @@ mod imp {
                 progress: RefCell::default(),
                 workspace: OnceCell::new(),
                 ipc: OnceCell::new(),
+                web: RefCell::new(pytty_web::Web::new(pytty_web::Options::default())),
                 windows: RefCell::default(),
                 panes: RefCell::default(),
                 pump_scheduled: Cell::default(),
@@ -183,6 +193,7 @@ mod imp {
 
         fn shutdown(&self) {
             crate::ui::watchdog::stop();
+            crate::ui::read_view::shutdown();
             // A relaunch shows the hotkey window again when it is on the screen now.
             if let Some(quick) = self.obj().quick_window()
                 && self.workspace.get().is_some()
@@ -196,6 +207,9 @@ mod imp {
             }
             if let Some(display) = gdk::Display::default() {
                 display.flush();
+            }
+            if self.workspace.get().is_some() {
+                with_ws(|ws| self.web.borrow_mut().stop(ws));
             }
             // A quit while the first windows wait for the extension keeps the saved session.
             if !gnome_extension::waiting() {
@@ -331,13 +345,35 @@ impl PyTTYApplication {
     }
 
     fn start_workspace(&self) {
-        // Called from any thread: only hop to the UI thread (never re-enter synchronously).
-        let notifier: pytty_core::Notifier = Arc::new(|what: Notify| {
-            glib::MainContext::default().spawn_with_priority(glib::Priority::DEFAULT, async move {
-                if let Some(app) = PyTTYApplication::get() {
-                    app.notified(what);
+        // Called from any thread: coalesce notifications into a single UI-thread invoke.
+        let pending = Arc::new(std::sync::Mutex::new(PendingNotifies::default()));
+        let wake_queued = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let notifier: pytty_core::Notifier = Arc::new(move |what: Notify| {
+            {
+                let mut batch = pending.lock().unwrap_or_else(|e| e.into_inner());
+                match what {
+                    Notify::Pane(pane) => {
+                        batch.panes.insert(pane);
+                    }
+                    Notify::Workspace => {
+                        batch.workspace = true;
+                    }
                 }
-            });
+            }
+            if !wake_queued.swap(true, std::sync::atomic::Ordering::AcqRel) {
+                let pending = Arc::clone(&pending);
+                let wake_queued = Arc::clone(&wake_queued);
+                glib::MainContext::default().invoke(move || {
+                    wake_queued.store(false, std::sync::atomic::Ordering::Release);
+                    let batch = {
+                        let mut p = pending.lock().unwrap_or_else(|e| e.into_inner());
+                        std::mem::take(&mut *p)
+                    };
+                    if let Some(app) = PyTTYApplication::get() {
+                        app.notified_batch(batch);
+                    }
+                });
+            }
         });
         let (mut ws, diagnostics) = Workspace::load(None, notifier);
         // The windows show their spaces in the sidebar (`sidebar.rs`). Before the restore,
@@ -468,11 +504,23 @@ impl PyTTYApplication {
             ".pytty-sidebar separator.pytty-tier-separator { min-height: 1px; margin: 3px 6px 5px 6px; ",
             "background-color: color-mix(in srgb, currentColor 14%, transparent); }\n",
             ".pytty-sidebar .pytty-bold { font-weight: bold; }\n",
+            // As high as the letters of a line, and one cell of space to the text.
+            ".pytty-sidebar .pytty-row-icon { -gtk-icon-size: 1.1em; margin: 0.1em 0.6em 0 0; }\n",
             // The sort label of the agents list: text of one line, as the heading.
             ".pytty-sidebar button.pytty-sort { min-height: 0; min-width: 0; padding: 0 6px; ",
             "border: none; font-weight: normal; }\n",
             // The row that navigation mode selects in the sidebar.
             ".pytty-sidebar row.pytty-navigation { box-shadow: inset 0 0 0 2px var(--accent-bg-color); }\n",
+            // A drag over the sidebar (`sidebar.rs`, `DropMarks`). GTK draws thin frames for
+            // it, also around the whole sidebar: the rows have marks of their own.
+            ".pytty-sidebar :drop(active) { box-shadow: none; }\n",
+            ".pytty-sidebar row.pytty-drop-refuses { opacity: 0.4; }\n",
+            ".pytty-sidebar row.pytty-drop-before { box-shadow: inset 0 3px var(--accent-bg-color); }\n",
+            ".pytty-sidebar row.pytty-drop-after { box-shadow: inset 0 -3px var(--accent-bg-color); }\n",
+            // The margin keeps the label off the pointer and the row under it.
+            ".pytty-drag-label { margin: 16px 0 0 14px; padding: 4px 10px; border-radius: 8px; ",
+            "background: var(--popover-bg-color); color: var(--popover-fg-color); ",
+            "border: 1px solid color-mix(in srgb, currentColor 25%, transparent); }\n",
             // Where a dragged pane would land.
             ".pytty-pane-drop { background: color-mix(in srgb, var(--accent-bg-color) 25%, transparent); ",
             "border: 2px solid var(--accent-bg-color); }\n",
@@ -509,6 +557,28 @@ impl PyTTYApplication {
             ".pytty-composer-placeholder { margin: 10px 22px; opacity: 0.55; }\n",
             ".pytty-composer-footer { padding: 2px 10px 8px 10px; }\n",
             ".pytty-composer-hint { font-size: 0.85em; }\n",
+            // Native conversation view (ui/read_view.rs). The root draws the only canvas: the page
+            // is transparent. Sizes are in pt, because WebKitGTK scales the page with the text scale.
+            ".pytty-read-root { background-color: var(--view-bg-color); color: var(--view-fg-color); }\n",
+            ".pytty-read-card { background-color: var(--card-bg-color); border-radius: 11.25pt; ",
+            "margin: 3pt 12pt 9pt 12pt; padding: 4.5pt; ",
+            "box-shadow: 0 0 0 1px var(--border-color), 0 2px 8px rgb(0 0 0 / 0.08); ",
+            "transition: box-shadow 120ms ease-out; }\n",
+            ".pytty-read-card:focus-within { box-shadow: ",
+            "0 0 0 1px color-mix(in srgb, var(--accent-bg-color) 65%, transparent), ",
+            "0 2px 8px rgb(0 0 0 / 0.08); }\n",
+            ".pytty-read-card > button { min-width: 27pt; min-height: 27pt; padding: 0; ",
+            "border-radius: 6.75pt; }\n",
+            ".pytty-read-attach { color: color-mix(in srgb, currentColor 70%, transparent); }\n",
+            ".pytty-read-attach:hover { color: var(--view-fg-color); }\n",
+            ".pytty-read-action:disabled { filter: none; opacity: 1; ",
+            "background: color-mix(in srgb, var(--view-fg-color) 8%, transparent); ",
+            "color: color-mix(in srgb, var(--view-fg-color) 40%, transparent); }\n",
+            ".pytty-read-scroll { background: transparent; }\n",
+            ".pytty-read-input, .pytty-read-input text { background: transparent; ",
+            "color: var(--view-fg-color); caret-color: var(--accent-color); }\n",
+            ".pytty-read-input, .pytty-read-placeholder { font-size: 11.25pt; }\n",
+            ".pytty-read-placeholder { opacity: 0.68; }\n",
         ));
         gtk::style_context_add_provider_for_display(
             &display,
@@ -570,15 +640,18 @@ impl PyTTYApplication {
         }
     }
 
-    fn notified(&self, what: Notify) {
-        if let Notify::Pane(pane) = what
-            && let Some(term) = self.terminal(pane)
-            && term.is_mapped()
-        {
-            term.queue_frame();
+    fn notified_batch(&self, batch: PendingNotifies) {
+        let any = batch.workspace || !batch.panes.is_empty();
+        for pane in batch.panes {
+            if let Some(term) = self.terminal(pane)
+                && term.is_mapped()
+            {
+                term.queue_frame();
+            }
+            super::read_view::notify_screen(pane);
         }
         // Pane notifications may carry session events too; drain them once per main-loop turn.
-        if !self.imp().pump_scheduled.replace(true) {
+        if any && !self.imp().pump_scheduled.replace(true) {
             glib::idle_add_local_once(glib::clone!(
                 #[weak(rename_to = app)]
                 self,
@@ -589,6 +662,7 @@ impl PyTTYApplication {
 
     /// Drains workspace events and applies them to the native UI.
     pub fn pump(&self) {
+        crate::ui::watchdog::record_activity();
         let _phase = pytty_core::diagnostics::enter_ui_phase(pytty_core::Op::UiPump, None);
         let start = std::time::Instant::now();
         self.imp().pump_scheduled.set(false);
@@ -605,7 +679,13 @@ impl PyTTYApplication {
         }
         let mut handled_events = 0usize;
         loop {
-            let events = with_ws(|ws| ws.poll_events());
+            let mut web = self.imp().web.borrow_mut();
+            let events = with_ws(|ws| web.poll(ws));
+            let problem = web.take_problem();
+            drop(web);
+            if let Some(problem) = problem {
+                self.tell(&format!("The web page is off: {problem}"));
+            }
             if events.is_empty() {
                 break;
             }
@@ -625,6 +705,15 @@ impl PyTTYApplication {
         pytty_core::diagnostics::record_op(pytty_core::Op::UiPump, start.elapsed(), None, || {
             format!("events={handled_events}")
         });
+    }
+
+    /// Shows a short message on the settings window when it is open, else on the main window.
+    fn tell(&self, message: &str) {
+        if !preferences::toast(message)
+            && let Some(win) = self.main_window()
+        {
+            win.toast(message);
+        }
     }
 
     /// Performs a core action on `pane` (or the focused pane of the active window).
@@ -832,6 +921,8 @@ impl PyTTYApplication {
                     app.paste_quoted(pane, with_ws(|ws| ws.paste_escaped(pane, text)));
                 });
             }
+            // Nothing here calls `send_files` yet.
+            WorkspaceEvent::FilesReady { .. } | WorkspaceEvent::FilesFailed { .. } => {}
             WorkspaceEvent::InsertPathReady { pane } => super::insert_path::ready(pane),
             WorkspaceEvent::UpdateInstalled => self.update_installed(),
             WorkspaceEvent::PrefixPending {
@@ -1029,7 +1120,7 @@ impl PyTTYApplication {
         match event {
             Event::TitleChanged(_) | Event::CwdChanged(_) => {
                 if let Some(win) = self.window_of(pane) {
-                    win.sync_titles();
+                    win.sync_pane_title(pane);
                 }
             }
             Event::Bell => {
@@ -1128,6 +1219,10 @@ impl PyTTYApplication {
     /// Flatpak `xdg-open` on the host: the portal behind `GtkFileLauncher` opens only files
     /// that the sandbox can open. (`host::open_command` has the exception for text.)
     /// `Event::ProgramFailed` says when it did not start.
+    pub fn open_path(&self, pane: PaneId, path: &Path) {
+        self.open_file(pane, path);
+    }
+
     fn open_file(&self, pane: PaneId, path: &Path) {
         if super::host::in_flatpak() {
             if let Some(session) = with_ws(|ws| ws.session_handle(pane)) {
@@ -1455,8 +1550,20 @@ impl PyTTYApplication {
     /// pane's tab selected and the pane focused, so the core removes the notification. A
     /// pane that is gone (a notification of an earlier process) shows a window.
     fn show_pane(&self, pane: PaneId) {
-        if with_ws(|ws| ws.activate_pane(pane)) {
+        let activated = with_ws(|ws| {
+            if let Some(target) = ws.window_of(pane)
+                && ws.is_view(target)
+                && let Some(native) = self.main_window().and_then(|win| win.id())
+            {
+                ws.use_view(native);
+            }
+            ws.activate_pane(pane)
+        });
+        if activated {
             self.pump();
+            if let Some(win) = self.window_of(pane) {
+                win.focus_terminal();
+            }
         } else if let Some(win) = self.main_window() {
             if !gnome_extension::is_held(&win) {
                 win.present();

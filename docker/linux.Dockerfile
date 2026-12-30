@@ -1,7 +1,7 @@
 # Linux build + headless test image for pytty (GTK 4.22, libadwaita 1.9).
 # Used through scripts/linux.sh; the repo is bind-mounted at /src, cargo registry and
 # target dir live in named volumes (never in the macOS bind mount).
-# PYTTY_EXTRA_CA_CERTS: docker_build (scripts/ci/lib.sh) sets BASE to a copy that trusts them.
+# SSL_CERT_FILE: docker_build (scripts/ci/lib.sh) sets BASE to a copy that trusts them.
 ARG BASE=docker.io/library/fedora:44
 FROM ${BASE}
 
@@ -71,3 +71,6 @@ RUN dnf -y install --setopt=install_weak_deps=False \
 
 # Benchmark (`scripts/linux.sh bench`): script(1) runs the PTY floor, a PTY with no terminal.
 RUN dnf -y install --setopt=install_weak_deps=False util-linux-script && dnf clean all
+
+# WebKitGTK 6.0 for the native conversation view (apps/linux/src/ui/read_view.rs).
+RUN dnf -y install --setopt=install_weak_deps=False webkitgtk6.0-devel && dnf clean all

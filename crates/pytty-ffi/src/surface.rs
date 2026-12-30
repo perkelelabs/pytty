@@ -48,6 +48,7 @@ struct Wanted {
     font_changed: bool,
     /// Redraw on the next draw even if the terminal did not change.
     redraw: bool,
+    preview: bool,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -73,6 +74,8 @@ pub(crate) struct Inner {
     /// The renderer's size / scale, or its font, are behind the wanted ones.
     stale: bool,
     font_stale: bool,
+    /// Only shows the terminal ([`pytty_surface_set_preview`]).
+    preview: bool,
     grid: Option<GridSize>,
     cell: (u32, u32),
     /// Redraw on the next draw even if the terminal did not change.
@@ -184,6 +187,7 @@ pub unsafe extern "C" fn pytty_surface_new(
         resized: false,
         font_changed: false,
         redraw: false,
+        preview: false,
     };
     let inner = Inner {
         renderer: None,
@@ -195,6 +199,7 @@ pub unsafe extern "C" fn pytty_surface_new(
         padding: wanted.padding,
         stale: true,
         font_stale: false,
+        preview: false,
         grid: None,
         cell: (0, 0),
         force: true,
@@ -211,6 +216,23 @@ pub unsafe extern "C" fn pytty_surface_new(
     }))
 }
 
+/// Frees spare GPU buffers and the session's cached render state while a surface is hidden
+/// or covered, or under memory pressure. Safe to call from any thread.
+///
+/// # Safety
+/// `surface` is live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pytty_surface_trim(surface: *mut PyTTYSurface) {
+    let surface = unsafe { &*surface };
+    let mut guard = surface.lock();
+    if let Some(renderer) = guard.renderer.as_mut() {
+        renderer.trim();
+    }
+    surface.session.trim_render_state();
+    guard.force = true;
+    guard.stale = true;
+}
+
 /// Frees the surface and its renderer. The frontend's render thread must no longer use it.
 ///
 /// # Safety
@@ -219,6 +241,12 @@ pub unsafe extern "C" fn pytty_surface_new(
 pub unsafe extern "C" fn pytty_surface_free(surface: *mut PyTTYSurface) {
     if !surface.is_null() {
         drop(unsafe { Box::from_raw(surface) });
+    }
+}
+
+impl Drop for PyTTYSurface {
+    fn drop(&mut self) {
+        self.session.release_size();
     }
 }
 
@@ -249,6 +277,10 @@ impl Inner {
         if std::mem::take(&mut wanted.resized) {
             self.size = wanted.size;
             self.scale = wanted.scale;
+            self.stale = true;
+        }
+        if self.preview != wanted.preview {
+            self.preview = wanted.preview;
             self.stale = true;
         }
         self.force |= std::mem::take(&mut wanted.redraw);
@@ -292,7 +324,10 @@ impl Inner {
                 padding_x: padding_px,
                 padding_y: padding_px,
             };
-            if self.grid != Some(grid) {
+            if self.preview {
+                self.grid = None;
+                session.release_size();
+            } else if self.grid != Some(grid) {
                 self.grid = Some(grid);
                 log_err("resize", session.resize(grid));
             }
@@ -320,6 +355,21 @@ pub unsafe extern "C" fn pytty_surface_resize(
         w.size = size;
         w.scale = scale;
         w.resized = true;
+    }
+}
+
+/// A preview shows the terminal in the size that it has, cut at the edges: the surface does not
+/// give its size to the program. Set it before the first draw, and turn it off when the user
+/// comes to the pane. A new surface is no preview.
+///
+/// # Safety
+/// `surface` is live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pytty_surface_set_preview(surface: *mut PyTTYSurface, preview: bool) {
+    let surface = unsafe { &*surface };
+    surface.wanted().preview = preview;
+    if preview {
+        surface.session.release_size();
     }
 }
 

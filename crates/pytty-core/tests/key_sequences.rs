@@ -1022,3 +1022,382 @@ fn prefix_ctrl_digit_moves_tab_to_space() {
     assert_eq!(snapshot.spaces[0].tabs.len(), 1);
     assert_eq!(snapshot.spaces[1].tabs.len(), 2);
 }
+
+#[cfg(unix)]
+fn wait_for_agent_panes(h: &mut Harness, window: WindowId, count: usize) {
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        h.ws.poll_events();
+        if h.ws.agent_panes(window).len() >= count {
+            // Drain any remaining StatusChanged events so attention recency has settled.
+            h.ws.poll_events();
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for {count} agent panes"
+        );
+        let _ = h.woken.recv_timeout(Duration::from_millis(20));
+    }
+}
+
+#[cfg(unix)]
+fn blocked_harness(prefix: &str, extra_bindings: &[(&str, &str)]) -> Harness {
+    let mut config = Config::default();
+    config.terminal.command = script("printf '\\033]7501;state=blocked\\007'; read x", "")
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    config.keys.prefix = prefix.to_owned();
+    config.sidebar.agents_scope = pytty_core::AgentsScope::All;
+    config.sidebar.agents_sort = pytty_core::AgentsSort::Priority;
+    for &(shortcut, action) in extra_bindings {
+        config
+            .keybindings
+            .insert(shortcut.to_owned(), action.to_owned());
+    }
+    let (wake, woken) = mpsc::channel();
+    let (ws, problems) = Workspace::new(
+        config,
+        Arc::new(move |_: Notify| {
+            let _ = wake.send(());
+        }),
+    );
+    assert!(problems.is_empty(), "{problems:?}");
+    Harness { ws, woken }
+}
+
+/// Consecutive `prefix+space` sequences cycle through priority agent panes.
+#[cfg(unix)]
+#[test]
+fn consecutive_prefix_space_cycles_through_agent_panes() {
+    let mut h = blocked_harness("ctrl+f", &[]);
+    let (window, a) = h.window();
+    assert!(h.ws.perform(Action::NewTab, a).unwrap());
+    let b = h.ws.focused_pane(window).unwrap();
+    assert!(h.ws.perform(Action::NewTab, b).unwrap());
+    wait_for_agent_panes(&mut h, window, 3);
+    let order: Vec<PaneId> = h.ws.agent_panes(window).iter().map(|r| r.pane).collect();
+    let [p1, p2, p3] = [order[0], order[1], order[2]];
+    assert!(h.ws.focus_pane(p1));
+    h.ws.poll_events();
+
+    let ctrl_f = KeyEvent::text(KeyCode::KeyF, Mods::CTRL, "f");
+    let ctrl_left = KeyEvent::press(KeyCode::ControlLeft, Mods::CTRL);
+    let space = KeyEvent::text(KeyCode::Space, Mods::empty(), " ");
+
+    // Three consecutive `prefix+space` sequences visit p2, p3, then wrap to p1.
+    let mut visited = Vec::new();
+    let mut cur = p1;
+    for _ in 0..3 {
+        assert!(h.event(cur, ctrl_f.clone()));
+        assert!(h.event(cur, release(ctrl_f.clone())));
+        let _ = h.event(cur, release(ctrl_left.clone()));
+        assert!(h.ws.prefix_pending());
+        assert!(h.event(cur, space.clone()));
+        assert!(!h.ws.prefix_pending(), "released prefix hides indicator");
+        assert!(h.event(cur, release(space.clone())));
+        cur = h.ws.focused_pane(window).unwrap();
+        visited.push(cur);
+    }
+    assert_eq!(visited, [p2, p3, p1]);
+}
+
+/// Holding `Ctrl+F` together or holding `Ctrl` after tapping `F` lets repeated `Space`
+/// presses cycle through agent panes while keeping the prefix indicator visible across
+/// panes and windows until `Ctrl` is released.
+#[cfg(unix)]
+#[test]
+fn held_modified_prefix_cycles_and_keeps_indicator_across_windows() {
+    let mut h = blocked_harness("ctrl+f", &[]);
+    let (w1, a) = h.window();
+    assert!(h.ws.perform(Action::NewTab, a).unwrap());
+    wait_for_agent_panes(&mut h, w1, 2);
+    let (w2, _) = h.window();
+    wait_for_agent_panes(&mut h, w1, 3);
+    let full_order: Vec<(WindowId, PaneId)> =
+        h.ws.agent_panes(w1)
+            .iter()
+            .map(|r| (r.window, r.pane))
+            .collect();
+    let (start_win, start_pane) = full_order[0];
+    let (second_win, second_pane) = full_order[1];
+    let (third_win, third_pane) = full_order[2];
+    for &win in &[w1, w2] {
+        h.ws.set_window_focused(win, win == start_win);
+    }
+    assert!(h.ws.focus_pane(start_pane));
+    h.ws.poll_events();
+
+    let ctrl_f = KeyEvent::text(KeyCode::KeyF, Mods::CTRL, "f");
+    let ctrl_space = KeyEvent::text(KeyCode::Space, Mods::CTRL, " ");
+    let ctrl_up = release(KeyEvent::press(KeyCode::ControlLeft, Mods::empty()));
+    let mut saw_cross_window = false;
+
+    // Variant 1: hold Ctrl, tap F and release F, then tap Space twice.
+    assert!(h.event(start_pane, ctrl_f.clone()));
+    assert!(h.event(start_pane, release(ctrl_f.clone())));
+    assert!(h.ws.prefix_pending());
+    let _ = h.ws.poll_events();
+
+    assert!(h.event(start_pane, ctrl_space.clone()));
+    assert_eq!(h.ws.focused_pane(second_win), Some(second_pane));
+    assert!(
+        h.ws.prefix_pending(),
+        "indicator stays visible while Ctrl held"
+    );
+    assert_eq!(
+        h.ws.pending_sequence_label().as_deref(),
+        Some(h.label("ctrl+f").as_str())
+    );
+    assert!(h.ws.key_is_bound(&ctrl_space));
+    assert!(
+        !h.ws
+            .key_is_bound(&KeyEvent::text(KeyCode::KeyA, Mods::empty(), "a")),
+        "unrelated key is not bound while held-prefix cycle is active"
+    );
+    let events = h.ws.poll_events();
+    if second_win != start_win {
+        saw_cross_window = true;
+        assert!(events.contains(&WorkspaceEvent::ActivateWindow(second_win)));
+        let pending_events: Vec<(WindowId, bool)> = events
+            .iter()
+            .filter_map(|e| match e {
+                WorkspaceEvent::PrefixPending {
+                    window, pending, ..
+                } => Some((*window, *pending)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(pending_events, [(start_win, false), (second_win, true)]);
+        h.ws.set_window_focused(start_win, false);
+        h.ws.set_window_focused(second_win, true);
+        assert!(h.ws.prefix_pending());
+    }
+    assert!(h.event(second_pane, release(ctrl_space.clone())));
+
+    // Second Space advances to third_pane.
+    let _ = h.ws.poll_events();
+    assert!(h.event(second_pane, ctrl_space.clone()));
+    assert_eq!(h.ws.focused_pane(third_win), Some(third_pane));
+    let events = h.ws.poll_events();
+    if third_win != second_win {
+        saw_cross_window = true;
+        assert!(events.contains(&WorkspaceEvent::ActivateWindow(third_win)));
+        let pending_events: Vec<(WindowId, bool)> = events
+            .iter()
+            .filter_map(|e| match e {
+                WorkspaceEvent::PrefixPending {
+                    window, pending, ..
+                } => Some((*window, *pending)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(pending_events, [(second_win, false), (third_win, true)]);
+        h.ws.set_window_focused(second_win, false);
+        h.ws.set_window_focused(third_win, true);
+    }
+    assert!(
+        saw_cross_window,
+        "must verify cross-window indicator handoff"
+    );
+    assert!(h.ws.prefix_pending());
+    assert!(h.event(third_pane, release(ctrl_space.clone())));
+
+    // Releasing Ctrl ends the held-prefix indicator in third_win, but preserves the priority cycle.
+    let _ = h.event(third_pane, ctrl_up.clone());
+    assert!(!h.ws.prefix_pending());
+    let hide_events: Vec<(WindowId, bool)> =
+        h.ws.poll_events()
+            .into_iter()
+            .filter_map(|e| match e {
+                WorkspaceEvent::PrefixPending {
+                    window, pending, ..
+                } => Some((window, pending)),
+                _ => None,
+            })
+            .collect();
+    assert_eq!(hide_events, [(third_win, false)]);
+
+    // Variant 2: hold Ctrl+F together (F not released) + Space wraps to start_pane, and
+    // prefix repeats are swallowed.
+    assert!(h.event(third_pane, ctrl_f.clone()));
+    assert!(h.event(third_pane, ctrl_space.clone()));
+    assert!(h.ws.prefix_pending());
+    let events = h.ws.poll_events();
+    if start_win != third_win {
+        assert!(events.contains(&WorkspaceEvent::ActivateWindow(start_win)));
+        h.ws.set_window_focused(third_win, false);
+        h.ws.set_window_focused(start_win, true);
+    }
+    assert_eq!(h.ws.focused_pane(start_win), Some(start_pane));
+    assert!(
+        h.event(start_pane, repeat(ctrl_f.clone())),
+        "prefix repeat swallowed"
+    );
+    assert!(h.ws.prefix_pending());
+    assert!(h.event(start_pane, release(ctrl_space)));
+    assert!(h.event(start_pane, release(ctrl_f)));
+    assert!(
+        h.ws.prefix_pending(),
+        "releasing F alone keeps Ctrl hold active"
+    );
+    let _ = h.event(start_pane, ctrl_up);
+    assert!(!h.ws.prefix_pending());
+}
+
+/// An explicit `prefix+ctrl+space` binding wins over held-prefix `FirstAgent`.
+#[cfg(unix)]
+#[test]
+fn explicit_prefix_ctrl_space_binding_takes_precedence() {
+    let mut h = blocked_harness("ctrl+f", &[("prefix+ctrl+space", "new_tab")]);
+    let (window, p1) = h.window();
+    assert!(h.ws.perform(Action::NewTab, p1).unwrap());
+    let p2 = h.ws.focused_pane(window).unwrap();
+    wait_for_agent_panes(&mut h, window, 2);
+    assert!(h.ws.focus_pane(p1));
+    assert_eq!(h.tabs(window), 2);
+
+    let ctrl_f = KeyEvent::text(KeyCode::KeyF, Mods::CTRL, "f");
+    let ctrl_space = KeyEvent::text(KeyCode::Space, Mods::CTRL, " ");
+    assert!(h.event(p1, ctrl_f));
+    assert!(h.event(p1, ctrl_space));
+    assert!(!h.ws.prefix_pending());
+    assert_eq!(h.tabs(window), 3, "prefix+ctrl+space ran new_tab");
+    assert_ne!(h.ws.focused_pane(window), Some(p2));
+}
+
+/// Holding a single-key prefix (`f12`) lets repeated `Space` presses cycle with the
+/// indicator visible until `f12` is released; releasing `f12` before `Space` does not arm
+/// held-prefix mode.
+#[cfg(unix)]
+#[test]
+fn held_single_key_prefix_cycles_until_release() {
+    let mut h = blocked_harness("f12", &[]);
+    let (window, a) = h.window();
+    assert!(h.ws.perform(Action::NewTab, a).unwrap());
+    let b = h.ws.focused_pane(window).unwrap();
+    assert!(h.ws.perform(Action::NewTab, b).unwrap());
+    wait_for_agent_panes(&mut h, window, 3);
+    let order: Vec<PaneId> = h.ws.agent_panes(window).iter().map(|r| r.pane).collect();
+    let [p1, p2, p3] = [order[0], order[1], order[2]];
+    assert!(h.ws.focus_pane(p1));
+    h.ws.poll_events();
+
+    let f12 = KeyEvent::press(KeyCode::F12, Mods::empty());
+    let space = KeyEvent::text(KeyCode::Space, Mods::empty(), " ");
+
+    // Hold F12 down, tap Space twice.
+    assert!(h.event(p1, f12.clone()));
+    assert!(h.event(p1, space.clone()));
+    assert_eq!(h.ws.focused_pane(window), Some(p2));
+    assert!(h.ws.prefix_pending());
+    assert!(h.event(p2, release(space.clone())));
+    assert!(h.event(p2, repeat(f12.clone())), "prefix repeat swallowed");
+
+    assert!(h.event(p2, space.clone()));
+    assert_eq!(h.ws.focused_pane(window), Some(p3));
+    assert!(h.ws.prefix_pending());
+    assert!(h.event(p3, release(space.clone())));
+
+    // Releasing F12 ends the held-prefix indicator and is swallowed by consumed_keys.
+    assert!(h.event(p3, release(f12.clone())));
+    assert!(!h.ws.prefix_pending());
+
+    // Tap and release F12, then press Space: cycles to p1 and hides indicator immediately.
+    assert!(h.event(p3, f12.clone()));
+    assert!(h.event(p3, release(f12)));
+    assert!(h.event(p3, space.clone()));
+    assert_eq!(h.ws.focused_pane(window), Some(p1));
+    assert!(
+        !h.ws.prefix_pending(),
+        "released single-key prefix does not arm hold"
+    );
+    assert!(h.event(p1, release(space)));
+}
+
+/// A non-Space key (or plain Space after a missed Ctrl release) clears `held_prefix_cycle`,
+/// hides the indicator, and reaches the terminal cleanly.
+#[cfg(unix)]
+#[test]
+fn non_space_key_or_missed_ctrl_release_clears_held_prefix_and_reaches_terminal() {
+    let mut h = blocked_harness("ctrl+f", &[]);
+    let (window, a) = h.window();
+    assert!(h.ws.perform(Action::NewTab, a).unwrap());
+    wait_for_agent_panes(&mut h, window, 2);
+    let order: Vec<PaneId> = h.ws.agent_panes(window).iter().map(|r| r.pane).collect();
+    let [p1, p2] = [order[0], order[1]];
+    assert!(h.ws.focus_pane(p1));
+    h.ws.poll_events();
+
+    let ctrl_f = KeyEvent::text(KeyCode::KeyF, Mods::CTRL, "f");
+    let ctrl_space = KeyEvent::text(KeyCode::Space, Mods::CTRL, " ");
+    let plain_space = KeyEvent::text(KeyCode::Space, Mods::empty(), " ");
+
+    // Arm held-prefix cycle on p2, then simulate missed Ctrl release by sending plain Space.
+    assert!(h.event(p1, ctrl_f.clone()));
+    assert!(h.event(p1, release(ctrl_f.clone())));
+    assert!(h.event(p1, ctrl_space.clone()));
+    assert_eq!(h.ws.focused_pane(window), Some(p2));
+    assert!(h.ws.prefix_pending());
+    assert!(h.event(p2, release(ctrl_space.clone())));
+
+    // Plain Space (no Ctrl) heals the missed release, hides indicator, and goes to terminal.
+    assert!(!h.ws.key_is_bound(&plain_space));
+    assert!(h.event(p2, plain_space));
+    assert!(!h.ws.prefix_pending());
+    assert_eq!(h.ws.focused_pane(window), Some(p2));
+    assert!(h.press(p2, KeyCode::KeyZ, Mods::empty(), "Z"));
+    h.wait_for(p2, " Z");
+
+    // Re-arm and press an unrelated letter: clears indicator and types the letter.
+    assert!(h.event(p2, ctrl_f.clone()));
+    assert!(h.event(p2, release(ctrl_f)));
+    assert!(h.event(p2, ctrl_space.clone()));
+    assert_eq!(h.ws.focused_pane(window), Some(p1));
+    assert!(h.ws.prefix_pending());
+    assert!(h.event(p1, release(ctrl_space)));
+    assert!(h.press(p1, KeyCode::KeyQ, Mods::empty(), "Q"));
+    assert!(!h.ws.prefix_pending());
+    h.wait_for(p1, "Q");
+}
+
+/// Holding `Space` down after `prefix` repeats `FirstAgent` across panes and never leaks
+/// `Space` into the terminal.
+#[cfg(unix)]
+#[test]
+fn holding_space_after_prefix_repeats_first_agent() {
+    let mut h = blocked_harness("ctrl+f", &[]);
+    let (window, a) = h.window();
+    assert!(h.ws.perform(Action::NewTab, a).unwrap());
+    let b = h.ws.focused_pane(window).unwrap();
+    assert!(h.ws.perform(Action::NewTab, b).unwrap());
+    wait_for_agent_panes(&mut h, window, 3);
+    let order: Vec<PaneId> = h.ws.agent_panes(window).iter().map(|r| r.pane).collect();
+    let [p1, p2, p3] = [order[0], order[1], order[2]];
+    assert!(h.ws.focus_pane(p1));
+    h.ws.poll_events();
+
+    let ctrl_f = KeyEvent::text(KeyCode::KeyF, Mods::CTRL, "f");
+    let space = KeyEvent::text(KeyCode::Space, Mods::empty(), " ");
+
+    assert!(h.event(p1, ctrl_f.clone()));
+    assert!(h.event(p1, release(ctrl_f)));
+    assert!(h.event(p1, space.clone()));
+    assert_eq!(h.ws.focused_pane(window), Some(p2));
+
+    // On Linux GTK the first repeat in the newly focused pane arrives as a Press.
+    assert!(h.ws.key_is_bound(&space));
+    assert!(h.event(p2, space.clone()));
+    assert_eq!(h.ws.focused_pane(window), Some(p3));
+
+    // Subsequent repeat wraps around back to p1.
+    assert!(h.event(p3, repeat(space.clone())));
+    assert_eq!(h.ws.focused_pane(window), Some(p1));
+    assert!(h.event(p1, release(space)));
+
+    // Nothing leaked into p1.
+    assert!(h.press(p1, KeyCode::KeyZ, Mods::empty(), "Z"));
+    h.wait_for(p1, "Z");
+    assert!(!h.screen(p1).contains(" Z"), "{}", h.screen(p1));
+}

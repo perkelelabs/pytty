@@ -1,11 +1,14 @@
 //! `PyTTYApp`: the core `Workspace` (windows, tabs, panes, sessions, config, actions).
 
 use std::ffi::{c_char, c_void};
-use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use pytty_core::{
-    Action, Appearance, Direction, PaneId, PasteOutcome, SplitId, TabId, WindowId, Workspace,
+    Action, Appearance, Direction, PaneId, PasteOutcome, SpawnOptions, SplitId, TabId, WindowId,
+    Workspace,
 };
 
 use crate::{log_err, owned_string, read_bytes, read_str};
@@ -22,6 +25,12 @@ pub struct PyTTYApp {
     pub(crate) startup_warnings: Vec<String>,
     /// The scripting socket (`pytty` CLI), once started.
     pub(crate) ipc: Option<pytty_ipc::Server>,
+    /// The web page of `[web]` (docs/web.md); its files are in the resources of the app.
+    pub(crate) web: pytty_web::Web,
+    /// Ports of other machines on the loopback here, by the machine and its port.
+    pub(crate) forwards: Vec<(String, u16, pytty_pty::tyttyy::PortForward)>,
+    /// The conversations that a page shows (docs/read.md).
+    pub(crate) readers: std::collections::HashMap<pytty_core::PaneId, pytty_read::Reader>,
     /// Close confirmations waiting for an answer, by the number Swift sees.
     pub(crate) close_requests: Vec<(u64, pytty_core::workspace::CloseRequestId)>,
     pub(crate) next_close_request: u64,
@@ -30,7 +39,7 @@ pub struct PyTTYApp {
 }
 
 /// `userdata` is the caller's; it is only handed back to the callback.
-struct SendPtr(*mut c_void);
+pub(crate) struct SendPtr(pub(crate) *mut c_void);
 // SAFETY: never dereferenced here; the caller promises the callback accepts it from any
 // thread (documented on `PyTTYNotifyCallback`).
 unsafe impl Send for SendPtr {}
@@ -38,7 +47,7 @@ unsafe impl Sync for SendPtr {}
 
 impl SendPtr {
     /// A method (not `.0`) so closures capture the whole `Send` wrapper.
-    fn get(&self) -> *mut c_void {
+    pub(crate) fn get(&self) -> *mut c_void {
         self.0
     }
 }
@@ -58,6 +67,15 @@ pub unsafe extern "C" fn pytty_app_warm_up(app: *mut PyTTYApp, scale: f32) {
         &config.font_config(config.font.size),
         scale,
     ));
+}
+
+/// Immediately compresses scrollback for every session (e.g. on an OS memory warning).
+///
+/// # Safety
+/// `app` is a live `PyTTYApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pytty_app_memory_pressure(app: *mut PyTTYApp) {
+    unsafe { self::app(app) }.ws.compress_scrollback_now();
 }
 
 /// Creates the app: loads the config file (`config_path`, or the platform default when
@@ -87,12 +105,16 @@ pub unsafe extern "C" fn pytty_app_new(
         }
     });
     let mut helper_warning = install_ctty_helper();
+    #[cfg_attr(target_os = "ios", allow(unused_mut))]
     let (mut ws, startup_warnings) = Workspace::load(path, notifier);
-    // Programs outlive the app in `tyttyy` when installed, falling back to `pytty-ptyd`.
-    if let Some(daemon) = Workspace::find_process_daemon() {
-        ws.enable_process_daemon(daemon);
+    #[cfg(not(target_os = "ios"))]
+    {
+        // Programs outlive the app in `tyttyy` when installed, falling back to `pytty-ptyd`.
+        if let Some(daemon) = Workspace::find_process_daemon() {
+            ws.enable_process_daemon(daemon);
+        }
+        ws.enable_local_tyttyy();
     }
-    ws.enable_local_tyttyy();
     let startup_warnings = helper_warning
         .take()
         .into_iter()
@@ -102,6 +124,9 @@ pub unsafe extern "C" fn pytty_app_new(
         ws,
         startup_warnings,
         ipc: None,
+        web: pytty_web::Web::new(pytty_web::Options::default()),
+        forwards: Vec::new(),
+        readers: std::collections::HashMap::new(),
         close_requests: Vec::new(),
         next_close_request: 1,
         import_plan: None,
@@ -113,6 +138,7 @@ pub unsafe extern "C" fn pytty_app_new(
 /// pytty-pty never writes its own copy to the temporary directory then. Outside a bundle
 /// (`swift run`, tests) pytty-pty's copy is used. Done once per process; a problem comes back
 /// as a startup warning.
+#[cfg(target_os = "macos")]
 fn install_ctty_helper() -> Option<String> {
     static INSTALLED: std::sync::Once = std::sync::Once::new();
     let mut warning = None;
@@ -132,6 +158,12 @@ fn install_ctty_helper() -> Option<String> {
         }
     });
     warning
+}
+
+/// An app on iOS starts no programs: its terminals are of another machine.
+#[cfg(not(target_os = "macos"))]
+fn install_ctty_helper() -> Option<String> {
+    None
 }
 
 /// Starts the scripting server for the `pytty` CLI (docs/scripting.md) at `socket_path`,
@@ -196,6 +228,26 @@ pub(crate) fn pane(id: u64) -> PaneId {
 pub unsafe extern "C" fn pytty_app_open_window(app: *mut PyTTYApp) -> u64 {
     let app = unsafe { self::app(app) };
     log_err("open window", app.ws.open_window(None)).map_or(0, WindowId::get)
+}
+
+/// [`pytty_app_open_window`] with a terminal of the machine `host`, a `[[hosts]]` entry. The
+/// new tabs of the window start there too, when the frontend shows machines
+/// ([`pytty_app_set_shows_machines`]). Returns 0 when the machine does not answer: a
+/// machine that starts can answer a moment later, so try again.
+///
+/// # Safety
+/// `app` is a live `PyTTYApp` (main thread); `host` is a NUL-terminated UTF-8 string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pytty_app_open_window_on(app: *mut PyTTYApp, host: *const c_char) -> u64 {
+    let app = unsafe { self::app(app) };
+    let Some(host) = (unsafe { read_str(host) }) else {
+        return 0;
+    };
+    let spawn = SpawnOptions {
+        host: Some(host.to_owned()),
+        ..SpawnOptions::default()
+    };
+    log_err("open window", app.ws.open_window_with(None, &spawn)).map_or(0, WindowId::get)
 }
 
 /// # Safety
@@ -296,6 +348,26 @@ pub unsafe extern "C" fn pytty_app_select_tab(app: *mut PyTTYApp, window: u64, t
     unsafe { self::app(app) }
         .ws
         .select_tab(WindowId::from_raw(window), TabId::from_raw(tab))
+}
+
+/// Sets the custom title of `tab`. NULL or an empty/whitespace-only string resets the
+/// tab to follow its focused pane's title again. Returns whether anything changed.
+///
+/// # Safety
+/// `app` is a live `PyTTYApp` (main thread); `title` is NULL or a valid string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pytty_app_set_tab_title(
+    app: *mut PyTTYApp,
+    tab: u64,
+    title: *const c_char,
+) -> bool {
+    let title = unsafe { read_str(title) }
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    unsafe { self::app(app) }
+        .ws
+        .set_tab_title(TabId::from_raw(tab), title)
 }
 
 /// Hold automatic tab ordering until the native tab drag ends or is cancelled.

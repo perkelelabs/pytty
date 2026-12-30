@@ -29,6 +29,16 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The font of the file, when it has all characters of the text.
+fn covering<'a>(data: &'a Blob<u8>, text: &str) -> Option<FontRef<'a>> {
+    let font = FontRef::from_index(data.as_ref(), 0).ok()?;
+    let charmap = font.charmap();
+    text.chars()
+        .filter(|&c| !is_ignorable(c))
+        .all(|c| charmap.map(c).is_some())
+        .then_some(font)
+}
+
 pub(crate) fn add_font(name: &str, data: Blob<u8>) {
     lock(&FONTS).insert(PathBuf::from(name), data);
 }
@@ -38,7 +48,11 @@ pub(crate) fn font(path: &std::path::Path) -> Option<Blob<u8>> {
 }
 
 pub(crate) fn take_missing_text() -> Vec<String> {
-    std::mem::take(&mut lock(&MISSING).new)
+    let mut texts = std::mem::take(&mut lock(&MISSING).new);
+    // A font can have come since then.
+    let fonts = lock(&FONTS);
+    texts.retain(|text| !fonts.values().any(|data| covering(data, text).is_some()));
+    texts
 }
 
 pub(crate) fn family_files(_name: &str) -> Vec<PathBuf> {
@@ -65,17 +79,9 @@ impl SystemFallback for WebFallback {
     ) -> Option<FontLocation> {
         let mut found = None;
         for (path, data) in lock(&FONTS).iter() {
-            let Ok(font) = FontRef::from_index(data.as_ref(), 0) else {
+            let Some(font) = covering(data, text) else {
                 continue;
             };
-            let charmap = font.charmap();
-            if !text
-                .chars()
-                .filter(|&c| !is_ignorable(c))
-                .all(|c| charmap.map(c).is_some())
-            {
-                continue;
-            }
             let location = FontLocation {
                 path: path.clone(),
                 index: 0,

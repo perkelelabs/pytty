@@ -4,9 +4,9 @@ use std::path::{Path, PathBuf};
 
 use crate::FontStyle;
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 mod coretext;
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 pub(crate) use coretext::{
     CoreTextFallback as PlatformFallback, CoreTextRasterizer as PlatformRasterizer, family_files,
     family_for_postscript_name,
@@ -28,11 +28,11 @@ pub(crate) use {
     web::{WebFallback as PlatformFallback, family_files, family_for_postscript_name},
 };
 
-#[cfg(not(any(target_os = "macos", windows, target_family = "wasm")))]
+#[cfg(not(any(target_vendor = "apple", windows, target_family = "wasm")))]
 mod fontconfig;
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(not(any(target_vendor = "apple", windows)))]
 mod swash;
-#[cfg(not(any(target_os = "macos", windows, target_family = "wasm")))]
+#[cfg(not(any(target_vendor = "apple", windows, target_family = "wasm")))]
 pub(crate) use {
     fontconfig::{
         FontconfigFallback as PlatformFallback, family_files, family_for_postscript_name,
@@ -46,9 +46,9 @@ pub(crate) use {
 pub(crate) fn generic_monospace() -> Vec<String> {
     #[cfg(target_family = "wasm")]
     return Vec::new();
-    #[cfg(not(any(target_os = "macos", windows, target_family = "wasm")))]
+    #[cfg(not(any(target_vendor = "apple", windows, target_family = "wasm")))]
     return fontconfig::generic_monospace().into_iter().collect();
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     return vec!["Courier".into(), "Courier New".into()];
     #[cfg(windows)]
     return vec!["Consolas".into()];
@@ -81,17 +81,17 @@ pub(crate) struct FallbackBase<'a> {
     pub family: &'a str,
     /// The style's primary face: its data, file and index in the file.
     #[cfg_attr(
-        not(target_os = "macos"),
+        not(target_vendor = "apple"),
         allow(dead_code, reason = "other platforms go by family name")
     )]
     pub data: &'a [u8],
     #[cfg_attr(
-        not(target_os = "macos"),
+        not(target_vendor = "apple"),
         allow(dead_code, reason = "other platforms go by family name")
     )]
     pub path: Option<&'a Path>,
     #[cfg_attr(
-        not(target_os = "macos"),
+        not(target_vendor = "apple"),
         allow(dead_code, reason = "other platforms go by family name")
     )]
     pub index: u32,

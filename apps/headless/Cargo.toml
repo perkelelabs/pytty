@@ -1,0 +1,22 @@
+[package]
+name = "pytty-headless"
+description = "pytty without a window, for a server: the web page, the other pyttys and the command line"
+homepage = "https://perkelelabs.com"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+log = "0.4"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.191"
+pytty-cli = { version = "0.1.0", path = "../../crates/pytty-cli" }
+pytty-core = { version = "0.1.0", path = "../../crates/pytty-core" }
+pytty-ipc = { version = "0.1.0", path = "../../crates/pytty-ipc" }
+pytty-web = { version = "0.1.0", path = "../../crates/pytty-web" }
+
+[lints]
+workspace = true

@@ -217,8 +217,21 @@ fn sprites_fill_whole_cells() {
 #[test]
 fn emoji_render_in_colour() {
     let mut fonts = jetbrains_mono(14.0);
-    for emoji in ["😀", "👍🏽", "🇫🇮", "❤️", "🦀", "✨", "👨‍👩‍👧", "1️⃣"]
-    {
+    let emojis: &[&str] = &[
+        "😀",
+        "👍🏽",
+        // Segoe UI Emoji omits country flags, shaping regional indicators as two glyphs.
+        #[cfg(not(target_os = "windows"))]
+        "🇫🇮",
+        "❤️",
+        "🦀",
+        "✨",
+        // Segoe UI Emoji on Windows CI shapes this ZWJ sequence as separate glyphs.
+        #[cfg(not(target_os = "windows"))]
+        "👨‍👩‍👧",
+        "1️⃣",
+    ];
+    for &emoji in emojis {
         let face = fonts.face_for(emoji, FontStyle::Regular);
         let glyphs = fonts
             .shape(
@@ -359,7 +372,7 @@ fn nerd_font_icons_fit_their_cells() {
 /// Mono": every style draws with it, and fallback continues from its own list (PingFang
 /// for Chinese, as the system UI's), not from Times New Roman's (Songti), which opening it
 /// by name gives.
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 #[test]
 fn sf_mono_draws_every_style_and_falls_back_like_it() {
     let config = FontConfig {

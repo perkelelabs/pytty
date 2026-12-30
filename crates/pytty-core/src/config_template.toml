@@ -28,7 +28,7 @@
 # padding = 6                 # points around the grid
 # opacity = 1.0
 # blur = false                # blur behind a translucent background
-# dim_inactive_panes = 0.75   # dim unfocused split panes; 0.0 is off
+# dim_inactive_panes = 0.25   # dim unfocused split panes; 0.0 is off
 # confirm_close = true
 # undo_close_seconds = 10     # seconds to keep a closed pane, tab or window for Undo Close; 0 is off
 # tab_order = "manual"        # attention puts blocked, error and done tabs first, in that order
@@ -76,13 +76,13 @@
 # background = "#15191f"
 # cursor = "#ffffff"          # default: the colour of the text under the cursor
 # cursor_text = "#000000"
-# selection_background = "#b3d7ff"
-# selection_foreground = "#000000"
+# selection_background = "#1f3a5c"
+# selection_foreground = "#ffffff"
 # search_match = "#8a6d1f"
 # search_match_active = "#d08a18"
 # badge = "#dcdcdc"            # default: the foreground
 # cursor_guide = "#a6e8ff"     # with terminal.cursor_guide
-# palette = ["#14191e", "#b43c2a", "#00c200", "#c7c400", "#2744c7", "#c040be", "#00c5c7", "#c7c7c7",
+# palette = ["#14191e", "#e85d4a", "#00c200", "#c7c400", "#6ea4ff", "#c040be", "#00c5c7", "#c7c7c7",
 #            "#686868", "#dd7975", "#58e790", "#ece100", "#a7abf2", "#e17ee1", "#60fdff", "#ffffff"]
 # palette_overrides = { 208 = "#ff8700" }
 
@@ -118,6 +118,7 @@
 
 [notifications]
 # desktop = true              # notifications programs send (OSC 9, OSC 777)
+# agent_finished = false      # notify when an agent finishes (OSC 7501 done)
 # long_command_seconds = 10   # notify when a longer command finishes (shell integration); 0: off
 # only_when_unfocused = true
 # bell = "sound"              # sound, visual, both, none
@@ -142,7 +143,7 @@
 # url = "https://jira.example.com/browse/$0"  # $0 = match, $1... = groups; or action = "select"
 # [[links.open]]              # the first rule that matches a link opens it
 # name = "Rust"
-# kind = "web"                # web, folder, image, file_line (path:12), file (other files)
+# kind = "web"                # web, folder, image, file_line (path:12), executable, file (other files)
 # pattern = "https://github.com/rust-lang/*"  # files: "*.md" or "~/notes/**"; unset: all
 # open = "program"            # program, window or tab (program in a new one), editor, file_manager, system
 # program = "firefox {url}"   # files: {path}, {line}, {column}
@@ -164,6 +165,19 @@
 # agent_programs = ["claude", "codex", "agy", "antigravity", "pi", "opencode"]  # foreground program names
 # navigation_follows = false  # navigation mode shows the selected space or pane at once
 
+[cluster]
+# Your pyttys on several computers show the same spaces and tabs (docs/cluster.md).
+# enabled = false
+# name = "laptop"             # this computer for the others; empty: the host name
+# owner = "me@example.com"    # the only Tailscale login that gets in; empty: that of this computer
+# peers = ["desktop"]         # Tailscale names of other computers: one is enough
+
+[web]
+# enabled = false             # this pytty as a web page on 127.0.0.1, for `tailscale serve` (docs/web.md)
+# port = 9090
+# link_ports = "9001-9008"    # links to servers of the machines open through these ports; empty: off
+# agent = "claude"            # the command of the New Agent button of the page; empty: no button
+
 [startup]
 # run = []                    # e.g. ["my-session-tool", "restore"], after the initial windows open
 
@@ -174,6 +188,7 @@
 # contents = false            # with each terminal's screen and scrollback (state dir)
 # skip = ["top"]              # foreground program names to omit when saving panes
 # processes = true            # programs keep running across quit, crash and update (macOS, Linux)
+# show_new_sessions = false   # terminals that start in the web version or on another computer get a tab here
 # commands = true             # restart saved pane commands and environments after reboot/exit
 # skip_commands = ["rm", ...] # foreground commands not to restart automatically
 

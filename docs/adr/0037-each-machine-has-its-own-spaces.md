@@ -1,6 +1,6 @@
 # Each machine has its own spaces, and the machine on screen is that of the space on screen
 
-Status: accepted. Extends ADR 0030 with a level above the space. ADR 0038 moves a tab to another
+Status: accepted. ADR 0041 makes the spaces of a machine the same in each pytty.
 machine.
 
 A pane can run on another machine through `tyttyy` (`[[hosts]]`). A program cannot move from

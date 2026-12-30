@@ -6,6 +6,9 @@
 //! only where the frontend shows spaces ([`Workspace::set_shows_spaces`]), and never in the
 //! hotkey window.
 
+use std::sync::Arc;
+
+use super::ProjectIcon;
 use super::{SpawnOptions, Unavailable, Workspace};
 use crate::config::{AgentsSort, SidebarShow};
 use crate::layout::{PaneId, SpaceId, TabId, TabPlace, TabSnapshot, WindowId};
@@ -35,6 +38,9 @@ pub struct SpaceSnapshot {
     /// The name that the user gave; without it, `name` follows the directory of the first
     /// tab.
     pub custom_name: Option<String>,
+    /// The favicon of its project, when all its tabs are in one repository of this computer
+    /// that has one. It can come later than the first read ([`Workspace::spaces_revision`]).
+    pub icon: Option<Arc<ProjectIcon>>,
     /// The index of its active tab in `tabs`.
     pub active_tab: usize,
     pub tabs: Vec<TabSnapshot>,
@@ -187,8 +193,8 @@ impl Workspace {
 
     /// The window that has `space`.
     pub fn window_of_space(&self, space: SpaceId) -> Option<WindowId> {
-        let has = |w: &&super::Window| w.layout.space_index(space).is_some();
-        self.windows.iter().find(has).map(|w| w.id)
+        let has = |w: &super::Window| w.layout.space_index(space).is_some();
+        self.windows_by_use().find(|w| has(w)).map(|w| w.id)
     }
 
     /// The space of the tab that shows `pane`. For a pinned pane, it is the space on
@@ -238,6 +244,7 @@ impl Workspace {
         spawn: &SpawnOptions,
     ) -> Result<Option<OpenedTab>> {
         self.end_key_sequence();
+        self.end_first_agent_cycle();
         if space.is_none() && self.perform_tmux(crate::Action::NewTab, pane) {
             return Ok(None);
         }
@@ -374,6 +381,7 @@ impl Workspace {
     /// Show `space` in its window (a click on its row). [`Workspace::activate_pane`] with
     /// [`Workspace::space_pane`] also brings the window to the front.
     pub fn select_space(&mut self, space: SpaceId) -> bool {
+        self.end_first_agent_cycle();
         let Some(window) = self.window_of_space(space) else {
             return false;
         };
@@ -602,6 +610,7 @@ impl Workspace {
                     number: w.layout.place_on_machine(index) + 1,
                     name: self.name_of_space(space, w.layout.place_on_machine(index)),
                     custom_name: space.name.clone(),
+                    icon: self.icon_of_space(space),
                     active_tab: space.active_index(),
                     tabs: self.tab_snapshots(w, index),
                 })

@@ -214,7 +214,7 @@ impl Gpu {
 }
 
 /// Renderers in windows: Metal, Direct3D 12, Vulkan (dmabufs).
-const WINDOW_BACKENDS: wgpu::Backends = if cfg!(target_os = "macos") {
+const WINDOW_BACKENDS: wgpu::Backends = if cfg!(target_vendor = "apple") {
     wgpu::Backends::METAL
 } else if cfg!(windows) {
     wgpu::Backends::DX12
@@ -260,4 +260,14 @@ pub(crate) fn window_adapter() -> Result<wgpu::AdapterInfo, RenderError> {
     request_adapter(&instance(WINDOW_BACKENDS), None)
         .or_else(|_| request_adapter(&instance(OFFSCREEN_BACKENDS), None))
         .map(|adapter| adapter.get_info())
+}
+
+/// Serialises unit tests that create or destroy wgpu devices in the same process: software
+/// Vulkan (Mesa lavapipe) can SIGSEGV when two threads create and destroy instances or
+/// devices concurrently, and `device.destroy()` invalidates the shared device for other
+/// tests.
+#[cfg(test)]
+pub(crate) fn test_lock() -> MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(PoisonError::into_inner)
 }

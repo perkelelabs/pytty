@@ -48,10 +48,10 @@ impl Default for Theme {
         let mut palette = TermColors::default().palette;
         palette[..16].copy_from_slice(&[
             Rgb::new(0x14, 0x19, 0x1e),
-            Rgb::new(0xb4, 0x3c, 0x2a),
+            Rgb::new(0xe8, 0x5d, 0x4a),
             Rgb::new(0x00, 0xc2, 0x00),
             Rgb::new(0xc7, 0xc4, 0x00),
-            Rgb::new(0x27, 0x44, 0xc7),
+            Rgb::new(0x6e, 0xa4, 0xff),
             Rgb::new(0xc0, 0x40, 0xbe),
             Rgb::new(0x00, 0xc5, 0xc7),
             Rgb::new(0xc7, 0xc7, 0xc7),
@@ -70,8 +70,8 @@ impl Default for Theme {
             palette,
             cursor: Some(Rgb::WHITE),
             cursor_text: Some(Rgb::BLACK),
-            selection_background: Some(Rgb::new(0xb3, 0xd7, 0xff)),
-            selection_foreground: Some(Rgb::BLACK),
+            selection_background: Some(Rgb::new(0x1f, 0x3a, 0x5c)),
+            selection_foreground: Some(Rgb::WHITE),
             search_match: Rgb::new(0x8a, 0x6d, 0x1f),
             search_match_active: Rgb::new(0xd0, 0x8a, 0x18),
             prompt_mark: Rgb::new(0x6c, 0x77, 0x89),

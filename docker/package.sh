@@ -21,6 +21,9 @@ cargo build --release -p pytty-linux -p pytty-ptyd
 strip -s "$CARGO_TARGET_DIR/release/pytty-linux" "$CARGO_TARGET_DIR/release/pytty-ptyd"
 # /usr/share/pytty/build-info: a running pytty reads it to find a newer installed build.
 scripts/build-info.sh "$CARGO_TARGET_DIR/release/pytty-linux" "$CARGO_TARGET_DIR/release/build-info"
+# The web page of `scripts/linux.sh web`.
+rm -rf "$CARGO_TARGET_DIR/release/web"
+cp -r build/web "$CARGO_TARGET_DIR/release/web"
 
 case "$kind" in
     rpm) cargo generate-rpm -p apps/linux -o "$out/" ;;

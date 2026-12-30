@@ -43,14 +43,14 @@ pub(crate) struct FaceSource<'a> {
     /// The file `data` was mapped from, for platform APIs that prefer to open fonts
     /// themselves. `None` for fonts that only exist in memory.
     #[cfg_attr(
-        not(any(target_os = "macos", windows)),
+        not(any(target_vendor = "apple", windows)),
         allow(dead_code, reason = "swash reads the mapped data")
     )]
     pub path: Option<&'a Path>,
     pub index: u32,
     /// Size in px the face is mostly rasterized at (CoreText fonts carry a size).
     #[cfg_attr(
-        not(target_os = "macos"),
+        not(target_vendor = "apple"),
         allow(dead_code, reason = "only CoreText fonts carry a size")
     )]
     pub size: f32,

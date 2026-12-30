@@ -9,6 +9,7 @@
 //! core).
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 
@@ -50,6 +51,8 @@ fn page_icon(id: &str) -> &'static str {
         "links" => "insert-link-symbolic",
         "triggers" => "system-run-symbolic",
         "machines" => "computer-symbolic",
+        "cluster" => "network-workgroup-symbolic",
+        "web" => "web-browser-symbolic",
         _ => "view-more-symbolic",
     }
 }
@@ -1238,6 +1241,7 @@ impl SchemePicker {
             .title(option.title)
             .subtitle(&option.help)
             .build();
+        row.set_factory(Some(&combo_value_factory()));
         let names: Rc<RefCell<Vec<String>>> = Rc::default();
         let updating = Rc::new(Cell::new(false));
         let commit = Rc::new(commit);
@@ -1430,6 +1434,151 @@ fn row(option: &ConfigOption, prefs: Weak<Prefs>) -> gtk::Widget {
     option_row(option, committer(option, prefs))
 }
 
+/// Maximum width (in logical pixels) for a closed `AdwComboRow` value to stay unellipsized.
+/// In `AdwActionRow`, a wrapping multi-line subtitle has a large unwrapped natural width, so
+/// GTK's box allocation shrinks any ellipsized suffix to its minimum width ("..."). Keeping
+/// values up to this width unellipsized ensures every built-in option displays in full beside
+/// multi-line subtitles while still fitting in a 360 px window.
+const COMBO_VALUE_MAX_UNELLIPSIZED_PX: i32 = 220;
+
+/// Minimum width (in average characters) for an ellipsized value on a closed `AdwComboRow`
+/// so a long subtitle cannot crush a long user-defined name to "...".
+const COMBO_VALUE_MIN_CHARS: i32 = 20;
+
+/// Maximum natural width (in average characters) for the selected value on a closed
+/// `AdwComboRow`.
+pub const COMBO_VALUE_MAX_CHARS: i32 = 32;
+
+/// Maximum natural width (in average characters) for items in an open `AdwComboRow` popover.
+pub const COMBO_LIST_MAX_CHARS: i32 = 48;
+
+/// Factory for the selected value on a closed `AdwComboRow`.
+pub fn combo_value_factory() -> gtk::SignalListItemFactory {
+    let factory = gtk::SignalListItemFactory::new();
+    factory.connect_setup(|_, item| {
+        let item = item.downcast_ref::<gtk::ListItem>().expect("a ListItem");
+        let label = gtk::Label::builder()
+            .xalign(0.0)
+            .valign(gtk::Align::Center)
+            .build();
+        item.set_child(Some(&label));
+    });
+    factory.connect_bind(|_, item| {
+        let item = item.downcast_ref::<gtk::ListItem>().expect("a ListItem");
+        let label = item.child().and_downcast::<gtk::Label>().expect("a Label");
+        let text = item
+            .item()
+            .and_downcast::<gtk::StringObject>()
+            .map(|s| s.string())
+            .unwrap_or_default();
+        label.set_label(&text);
+        label.set_tooltip_text((!text.is_empty()).then_some(text.as_str()));
+        let (text_px, _) = label.create_pango_layout(Some(&text)).pixel_size();
+        if text_px <= COMBO_VALUE_MAX_UNELLIPSIZED_PX {
+            label.set_ellipsize(pango::EllipsizeMode::None);
+            label.set_width_chars(-1);
+            label.set_max_width_chars(-1);
+        } else {
+            label.set_ellipsize(pango::EllipsizeMode::End);
+            label.set_width_chars(COMBO_VALUE_MIN_CHARS);
+            label.set_max_width_chars(COMBO_VALUE_MAX_CHARS);
+        }
+    });
+    factory
+}
+
+/// Factory for the popup list of a text `AdwComboRow`, with full option labels (up to
+/// [`COMBO_LIST_MAX_CHARS`]), tooltips and a checkmark on the selected item.
+fn combo_list_factory(row: &adw::ComboRow) -> gtk::SignalListItemFactory {
+    let factory = gtk::SignalListItemFactory::new();
+    factory.connect_setup(|_, item| {
+        let item = item.downcast_ref::<gtk::ListItem>().expect("a ListItem");
+        let box_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let label = gtk::Label::builder()
+            .xalign(0.0)
+            .valign(gtk::Align::Center)
+            .hexpand(true)
+            .ellipsize(pango::EllipsizeMode::End)
+            .max_width_chars(COMBO_LIST_MAX_CHARS)
+            .build();
+        let check = gtk::Image::builder()
+            .icon_name("object-select-symbolic")
+            .valign(gtk::Align::Center)
+            .opacity(0.0)
+            .build();
+        box_row.append(&label);
+        box_row.append(&check);
+        item.set_child(Some(&box_row));
+    });
+    let handlers: Rc<RefCell<HashMap<usize, glib::SignalHandlerId>>> = Rc::default();
+    let row_bind = row.downgrade();
+    let handlers_bind = handlers.clone();
+    factory.connect_bind(move |_, item| {
+        let item = item.downcast_ref::<gtk::ListItem>().expect("a ListItem");
+        let box_row = item.child().and_downcast::<gtk::Box>().expect("a Box");
+        let label = box_row
+            .first_child()
+            .and_downcast::<gtk::Label>()
+            .expect("a Label");
+        let check = box_row
+            .last_child()
+            .and_downcast::<gtk::Image>()
+            .expect("an Image");
+        let text = item
+            .item()
+            .and_downcast::<gtk::StringObject>()
+            .map(|s| s.string())
+            .unwrap_or_default();
+        label.set_label(&text);
+        label.set_tooltip_text((!text.is_empty()).then_some(text.as_str()));
+        let key = item.as_ptr() as usize;
+        if let Some(row) = row_bind.upgrade() {
+            if let Some(old) = handlers_bind.borrow_mut().remove(&key) {
+                row.disconnect(old);
+            }
+            check.set_opacity(if row.selected() == item.position() {
+                1.0
+            } else {
+                0.0
+            });
+            let id = row.connect_selected_notify(glib::clone!(
+                #[weak]
+                item,
+                #[weak]
+                check,
+                move |row| {
+                    check.set_opacity(if row.selected() == item.position() {
+                        1.0
+                    } else {
+                        0.0
+                    });
+                }
+            ));
+            handlers_bind.borrow_mut().insert(key, id);
+        }
+    });
+    let row_unbind = row.downgrade();
+    factory.connect_unbind(move |_, item| {
+        let item = item.downcast_ref::<gtk::ListItem>().expect("a ListItem");
+        let key = item.as_ptr() as usize;
+        if let Some(id) = handlers.borrow_mut().remove(&key)
+            && let Some(row) = row_unbind.upgrade()
+        {
+            row.disconnect(id);
+        }
+    });
+    factory
+}
+
+/// Attaches widened value and popup list factories to a text `AdwComboRow`. When the row uses
+/// its subtitle for the selected value, only the popup list factory is set.
+pub fn widen_combo_row(row: &adw::ComboRow) {
+    if !row.uses_subtitle() {
+        row.set_factory(Some(&combo_value_factory()));
+    }
+    row.set_list_factory(Some(&combo_list_factory(row)));
+}
+
 /// The row of `option` by its kind, showing its value (its default when unset), that writes
 /// a new value with `commit`.
 pub fn option_row(option: &ConfigOption, commit: impl Fn(ConfigValue) + 'static) -> gtk::Widget {
@@ -1483,6 +1632,7 @@ pub fn option_row(option: &ConfigOption, commit: impl Fn(ConfigValue) + 'static)
                 .model(&gtk::StringList::new(&labels))
                 .selected(selected as u32)
                 .build();
+            widen_combo_row(&row);
             let values: Vec<&'static str> = choices.iter().map(|c| c.value).collect();
             row.connect_selected_notify(move |row| {
                 if let Some(v) = values.get(row.selected() as usize) {

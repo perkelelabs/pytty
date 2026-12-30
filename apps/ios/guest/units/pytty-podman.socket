@@ -1,0 +1,9 @@
+[Unit]
+Description=podman at the address where a server has that of its host
+
+[Socket]
+ListenStream=/run/koppi-podman/podman.sock
+# The systems from before 2026-12-26 look for it here.
+Symlinks=/run/peti-podman/podman.sock
+SocketUser=1000
+SocketMode=0600

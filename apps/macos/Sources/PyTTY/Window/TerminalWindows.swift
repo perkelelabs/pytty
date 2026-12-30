@@ -79,6 +79,9 @@ final class TerminalWindows: CoreDelegate {
     private var tabDragSawMouseDown = false
     private var tabDragWindow: NSWindow?
     private var tabDragTab: UInt64?
+    /// The grabbed tab is known: AppKit selects a neighbour as the tab leaves the bar, so the
+    /// selected tab says nothing after that.
+    private var tabDragLocked = false
     private var tabDragTarget: (group: WindowGroup, space: UInt64)?
 
     init(core: Core) {
@@ -238,6 +241,7 @@ final class TerminalWindows: CoreDelegate {
         tabDragInitialWindows = []
         tabDragWindow = nil
         tabDragTab = nil
+        tabDragLocked = false
         groups.values.forEach { $0.close() }
         groups.removeAll()
         collectGarbage()
@@ -293,6 +297,10 @@ final class TerminalWindows: CoreDelegate {
             _ = paneViews[event.pane]?.insert(NSPasteboard.general)
         case PYTTY_EVENT_KIND_PASTE_ESCAPED_REQUESTED:
             paneViews[event.pane]?.pasteEscaped(NSPasteboard.general)
+        case PYTTY_EVENT_KIND_FILES_READY:
+            paneViews[event.pane]?.paste(text: event.text ?? "", dropped: event.code != 0)
+        case PYTTY_EVENT_KIND_FILES_FAILED:
+            showFilesFailed(event.text ?? "", in: questionWindow(for: event.pane))
         case PYTTY_EVENT_KIND_INSERT_PATH_READY:
             insertPath?.ready(event.pane)
         case PYTTY_EVENT_KIND_FONT_SIZE_CHANGED:
@@ -391,6 +399,8 @@ final class TerminalWindows: CoreDelegate {
             smokeLog("activate window \(event.window)")
             FocusPolicy.show(window)
             FocusPolicy.activate()
+        case PYTTY_EVENT_KIND_MACHINE_UNREACHABLE:
+            showMachineUnreachable(event.text ?? "", in: groups[event.window]?.activeWindow)
         case PYTTY_EVENT_KIND_UPDATE_INSTALLED:
             updateEvents = true
         case PYTTY_EVENT_KIND_QUIT:
@@ -644,20 +654,27 @@ final class TerminalWindows: CoreDelegate {
     private func updateTabDragTarget() {
         guard let sourceID = trackingTabWindow else { return }
         let mouse = NSEvent.mouseLocation
+        let pointerMoved = hypot(mouse.x - tabDragOrigin.x, mouse.y - tabDragOrigin.y) >= 4
         // Before tear-off, all initial tabs share one tabGroup and AppKit selects the grabbed
-        // tab. After tear-off, the tabs split across groups: the grabbed tab is the one that
-        // moved away from the original window frame (or the previously tracked `tabDragWindow`).
+        // tab: once the pointer moves, that tab is the dragged one until the end. If the tabs
+        // split across groups before that was seen, the grabbed tab is the one that moved away
+        // from the original window frame (or the previously tracked `tabDragWindow`).
         let allStillGrouped = tabDragInitialWindows.count <= 1
             || tabDragInitialWindows.allSatisfy { $0.tabGroup === tabDragInitialWindows[0].tabGroup }
         let detached: NSWindow?
         if !allStillGrouped {
-            detached = tabDragInitialWindows.first { $0.frame.origin != tabDragInitialFrame.origin }
-                ?? tabDragWindow
-            tabDragWindow = detached
+            if !tabDragLocked {
+                tabDragWindow = tabDragInitialWindows.first { $0.frame.origin != tabDragInitialFrame.origin }
+                    ?? tabDragWindow
+                tabDragLocked = true
+            }
+            detached = tabDragWindow
         } else {
             detached = nil
-            if let selected = tabDragInitialWindows.first?.tabGroup?.selectedWindow {
+            if !tabDragLocked, let native = tabDragInitialWindows.first?.tabGroup, let selected = native.selectedWindow {
                 tabDragWindow = selected
+                // The tab overview does not select the tab that a drag takes.
+                tabDragLocked = pointerMoved && !native.isOverviewVisible
             }
         }
         tabDragTab = tabDragWindow.flatMap(tabID(of:))
@@ -670,7 +687,7 @@ final class TerminalWindows: CoreDelegate {
                 controller.hostSidebar(sourceGroup.sidebar)
             }
         }
-        let moved = detached != nil || hypot(mouse.x - tabDragOrigin.x, mouse.y - tabDragOrigin.y) >= 4
+        let moved = detached != nil || pointerMoved
         var found: (group: WindowGroup, space: UInt64)?
         if moved, let tab = tabDragTab {
             let draggedWindow = tabs[tab]?.window
@@ -715,6 +732,7 @@ final class TerminalWindows: CoreDelegate {
         tabDragSawMouseDown = false
         tabDragWindow = nil
         tabDragTab = nil
+        tabDragLocked = false
         trackingTabWindow = nil
         if let drop, let tab, core.moveTabToSpace(tab, space: drop.space) {
             smokeLog("tab \(tab) dropped on space \(drop.space)")
@@ -814,8 +832,17 @@ final class TerminalWindows: CoreDelegate {
     /// The program of a link or the editor did not start: a sheet on the window of the pane (a
     /// second one waits for the first). A smoke run also logs it, and shows no modal alert.
     private func showProgramFailed(_ program: String, _ error: String, in window: NSWindow?) {
+        showWarning("Cannot start \(program): \(error)", in: window)
+    }
+
+    /// Pasted or dropped files did not reach the machine of the pane.
+    private func showFilesFailed(_ error: String, in window: NSWindow?) {
+        showWarning("Cannot send the file: \(error)", in: window)
+    }
+
+    private func showWarning(_ text: String, in window: NSWindow?) {
         let alert = NSAlert()
-        alert.messageText = "Cannot start \(program): \(error)"
+        alert.messageText = text
         alert.alertStyle = .warning
         if FocusPolicy.isSmokeTest { attention.smokeLog.append(alert.messageText) }
         if let window {
@@ -823,6 +850,18 @@ final class TerminalWindows: CoreDelegate {
         } else if !FocusPolicy.isSmokeTest {
             alert.runModal()
         }
+    }
+
+    /// A new terminal could not start on `machine`. One sheet at a time: each press of New Tab
+    /// sends the event again.
+    private func showMachineUnreachable(_ machine: String, in window: NSWindow?) {
+        smokeLog("machine unreachable \(machine)")
+        guard let window, window.attachedSheet == nil else { return }
+        let alert = NSAlert()
+        alert.messageText = "\(machine) does not answer"
+        alert.informativeText = "No terminal opened. pytty tries to connect again until the machine answers."
+        alert.alertStyle = .warning
+        alert.beginSheetModal(for: window)
     }
 
     /// A program asks to read the clipboard (OSC 52): with `confirm`, ask first, on the window

@@ -4,6 +4,9 @@
 //! opens there with the same splits, and closes here. A tab with only shells needs no command:
 //! new shells start in the same directories.
 //!
+//! A pytty with no move command, such as the one of a phone, asks another member of its cluster
+//! that has one (docs/cluster.md). That member moves the tab, and all members see the result.
+//!
 //! The command runs on a worker thread, and `poll_events` takes its answer. Until then the tab
 //! stays, also when its programs end.
 
@@ -20,6 +23,7 @@ use serde::{Deserialize, Serialize};
 
 use super::restore::{PaneCommandMeta, RestoredCommand, capture_live_pane};
 use super::{AgentPaneState, SpawnOptions, Unavailable, Workspace, WorkspaceEvent};
+use crate::cluster::net::{MoveAnswer, MoveAsk, MoveNote};
 use crate::layout::{Node, PaneId, Space, SpaceId, SplitId, Tab, TabId, TabPlace, WindowId};
 use crate::session::Session;
 
@@ -44,6 +48,17 @@ pub(super) struct TabMoves {
     moves: Vec<Move>,
     /// What the worker threads found.
     finished: Arc<Mutex<Vec<(TabId, Outcome)>>>,
+    /// The number of the last question to another member.
+    asked: u64,
+}
+
+/// Another member that has a part in a move.
+#[derive(Clone)]
+enum Partner {
+    /// It does the move for this pytty: its id, the number of the connection and of the question.
+    Does { id: String, link: u64, number: u64 },
+    /// It asked for the move: its id and the number of the question.
+    Asked { id: String, number: u64 },
 }
 
 struct Move {
@@ -59,6 +74,7 @@ struct Move {
     panes: Vec<PaneId>,
     /// The panes whose program ended during the move.
     ended: Vec<(PaneId, ExitStatus)>,
+    partner: Option<Partner>,
 }
 
 /// What the move command said: a pane of the answer for each pane of the question.
@@ -255,9 +271,9 @@ impl Workspace {
         if panes.iter().any(waits) {
             return Some(Unavailable::NotNow);
         }
-        let command = self.move_command(from.as_deref(), machine);
-        (command.is_none() && !self.programs_of_tab(tab).is_empty())
-            .then_some(Unavailable::NoMoveCommand)
+        let can = self.move_command(from.as_deref(), machine).is_some()
+            || self.mover(tab, from.as_deref(), machine).is_some();
+        (!can && !self.programs_of_tab(tab).is_empty()).then_some(Unavailable::NoMoveCommand)
     }
 
     /// What to ask the user before the move of `tab` to `machine`: a program works, or it is
@@ -315,6 +331,12 @@ impl Workspace {
             return false;
         };
         let from = self.machine_of_space(here);
+        let command = self.move_command(from.as_deref(), machine);
+        if command.is_none()
+            && let Some((id, link, shared)) = self.mover(tab, from.as_deref(), machine)
+        {
+            return self.ask_mover(tab, window, machine, space, (id, link), shared);
+        }
         let sources: Vec<(PaneId, PaneSource)> = panes
             .into_iter()
             .filter_map(|pane| {
@@ -329,7 +351,6 @@ impl Workspace {
             })
             .collect();
         let (panes, sources): (Vec<_>, Vec<_>) = sources.into_iter().unzip();
-        let command = self.move_command(from.as_deref(), machine);
         let to = machine.map(str::to_owned);
         let finished = self.moves.finished.clone();
         let (notifier, pending) = (self.notifier.clone(), self.notify_pending.clone());
@@ -352,10 +373,174 @@ impl Workspace {
             space,
             panes,
             ended: Vec::new(),
+            partner: None,
         };
         self.push_move(&moving, TabMoveState::Started);
         self.moves.moves.push(moving);
         true
+    }
+
+    /// The member of the cluster that can move `tab` between the two machines: its id, the number
+    /// of the connection, and the id of the tab there.
+    pub(super) fn mover(
+        &self,
+        tab: TabId,
+        from: Option<&str>,
+        to: Option<&str>,
+    ) -> Option<(String, u64, String)> {
+        let node = self.cluster_node()?;
+        let shared = self.shared_id_of_tab(tab)?;
+        let (id, link) = node.mover(&self.shared_machine(from), &self.shared_machine(to))?;
+        Some((id, link, shared))
+    }
+
+    fn ask_mover(
+        &mut self,
+        tab: TabId,
+        window: WindowId,
+        machine: Option<&str>,
+        space: Option<SpaceId>,
+        (id, link): (String, u64),
+        shared: String,
+    ) -> bool {
+        let Some((title, panes)) = self.find_tab(tab).map(|t| (self.tab_title(t), t.panes()))
+        else {
+            return false;
+        };
+        self.moves.asked += 1;
+        let number = self.moves.asked;
+        let ask = MoveAsk {
+            number,
+            tab: shared,
+            machine: self.shared_machine(machine),
+            space: space.and_then(|space| self.shared_id_of_space(space)),
+        };
+        let node = self.cluster_node();
+        if !node.is_some_and(|node| node.tell(&id, MoveNote::Ask(ask))) {
+            return false;
+        }
+        let moving = Move {
+            tab,
+            title,
+            window,
+            machine: machine.map(str::to_owned),
+            space,
+            panes,
+            ended: Vec::new(),
+            partner: Some(Partner::Does { id, link, number }),
+        };
+        self.push_move(&moving, TabMoveState::Started);
+        self.moves.moves.push(moving);
+        true
+    }
+
+    /// Do the move that the member `from` asks for.
+    fn move_for(&mut self, from: &str, ask: &MoveAsk) -> Result<(), String> {
+        let gone = || "The tab is not there any more".to_owned();
+        let tab = self.tab_of_shared(&ask.tab).ok_or_else(gone)?;
+        let (window, here) = self.space_of_tab(tab).ok_or_else(gone)?;
+        let machine = self.machine_of_shared(&ask.machine);
+        let machine = machine.ok_or_else(|| format!("{} is not known here", ask.machine))?;
+        let machine = machine.as_deref();
+        let here = self.machine_of_space(here);
+        // Never pass the question on: two members could ask each other for ever.
+        if self.move_command(here.as_deref(), machine).is_none() {
+            return Err(Unavailable::NoMoveCommand.to_string());
+        }
+        if let Some(reason) = self.move_tab_to_machine_unavailable(tab, window, machine) {
+            return Err(reason.to_string());
+        }
+        let space = ask.space.as_deref().and_then(|id| self.space_of_shared(id));
+        // The user of the other member sees how it goes, not the one here.
+        let before = self.events.len();
+        if !self.move_tab_to_machine(tab, window, machine, space) {
+            return Err(Unavailable::NotNow.to_string());
+        }
+        self.events.truncate(before);
+        if let Some(m) = self.moves.moves.last_mut() {
+            m.partner = Some(Partner::Asked {
+                id: from.to_owned(),
+                number: ask.number,
+            });
+        }
+        Ok(())
+    }
+
+    /// The questions of other members, and their answers to those of this one.
+    fn take_move_notes(&mut self) {
+        let Some(node) = self.cluster_node().cloned() else {
+            return;
+        };
+        for (member, note) in node.take_notes() {
+            match note {
+                MoveNote::Ask(ask) => {
+                    if let Err(reason) = self.move_for(&member, &ask) {
+                        let answer = MoveAnswer {
+                            number: ask.number,
+                            space: None,
+                            failed: Some(reason),
+                        };
+                        node.tell(&member, MoveNote::Answer(answer));
+                    }
+                }
+                MoveNote::Answer(answer) => {
+                    let ours = |m: &Move| {
+                        matches!(&m.partner, Some(Partner::Does { id, number, .. })
+                            if *id == member && *number == answer.number)
+                    };
+                    if let Some(at) = self.moves.moves.iter().position(ours) {
+                        let m = self.moves.moves.remove(at);
+                        self.mover_answered(&m, answer);
+                    }
+                }
+            }
+        }
+        // The answer can be lost with the connection.
+        let lost = |m: &Move| {
+            matches!(&m.partner, Some(Partner::Does { id, link, .. })
+                if node.link(id) != Some(*link))
+        };
+        while let Some(at) = self.moves.moves.iter().position(lost) {
+            let m = self.moves.moves.remove(at);
+            let answer = MoveAnswer {
+                number: 0,
+                space: None,
+                failed: Some(
+                    "The connection to the computer that moves the tab ended. It can still finish \
+                     the move."
+                        .to_owned(),
+                ),
+            };
+            self.mover_answered(&m, answer);
+        }
+    }
+
+    fn mover_answered(&mut self, m: &Move, answer: MoveAnswer) {
+        let state = match answer.failed {
+            Some(reason) => {
+                self.continue_here(m, &HashMap::new());
+                TabMoveState::Failed(reason)
+            }
+            None => {
+                let panes = self.find_tab(m.tab).map(Tab::panes).unwrap_or_default();
+                for pane in panes.into_iter().filter(|pane| m.panes.contains(pane)) {
+                    self.close_pane(pane);
+                }
+                let space = answer.space.and_then(|id| self.space_of_shared(&id));
+                let space = space.or(m.space);
+                let space = space.or_else(|| self.space_of_machine(m.window, m.machine.as_deref()));
+                TabMoveState::Done {
+                    // The space can be new, and come with the next look at the shared state.
+                    space: space.unwrap_or_else(|| SpaceId::from_raw(0)),
+                }
+            }
+        };
+        self.push_move(m, state);
+    }
+
+    /// Whether `tab` waits for the end of its move.
+    pub(super) fn moves_tab(&self, tab: TabId) -> bool {
+        self.moves.moves.iter().any(|m| m.tab == tab)
     }
 
     fn push_move(&mut self, m: &Move, state: TabMoveState) {
@@ -410,8 +595,14 @@ impl Workspace {
         true
     }
 
+    /// Whether a tab waits for its move command.
+    pub(super) fn moves_tabs(&self) -> bool {
+        !self.moves.moves.is_empty()
+    }
+
     /// In `poll_events`: open the tabs whose move command answered.
     pub(super) fn take_tab_moves(&mut self) {
+        self.take_move_notes();
         let finished = std::mem::take(&mut *self.moves.finished.lock());
         for (tab, outcome) in finished {
             let Some(at) = self.moves.moves.iter().position(|m| m.tab == tab) else {
@@ -420,6 +611,7 @@ impl Workspace {
             let m = self.moves.moves.remove(at);
             // The user closed it in the meantime.
             if self.find_tab(tab).is_none() {
+                self.answer_asker(&m, &Err("The tab closed".to_owned()));
                 continue;
             }
             let answers: HashMap<PaneId, MovedPane> =
@@ -428,15 +620,34 @@ impl Workspace {
                 Some(reason) => Err(reason),
                 None => self.open_moved(&m, &answers),
             };
+            if result.is_err() {
+                self.continue_here(&m, &answers);
+            }
+            if self.answer_asker(&m, &result) {
+                continue;
+            }
             let state = match result {
                 Ok(space) => TabMoveState::Done { space },
-                Err(reason) => {
-                    self.continue_here(&m, &answers);
-                    TabMoveState::Failed(reason)
-                }
+                Err(reason) => TabMoveState::Failed(reason),
             };
             self.push_move(&m, state);
         }
+    }
+
+    /// Tell the member that asked for the move how it ended. `false`: the user here did.
+    fn answer_asker(&self, m: &Move, result: &Result<SpaceId, String>) -> bool {
+        let Some(Partner::Asked { id, number }) = &m.partner else {
+            return false;
+        };
+        let answer = MoveAnswer {
+            number: *number,
+            space: (result.as_ref().ok()).and_then(|&space| self.shared_id_of_space(space)),
+            failed: result.as_ref().err().cloned(),
+        };
+        if let Some(node) = self.cluster_node() {
+            node.tell(id, MoveNote::Answer(answer));
+        }
+        true
     }
 
     /// Open the tab of `m` on its machine and close it here.
@@ -448,6 +659,7 @@ impl Workspace {
         let gone = || "The window closed".to_owned();
         let tab = self.find_tab(m.tab).ok_or_else(gone)?;
         let (old, focused, title) = (tab.panes(), tab.focused(), tab.title.clone());
+        let favorite = tab.favorite;
         let root = tab.root().clone();
         let (_, here) = self.space_of_tab(m.tab).ok_or_else(gone)?;
         if !self.has_machines(m.window) {
@@ -476,6 +688,7 @@ impl Workspace {
         let root = with_panes(&root, &new).ok_or_else(gone)?;
         let mut moved = Tab::from_root(root, new.get(&focused).copied(), None);
         moved.title = title;
+        moved.favorite = favorite;
 
         let (target, name) = self.space_for_move(m, here);
         let machine = m.machine.clone();

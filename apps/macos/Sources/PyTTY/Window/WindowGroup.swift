@@ -28,6 +28,8 @@ final class WindowGroup {
 
     /// All spaces of the window (`refreshSpaces`); `layout` has the tabs of the one on screen.
     private(set) var spaces: WindowSpaces?
+    /// The rows of the machines list; empty when there is only this computer.
+    private var machines: [MachineInfo] = []
     /// The panes of the spaces that do not show: their views stay (ADR 0035).
     private(set) var hiddenPanes: Set<PaneID> = []
     /// The space on screen at the last `apply`.
@@ -37,10 +39,18 @@ final class WindowGroup {
     private(set) lazy var sidebar: SidebarView = {
         let view = SidebarView()
         view.look = windows.sidebarLook
+        view.onPressMachine = { [weak self] index in self?.pressMachine(index) }
         view.onPress = { [weak self] index in self?.pressSpace(index) }
         view.onPressAgent = { [weak self] index in self?.pressAgent(index) }
         view.onMove = { [weak self] from, to in self?.moveSpace(from, to: to) }
         view.menuOfRow = { [weak self] index in self?.spaceMenu(index) }
+        view.menuOfAgent = { [weak self] pane in self?.agentMenu(pane) }
+        view.canMoveAgent = { [weak self] pane, space in
+            guard let self, let row = self.agentRow(pane) else { return false }
+            return self.core.moveTabToSpaceUnavailable(row.tab, space: space) == nil
+        }
+        view.onMoveAgent = { [weak self] pane, space in self?.moveAgent(pane, to: space) }
+        view.onNewSpace = { [weak self] in self?.perform("new_space") }
         view.onToggleSort = { [weak self] in self?.perform("toggle_agents_sort") }
         view.onDragDivider = { [weak self] share in self?.dividerDragged(to: share) }
         view.onResetDivider = { [weak self] in self?.dividerReset() }
@@ -454,7 +464,28 @@ final class WindowGroup {
             agentRowsRevision = revision
             agentRows = core.agentsList(id)
         }
-        let spaceRows = spaces.spaces.enumerated().map { index, space in
+        machines = core.machines(id)
+        let machineRows = machines.enumerated().map { index, machine in
+            let (link, words) = switch machine.link {
+            case PYTTY_MACHINE_LINK_CONNECTED: ("", "Connected")
+            case PYTTY_MACHINE_LINK_CONNECTING: ("...", "Connecting")
+            case PYTTY_MACHINE_LINK_OFFLINE: ("offline", "Does not answer")
+            case PYTTY_MACHINE_LINK_REFUSED: ("refused", "Refuses the connection")
+            default: ("", "This computer")
+            }
+            let texts = [machine.name, words] + [Core.title(of: machine.state)].compactMap(\.self)
+            return SidebarListRow.Data(
+                item: .machine(machine.machine),
+                number: "",
+                title: machine.name,
+                state: machine.state,
+                label: "Machine " + texts.joined(separator: ", "),
+                toolTip: texts.joined(separator: "\n"),
+                isCurrent: machine.active,
+                isSelected: navigation.map { $0.kind == PYTTY_SIDEBAR_ITEM_KIND_MACHINE && $0.id == UInt64(index) } ?? false,
+                subtitle: link)
+        }
+        let spaceRows = spaces.ofShownMachine.enumerated().map { index, space in
             let state = core.spaceState(window: id, space: space.id)
             let words = Core.title(of: state)
             return SidebarListRow.Data(
@@ -498,8 +529,8 @@ final class WindowGroup {
                 subtitle: row.subtitle,
                 isPriority: isPriority)
         }
-        sidebar.show(spaceRows, agents: agentData, isPriority: isPriority)
-        announce(navigation, label: (spaceRows + agentData).first(where: \.isSelected)?.label)
+        sidebar.show(spaceRows, agents: agentData, machines: machineRows, isPriority: isPriority)
+        announce(navigation, label: (machineRows + spaceRows + agentData).first(where: \.isSelected)?.label)
     }
 
     private func dividerDragged(to share: UInt32) {
@@ -534,9 +565,17 @@ final class WindowGroup {
         refreshSidebar()
     }
 
+    /// A click on a machine ends navigation mode, then shows the space of it that the window
+    /// showed last, or a new one.
+    private func pressMachine(_ index: Int) {
+        guard let machine = machines[safe: index] else { return }
+        core.endSidebarNavigation()
+        core.selectMachine(id, machine.machine)
+    }
+
     /// A click on a row (or VoiceOver's press) ends navigation mode, then shows the space.
     private func pressSpace(_ index: Int) {
-        guard let space = spaces?.spaces[safe: index] else { return }
+        guard let space = spaces?.ofShownMachine[safe: index] else { return }
         core.endSidebarNavigation()
         core.selectSpace(space.id)
     }
@@ -557,13 +596,13 @@ final class WindowGroup {
 
     /// A row dropped on another: the space takes the place of that row.
     private func moveSpace(_ from: Int, to: Int) {
-        guard let space = spaces?.spaces[safe: from] else { return }
+        guard let space = spaces?.ofShownMachine[safe: from] else { return }
         core.moveSpace(space.id, to: to)
     }
 
     /// The menu of a row, built at the click: the actions on that space.
     func spaceMenu(_ index: Int) -> NSMenu? {
-        guard let space = spaces?.spaces[safe: index] else { return nil }
+        guard let space = spaces?.ofShownMachine[safe: index] else { return nil }
         let menu = NSMenu()
         menu.autoenablesItems = false
         let perform = { [weak self] (action: String) in
@@ -585,6 +624,47 @@ final class WindowGroup {
         })
         menu.addItem(.separator())
         menu.addItem(closureMenuItem("Close Space") { perform("close_space") })
+        return menu
+    }
+
+    /// The row of `pane` in the agents list, nil for a pinned pane, which is in no tab.
+    private func agentRow(_ pane: PaneID) -> AgentPaneInfo? {
+        agentRows.first { $0.kind == PYTTY_AGENT_ROW_KIND_AGENT && $0.pane == pane && $0.tab != 0 }
+    }
+
+    /// Moves the tab of an agent row, also a tab of another space or window.
+    private func moveAgent(_ pane: PaneID, to space: UInt64) {
+        guard let row = agentRow(pane) else { return }
+        core.moveTabToSpace(row.tab, space: space)
+    }
+
+    /// The menu of an agent row, built at the click: "Move to Space" with the other spaces of
+    /// this window on the machine of the tab, or one dimmed item with the reason.
+    private func agentMenu(_ pane: PaneID) -> NSMenu? {
+        guard let row = agentRow(pane),
+              let here = core.spaces(row.window)?.spaces.first(where: { $0.id == row.space }) else { return nil }
+        let targets = NSMenu()
+        targets.autoenablesItems = false
+        // The number of a space counts the spaces of its machine.
+        let spaces = (core.spaces(id)?.spaces ?? []).filter { $0.machine == here.machine }
+        for (index, space) in spaces.enumerated() where space.id != here.id {
+            if let reason = core.moveTabToSpaceUnavailable(row.tab, space: space.id) {
+                targets.removeAllItems()
+                targets.addItem(closureMenuItem(reason, enabled: false) {})
+                break
+            }
+            targets.addItem(closureMenuItem("\(index + 1) \(space.name)") { [weak self] in
+                self?.moveAgent(pane, to: space.id)
+            })
+        }
+        if targets.items.isEmpty {
+            targets.addItem(closureMenuItem("Needs 2 or more spaces", enabled: false) {})
+        }
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        let item = NSMenuItem(title: "Move to Space", action: nil, keyEquivalent: "")
+        item.submenu = targets
+        menu.addItem(item)
         return menu
     }
 

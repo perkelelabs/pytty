@@ -88,7 +88,7 @@ offers Open Configuration.
 | `padding` | integer, 0 to 100 | `6` | Space around the grid, in points. |
 | `opacity` | number, 0 to 1 | `1.0` | Background opacity, 0.0 (clear) to 1.0 (opaque). |
 | `blur` | bool | `false` | Blur what shows through a translucent background (where the platform can). |
-| `dim_inactive_panes` | number, 0 to 1 | `0.75` | Dim split panes other than the tab's focused one: a veil of the background colour at this opacity; 0.0 is off. |
+| `dim_inactive_panes` | number, 0 to 1 | `0.25` | Dim split panes other than the tab's focused one: a veil of the background colour at this opacity; 0.0 is off. |
 | `confirm_close` | bool | `true` | Ask before closing a window with running programs. |
 | `undo_close_seconds` | integer, 0 to 3600 | `10` | Seconds to keep a closed pane, tab or window running so Undo Close can bring it back; 0 turns undo off. |
 | `tab_order` | `manual`, `attention` | `"manual"` | Keep tabs in manual order, or group them by their most urgent pane. Blocked tabs come first, followed by error, done, and the rest. Each group keeps its manual order. |
@@ -96,7 +96,7 @@ offers Open Configuration.
 | `new_tab_split_ratio` | number, 0.1 to 0.9 | `0.6` | Share of the tab given to the first pane when `new_tab_split` is enabled (0.6 is 60/40). |
 | `pane_title_bars` | `split`, `always`, `never` | `"split"` | A title bar on each pane: drag it to move the pane, click its pin to show the pane in every tab. `split`: while a tab shows more than one pane. |
 | `menu_bar` | `alt`, `always`, `never` | `"alt"` | Linux: when the menu bar (File, Edit, View, Profiles, Window, Help) shows. `alt`: a tap of the Alt key shows it over the top row, and the terminal keeps its size; `always`: it has its own row above the tabs; `never`: stays hidden and ignores Alt taps. |
-| `tab_bar_buttons` | bool | `true` | Show the buttons in the tab bar (Show Spaces, New Space and New Tab on macOS and Linux; the New Tab button on Windows). |
+| `tab_bar_buttons` | bool | `true` | Show the buttons in the tab bar (Show Spaces, New Space and New Tab on macOS and Linux; the New Tab and Settings buttons on Windows). |
 
 ## `[terminal]` Terminal
 
@@ -135,7 +135,7 @@ offers Open Configuration.
 | `cursor` | colour | unset | Cursor colour; unset uses the colour of the text under it. |
 | `cursor_text` | colour | unset | Text under a block cursor; unset uses the background. |
 | `selection_foreground` | colour | unset | Selected text; unset keeps the text colour. |
-| `selection_background` | colour | unset | Selection background; default `#b3d7ff`. |
+| `selection_background` | colour | unset | Selection background; default `#1f3a5c` (dark) or `#b3d7ff` (light). |
 | `palette` | list of colours | `[]` | The 16 ANSI colours (0-7 normal, 8-15 bright); fewer entries set a prefix. |
 | `palette_overrides` | table | `{}` | Further palette entries by index, 0-255, e.g. `{ 208 = "#ff8700" }`. |
 | `search_match` | colour | unset | Search matches. |
@@ -152,7 +152,7 @@ offers Open Configuration.
 | `cursor` | colour | unset | Cursor colour; unset uses the colour of the text under it. |
 | `cursor_text` | colour | unset | Text under a block cursor; unset uses the background. |
 | `selection_foreground` | colour | unset | Selected text; unset keeps the text colour. |
-| `selection_background` | colour | unset | Selection background; default `#b3d7ff`. |
+| `selection_background` | colour | unset | Selection background; default `#1f3a5c` (dark) or `#b3d7ff` (light). |
 | `palette` | list of colours | `[]` | The 16 ANSI colours (0-7 normal, 8-15 bright); fewer entries set a prefix. |
 | `palette_overrides` | table | `{}` | Further palette entries by index, 0-255, e.g. `{ 208 = "#ff8700" }`. |
 | `search_match` | colour | unset | Search matches. |
@@ -169,7 +169,7 @@ offers Open Configuration.
 | `cursor` | colour | unset | Cursor colour; unset uses the colour of the text under it. |
 | `cursor_text` | colour | unset | Text under a block cursor; unset uses the background. |
 | `selection_foreground` | colour | unset | Selected text; unset keeps the text colour. |
-| `selection_background` | colour | unset | Selection background; default `#b3d7ff`. |
+| `selection_background` | colour | unset | Selection background; default `#1f3a5c` (dark) or `#b3d7ff` (light). |
 | `palette` | list of colours | `[]` | The 16 ANSI colours (0-7 normal, 8-15 bright); fewer entries set a prefix. |
 | `palette_overrides` | table | `{}` | Further palette entries by index, 0-255, e.g. `{ 208 = "#ff8700" }`. |
 | `search_match` | colour | unset | Search matches. |
@@ -211,6 +211,7 @@ On Linux the desktop limits some options; the settings window says so on each ro
 | Option | Type | Default | Description |
 |---|---|---|---|
 | `desktop` | bool | `true` | Show desktop notifications programs send (OSC 9, OSC 777). |
+| `agent_finished` | bool | `false` | Notify when an agent finishes (OSC 7501 `done`). |
 | `long_command_seconds` | integer, 0 to 86400 | `10` | Notify when a command that ran at least this many seconds finishes; 0 is off. Needs shell integration. |
 | `only_when_unfocused` | bool | `true` | Only notify while the pane is not focused. |
 | `bell` | `sound`, `visual`, `both`, `none` | `"sound"` | What the bell does. |
@@ -245,7 +246,7 @@ Configuration** uses `editor` and no rule.
 | Field | Value |
 |---|---|
 | `name` | A name for the rule (optional) |
-| `kind` | `web` (default), `folder`, `image`, `file_line` or `file`. Each link has one kind |
+| `kind` | `web` (default), `folder`, `image`, `file_line`, `executable` or `file`. Each link has one kind; an executable file is also a `file` |
 | `pattern` | The links of the kind that the rule is for; unset: all |
 | `open` | `program` (default), `window` (the program in a new pytty window), `tab` (the program in a new pytty tab), `split_right` (a split pane to the right), `split_down` (a split pane below), `editor`, `file_manager` or `system` (the default application) |
 | `program` | For `program`, `window`, `tab`, `split_right` and `split_down`: the command |
@@ -257,6 +258,7 @@ Configuration** uses `editor` and no rule.
 | `folder` | Folders | The file manager |
 | `image` | Files with the extension png, jpg, jpeg, gif, webp, svg, bmp, tif, tiff, avif, heic, ico or jxl | The default application |
 | `file_line` | Files with a line (`src/main.rs:12`), also images | `editor`, else the default application |
+| `executable` | Files without a line that you can run, also without an extension. `env {path}` as the command runs the file itself | As `file` |
 | `file` | All other files | `editor`, else the default application |
 
 Patterns are globs: `*`, `?`, `[ab]`, `{a,b}`.
@@ -351,6 +353,7 @@ on_exit = "shell"
 | `window_frame` | `last`, `default` | `"last"` | Where a restored window opens. `last`: with the size that it had, and on its screen at its place where the desktop permits. `default`: as a new window, with the Columns and Rows of the Window settings. A maximized or full screen window keeps that state. |
 | `contents` | bool | `false` | Also restore each terminal's screen and scrollback. Off by default: scrollback can hold secrets, and it is stored unencrypted in the state directory (private to you: 0700 directory and 0600 files on macOS and Linux, your per-user folder on Windows). |
 | `processes` | bool | `true` | Keep the programs in the panes running when the app quits, crashes or is updated, and show them again at the next launch (macOS and Linux, on Windows only the terminals on a server; needs `enabled`). Uses the standalone `tyttyy` backend when installed and falls back to the bundled `pytty-ptyd` daemon; while no app runs it keeps the end of each program's output (4 MiB) and the terminal's screen and scrollback. Closing a pane, tab or window ends its programs as always, except the close button (or Alt+F4) of the last window on Linux and Windows, which quits as Quit does when programs run on; `quit_and_end_programs` quits and ends them all. Off: programs end with the app. |
+| `show_new_sessions` | bool | `false` | Show a terminal that starts somewhere else, for example in the web version or in pytty on another computer, as a new tab here too: each running `tyttyy` session of this computer and of the `[[hosts]]` that no pane shows gets a tab, without a change of what is on screen. pytty connects to all `[[hosts]]` at launch. The tab shows the same terminal, so closing it ends the program for all. Needs `enabled` and `processes`: without them, quitting would end the terminals of the others. It is always on with `[cluster]`. |
 | `skip` | list of strings | `[]` | Omit panes running these foreground program names at save time, including their scrollback. Names match exactly (on Windows, case and a final `.exe` are optional). On macOS a program has two names, and either one matches: the name of the file that runs (`2.1.345` for the `claude` of the installer, `node` for `pi`) and the name that started it (`argv[0]`: `claude`, or the title that `pi` sets). An unknown foreground program is kept. |
 | `commands` | bool | `true` | Restart each pane's command and environment when its process is no longer running (for example after a restart of the computer). Both panes started with a custom command or environment and foreground programs running inside a shell are saved unencrypted in the private state directory (0700 directory and 0600 files on macOS and Linux, your per-user folder on Windows) with their non-ephemeral environment changes. Turn this off if you do not want command lines or per-pane environment variables saved to disk. Commands listed in `skip_commands` are not restarted, and neither are the programs that `quit_and_end_programs` ended. |
 | `skip_commands` | list of strings | `["rm", "rmdir", "mv", "cp", "dd", "mkfs", "shred", "wipefs", "fdisk", "parted", "kill", "killall", "pkill", "reboot", "poweroff", "shutdown", "halt", "sudo", "su", "doas", "passwd", "chmod", "chown", "git", "cargo", "rustc", "just", "make", "cmake", "ninja", "npm", "pnpm", "yarn", "pip", "pip3", "uv", "dnf", "apt", "apt-get", "pacman", "rpm", "flatpak", "podman", "docker", "systemctl", "time", "nice", "nohup", "timeout", "xargs", "watch", "strace", "ltrace", "clear", "exit", "logout"]` | Foreground command names that are not restarted by `commands` (destructive, one-shot, or privilege-escalation tools). Names match the command basename (on Windows, case and `.exe` are optional). Panes explicitly launched with a custom command still come back. |
@@ -381,10 +384,28 @@ on_exit = "shell"
 |---|---|---|---|
 | `show` | `auto`, `always` | `"auto"` | When a window shows its sidebar by default. `auto`: with two or more spaces; `always`: also with one space. Show Sidebar (`toggle_sidebar`) overrides one window, until this setting changes. |
 | `width` | integer, 140 to 960 | `200` | Default width of the sidebar in logical pixels (points on macOS), 140 to 960. Dragging the edge changes one window, until this setting changes. |
-| `agents_scope` | `space`, `all`, `window` | `"space"` | The agent panes of the `space` on screen, of `all` windows, or of the `window`. Next Agent and Previous Agent follow it. First Agent by Priority looks in all windows with `space` too. Where pytty shows no spaces (Windows), `space` is the same as `all`. |
+| `agents_scope` | `space`, `all`, `window` | `"space"` | The agent panes of the `space` on screen, of `all` windows, or of the `window`. Next Agent and Previous Agent follow it. First Agent by Priority looks in all windows with `space` too. |
 | `agents_sort` | `spaces`, `priority` | `"spaces"` | `spaces` (Grouped): the order of the windows, spaces and tabs, with a heading row for each space. `priority` (Priority): needs you, failed, finished (in each of these the newest first), working, idle, unknown. Sort Agents by Priority (`toggle_agents_sort`) changes the order of one window, until this setting changes. |
 | `agent_programs` | list of strings | `["claude", "codex", "agy", "antigravity", "pi", "opencode"]` | Foreground program names that make a pane an agent pane. A pane whose program reports its state (OSC 7501) or a status (OSC 21337) is an agent pane also without its name here. Names match exactly (on Windows, case and a final `.exe` are optional), and on macOS the name of the file that runs or the name that started the program (the `claude` of the installer runs a file `2.1.345`; the Homebrew cask of `agy` runs `antigravity`). Linux keeps only the first 15 characters of a program name, so a longer name never matches there. Empty: only the reports make agent panes. |
 | `navigation_follows` | bool | `false` | In navigation mode (`navigate_sidebar`), show each space and agent pane while the selection moves; Esc goes back to the pane where the mode started. Off: the window changes only at Enter. An agent pane of another window shows only at Enter. |
+
+## `[cluster]` Shared Tabs
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `enabled` | bool | `false` | Show the same machines, spaces and tabs as pytty on your other computers and your phone. They connect through Tailscale. Each one keeps its own tab on screen. A terminal that runs with no tab gets one, quitting pytty ends no program, and closing a tab ends its programs for all. Only the devices in `~/.config/tyttyy/devices` can connect to this computer: without that list, none. Needs `tyttyy` on each computer. How to set it up: docs/cluster.md. |
+| `name` | string | `""` | The name of this computer on the others. Give each one its own name, and keep it: the terminals are known by it. Empty: the host name. |
+| `owner` | string | `""` | The Tailscale login of the only user who can connect. Empty: the login of this computer. |
+| `peers` | list of strings | `[]` | Tailscale names of your other computers. One is enough: pytty learns about all others from it. |
+
+## `[web]` Web Page
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `enabled` | bool | `false` | Show this pytty as a web page, for a phone or another computer. It answers only on this computer, at `127.0.0.1`; `tailscale serve` brings it to your other devices. Only your devices in the file `~/.config/tyttyy/devices` get in, because the page is a shell on this computer: docs/web.md. |
+| `port` | integer, 1 to 65535 | `9090` | The port of the web page. |
+| `link_ports` | string | `""` | Ports for links to servers on this computer and on the other machines, such as `9001-9008`: a link to `http://127.0.0.1:3000` in a terminal then opens in the browser through one of them. `tailscale serve` must bring out each one with the same number. Empty: such links do not open. |
+| `agent` | string | `""` | The command of the New Agent button of the page, such as `claude`. It runs in your shell on the machine that the page shows. Empty: no button. |
 
 ## Commands
 
@@ -519,17 +540,22 @@ the sidebar:
 ```toml
 [[hosts]]
 name = "main"
-transport = ["peti", "connect", "main"]
-move_command = ["peti-sync", "move"]
+transport = ["koppi", "connect", "main"]
+move_command = ["koppi-sync", "move"]
 ```
 
 | Key | Default | Meaning |
 |---|---|---|
 | `name` | | The name in the machines list, and for `pytty new-tab --host` |
-| `transport` | `["ssh", "<name>", "tyttyy", "serve"]` | The command that connects its stdin and stdout to `tyttyy serve` on the machine |
+| `transport` | `["ssh", "<name>", "tyttyy", "serve"]` | The command that connects its stdin and stdout to `tyttyy serve` on the machine. `["unix", "<path>"]` connects to a Unix socket instead (macOS, Linux, iOS), and `["tcp", "<machine>:9092"]` to a `tyttyy listen` in the tailnet, without ssh ([cluster.md](cluster.md)) |
 | `move_command` | | The command of this computer that moves the programs of a tab to the machine and back. Without it, only a tab with no program can move |
 | `udp` | `true` | Change to UDP after the SSH handshake. Not used with `transport` |
 | `predictive_echo_ms` | `50` | Show typed text before the machine echoes it, from this latency |
+
+On a slow connection typed text and deletions show at once, underlined, until the machine answers, as in mosh. This
+works where the program is known to echo what you type at the cursor: at a prompt after its first command, in the
+field of an agent, or in the insert mode of an editor. A password never shows. After Tab, Enter or an arrow key the
+next text waits for the answer, because only the machine knows the line then.
 
 - Each machine has its own spaces. A new tab, split, space or window starts on the machine on
   screen. A tab with a command or a directory of its own starts on this computer.
@@ -550,6 +576,7 @@ the other machine, and says how each one continues there. It gets one JSON objec
 
 - `from` and `to` are names of `[[hosts]]`, and `null` is this computer. Between two other machines,
   pytty uses the command of `to`.
+- Without a command here, another pytty of the [cluster](cluster.md#moves) that has one does the move.
 - `pid` is the first process of the pane, on the machine of the pane, or `null` when it ended. `session` is its `tyttyy`
   session or `null`. `cwd` can be `null`. `command` is empty when only a shell runs, and always for a
   pane of another machine.
@@ -621,7 +648,7 @@ imported: a scheme or quake key you never set stays pytty's default.
 
 `[keybindings]` maps shortcuts to action ids, layered over the platform defaults (Cmd on
 macOS, Ctrl+Shift elsewhere, with the exceptions of ADR 0033: the prefix `ctrl+f`, the
-agent chords `alt+shift+up` and `alt+shift+down`, and on Linux and macOS the space chords
+agent chords `alt+shift+up` and `alt+shift+down`, and the space chords
 `ctrl+1` to `ctrl+9`, `alt+up`, `alt+down`, `ctrl+shift+s` and `ctrl+shift+b`);
 `"unbind"` removes a default. Shortcut syntax and the action list are in
 [core-api.md](core-api.md#actions).

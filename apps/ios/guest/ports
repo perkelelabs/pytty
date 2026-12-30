@@ -1,0 +1,135 @@
+#!/usr/bin/python3
+"""Tells the app which TCP ports the Linux listens on, so that the app opens the same ports on
+the localhost of the phone (docs/ios.md). QEMU reaches only the address of the network card, so
+a server that listens on 127.0.0.1 or ::1 alone gets a relay on that address.
+
+    ports <device of the virtio port "ports">    one line for each message: "3000 5173"
+
+The app sends the line "poweroff" to shut down.
+"""
+import ipaddress
+import os
+import socket
+import subprocess
+import sys
+import threading
+import time
+
+CARD = "10.0.2.15"
+# `tyttyy listen`: the app has a way of its own to the sessions (`terminal`).
+HIDDEN = {9092}
+
+
+def address(text):
+    """An address of /proc/net/tcp*: 32-bit words in the byte order of the processor."""
+    raw = bytes.fromhex(text)
+    raw = b"".join(raw[i : i + 4][::-1] for i in range(0, len(raw), 4))
+    found = ipaddress.ip_address(raw)
+    return getattr(found, "ipv4_mapped", None) or found
+
+
+def listening(lines):
+    """The addresses that listen, by port, from the lines of /proc/net/tcp and tcp6."""
+    ports = {}
+    for line in lines:
+        fields = line.split()
+        if len(fields) > 3 and fields[3] == "0A":
+            host, port = fields[1].split(":")
+            if int(port, 16) >= 1024 and int(port, 16) not in HIDDEN:
+                ports.setdefault(int(port, 16), set()).add(address(host))
+    return ports
+
+
+def copy(source, target):
+    try:
+        while data := source.recv(65536):
+            target.sendall(data)
+        target.shutdown(socket.SHUT_WR)
+    except OSError:
+        # The other direction must end too.
+        for end in (source, target):
+            try:
+                end.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+
+def connect(client, host, port):
+    with client:
+        try:
+            server = socket.create_connection((host, port), 5)
+        except OSError:
+            return
+        with server:
+            server.settimeout(None)
+            back = threading.Thread(target=copy, args=(server, client), daemon=True)
+            back.start()
+            copy(client, server)
+            back.join()
+
+
+def relay(listener, host, port):
+    while True:
+        try:
+            client, _ = listener.accept()
+        except OSError:
+            return
+        threading.Thread(target=connect, args=(client, host, port), daemon=True).start()
+
+
+def commands(channel):
+    line = b""
+    while True:
+        # Nothing at once while the app is not connected.
+        data = os.read(channel, 64)
+        if not data:
+            time.sleep(0.5)
+            continue
+        line = (line + data)[-64:]
+        if b"poweroff\n" in line:
+            subprocess.run(["systemctl", "poweroff"])
+            return
+
+
+def main(device):
+    relays = {}
+    sent, sent_at = None, 0
+    # The device can be open once only.
+    channel = os.open(device, os.O_RDWR | os.O_NOCTTY)
+    threading.Thread(target=commands, args=(channel,), daemon=True).start()
+    with open(channel, "w") as out:
+        while True:
+            lines = []
+            for name in ("tcp", "tcp6"):
+                with open("/proc/net/" + name) as table:
+                    lines += table.readlines()[1:]
+            ports = listening(lines)
+            for port in list(relays):
+                # Only the relay is left, or the server now listens on every address.
+                ports.get(port, set()).discard(ipaddress.ip_address(CARD))
+                if not any(a.is_loopback for a in ports.get(port, ())):
+                    # shutdown() wakes the thread in accept(), close() alone does not.
+                    relays[port].shutdown(socket.SHUT_RDWR)
+                    relays.pop(port).close()
+                    if not ports.get(port):
+                        ports.pop(port, None)
+            for port, hosts in ports.items():
+                if port not in relays and all(a.is_loopback for a in hosts):
+                    try:
+                        listener = socket.create_server((CARD, port))
+                    except OSError:
+                        continue
+                    relays[port] = listener
+                    host = str(min(hosts, key=lambda a: a.version))
+                    threading.Thread(target=relay, args=(listener, host, port), daemon=True).start()
+            message = " ".join(map(str, sorted(ports)))
+            # Also without a change, for an app that connected after the last message.
+            if message != sent or time.monotonic() - sent_at > 5:
+                out.write(message + "\n")
+                out.flush()
+                sent, sent_at = message, time.monotonic()
+            time.sleep(1)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1])

@@ -21,8 +21,9 @@
 //! actions `space-rename`, `space-move-up`, `space-move-down` and `space-close`). A drag of a
 //! space row changes the order of the spaces. A tab that the user drops on a space row moves
 //! to that space ([`SpaceDrop`]). A click on an agent row gives the focus to its pane, also in
-//! another space or window, and a click on a heading row shows its space. The rows do not
-//! take the keyboard focus: it stays in the terminal.
+//! another space or window, and a click on a heading row shows its space. The context menu of
+//! an agent row moves its tab to another space or machine (`PyTTYWindow::agent_menu`). The rows
+//! do not take the keyboard focus: it stays in the terminal.
 //!
 //! The sort label at the right of the `agents` heading shows the order of the agents list of
 //! the window (`Workspace::agents_sort`); a click changes it (`toggle_agents_sort`).
@@ -40,18 +41,19 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib, graphene};
 use pytty_core::{
-    AgentPaneRow, AgentPaneState, AgentsHeading, AgentsListRow, AgentsSort, MachineLink,
-    MachineRow, PaneId, SIDEBAR_WIDTH_MIN, SidebarItem, SidebarNavigation, SpaceId, TabId,
-    WindowId, Workspace,
+    AgentIcon, AgentPaneRow, AgentPaneState, AgentsHeading, AgentsListRow, AgentsSort, Direction,
+    MachineLink, MachineRow, PaneId, ProjectIcon, SIDEBAR_WIDTH_MIN, SidebarItem,
+    SidebarNavigation, SpaceId, TabId, WindowId, Workspace,
 };
 
 use super::app::{PyTTYApplication, with_ws};
 use super::sidebar_lists::{Section, SidebarLists};
-use super::sidebar_look::state_class;
+use super::sidebar_look::{icon_class, state_class};
 use super::sidebar_split::SidebarSplit;
 use super::tab::TabContent;
 use super::window::{
@@ -76,6 +78,49 @@ const AGENT_PROGRAM_CLASS: &str = "pytty-agent-program";
 /// The CSS class on the 1 px horizontal divider between attention and non-attention rows.
 const TIER_SEPARATOR_CLASS: &str = "pytty-tier-separator";
 
+/// The CSS class of the icon of a row; its size follows the font of the sidebar.
+const ICON_CLASS: &str = "pytty-row-icon";
+/// The CSS class of the lists while a drag is over them.
+const DRAGGING_CLASS: &str = "pytty-dragging";
+/// The CSS class of a row that does not take what the user drags.
+const REFUSES_CLASS: &str = "pytty-drop-refuses";
+/// The CSS class of the picture of a dragged row.
+const DRAG_LABEL_CLASS: &str = "pytty-drag-label";
+
+/// What a drop on the row under the pointer does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DropPlace {
+    /// It goes into the space or to the machine of the row: the whole row has the accent
+    /// colour.
+    Into,
+    /// It takes the place above the row: a line at the top edge.
+    Before,
+    /// It takes the place below the row: a line at the bottom edge.
+    After,
+}
+
+impl DropPlace {
+    const ALL: [Self; 3] = [Self::Into, Self::Before, Self::After];
+
+    fn class(self) -> &'static str {
+        match self {
+            Self::Into => "pytty-drop-into",
+            Self::Before => "pytty-drop-before",
+            Self::After => "pytty-drop-after",
+        }
+    }
+
+    /// Where a row that moves from index `from` of a list lands with a drop on row `to`: it
+    /// takes the index of that row. `from` is none when it comes from another list.
+    fn reorder(from: Option<usize>, to: usize) -> Self {
+        if from.is_some_and(|from| from < to) {
+            Self::After
+        } else {
+            Self::Before
+        }
+    }
+}
+
 /// A tab that the user dropped on a space row, until its page lands in a tab view
 /// ([`PyTTYApplication::space_drop`]).
 ///
@@ -89,6 +134,9 @@ const TIER_SEPARATOR_CLASS: &str = "pytty-tier-separator";
 pub enum SpaceDropTarget {
     Space(SpaceId),
     Tab(TabId),
+    /// The side of a pane of another tab: the tab becomes a split there. Its page goes back to
+    /// the view where the drag started, and closes.
+    Pane(PaneId, Direction),
 }
 
 #[derive(Clone, Debug)]
@@ -97,6 +145,9 @@ pub struct SpaceDrop {
     /// The target space or tab slot, when the tab can move there
     /// (`Workspace::move_tab_to_space_unavailable` / `Workspace::can_reorder_tab_to_tab`).
     pub to: Option<SpaceDropTarget>,
+    /// The app moves the page itself (`transfer_page`), with no drag: the start of that
+    /// transfer does not forget the drop.
+    pub transfer: bool,
 }
 
 /// The content of the drag of a space row: the id of its space. It is a type of its own, so
@@ -108,16 +159,20 @@ struct SpaceDrag(u64);
 /// The content of the drag of a non-pinned agent row: the id of its tab.
 #[derive(Clone, Copy, Debug, glib::Boxed)]
 #[boxed_type(name = "PyTTYAgentTabDrag")]
-struct AgentTabDrag(u64);
+pub(super) struct AgentTabDrag(u64);
 
 /// The widgets of one row.
 struct Row {
     row: gtk::ListBoxRow,
     status: StateSymbol,
     number: gtk::Label,
+    /// The favicon of the project.
+    icon: gtk::Image,
     name: gtk::Label,
     /// The accessible label of the row.
     label: RefCell<String>,
+    /// Cached row data to skip redundant GTK updates.
+    data: RefCell<Option<RowData>>,
 }
 
 /// The widgets of one row of the machines list.
@@ -129,6 +184,8 @@ struct MachineWidgets {
     link: gtk::Label,
     /// The accessible label of the row.
     label: RefCell<String>,
+    /// Cached row data to skip redundant GTK updates.
+    data: RefCell<Option<MachineRow>>,
 }
 
 /// The machines list above the spaces list.
@@ -149,12 +206,19 @@ pub struct RowData {
     pub name: String,
     /// The state of the space from the core (`Workspace::space_state`).
     pub status: Option<AgentPaneState>,
+    pub icon: Option<Arc<ProjectIcon>>,
+    /// A row of the list has an icon: the rows with none keep its place empty, so that the
+    /// names align.
+    pub icon_column: bool,
 }
 
 /// The widgets of one row of the agents list.
 struct AgentRow {
     row: gtk::ListBoxRow,
     state: StateSymbol,
+    /// The icon of the agent program; hidden on a heading row.
+    icon: gtk::Image,
+    shown_icon: Cell<Option<AgentIcon>>,
     /// The primary line: `<heading> · <subtitle>` in `grouped` (the suffix is dim and
     /// non-bold via Pango attributes), the wrapped task title on a 2-line `priority` row,
     /// the compact location on a 1-line `priority` row, or the title of a heading row.
@@ -166,6 +230,8 @@ struct AgentRow {
     title: gtk::Label,
     /// The accessible label of the row (debug scripts read it).
     label: RefCell<String>,
+    /// Cached row data and `priority` mode to skip redundant GTK/`pango::AttrList` updates.
+    data: RefCell<Option<(AgentsListRow, bool)>>,
 }
 
 /// The state symbol at the start of a row, in the colour of the state. Its column is one
@@ -242,6 +308,8 @@ struct Agents {
     states: Rc<RefCell<Vec<Option<AgentPaneState>>>>,
     /// Whether the list currently shows in `priority` order.
     priority: Rc<Cell<bool>>,
+    /// Index of the row that currently shows the priority tier divider, if any.
+    tier_divider: Cell<Option<usize>>,
 }
 
 pub struct Sidebar {
@@ -262,8 +330,9 @@ pub struct Sidebar {
     /// read it.
     spaces: Rc<RefCell<Vec<SpaceId>>>,
     agents: Agents,
-    /// The `agent_panes_revision` of the rows that show. It changes also when the spaces
-    /// change and when a pane reports a status, so it is the revision of the two lists.
+    /// The `spaces_revision` of the spaces list that shows.
+    spaces_revision: Cell<Option<u64>>,
+    /// The `agent_panes_revision` of the agents/machines rows that show.
     revision: Cell<Option<u64>>,
     /// The two lists, each in its scrolled window, and the divider between them.
     lists: SidebarLists,
@@ -277,6 +346,8 @@ pub struct Sidebar {
     /// The selection of navigation mode that the sidebar draws. `None` while the mode is
     /// off.
     navigation: Cell<Option<SidebarItem>>,
+    /// The row that currently has `NAVIGATION_CLASS`, if any.
+    nav_row: glib::WeakRef<gtk::ListBoxRow>,
     /// The last text that the screen reader got for the selection (debug scripts).
     announced: RefCell<String>,
 }
@@ -368,6 +439,29 @@ impl Sidebar {
             }
         ));
         list.add_controller(menu_click);
+        let agent_menu_click = gtk::GestureClick::builder()
+            .button(gdk::BUTTON_SECONDARY)
+            .build();
+        agent_menu_click.connect_pressed(glib::clone!(
+            #[strong(rename_to = targets)]
+            agents.targets,
+            #[strong]
+            menu,
+            move |gesture, _, x, y| {
+                let Some(list) = gesture.widget().and_downcast::<gtk::ListBox>() else {
+                    return;
+                };
+                let target = list
+                    .row_at_y(y as i32)
+                    .and_then(|row| usize::try_from(row.index()).ok())
+                    .and_then(|i| targets.borrow().get(i).copied());
+                if let Some(model) = target.and_then(|target| agent_menu(&list, target)) {
+                    gesture.set_state(gtk::EventSequenceState::Claimed);
+                    pop_up(&menu, &list, &model, x, y);
+                }
+            }
+        ));
+        agents.list.add_controller(agent_menu_click);
         list.add_controller(drag_source(&spaces));
         agents
             .list
@@ -395,27 +489,29 @@ impl Sidebar {
             rows: RefCell::default(),
             spaces,
             agents,
+            spaces_revision: Cell::default(),
             revision: Cell::default(),
             lists,
             agents_heading,
             sort,
             sort_text,
             navigation: Cell::default(),
+            nav_row: glib::WeakRef::new(),
             announced: RefCell::default(),
         }
     }
 
-    /// Shows or hides the sidebar of `window` as the core says, and reads the rows again
-    /// when the spaces or the agent panes changed since the last read
-    /// (`agent_panes_revision`). It never asks the PTY.
+    /// Shows or hides the sidebar of `window` as the core says, tracking `spaces_revision`
+    /// separately from `agent_panes_revision`. It never asks the PTY.
     pub fn refresh(&self, window: WindowId) {
-        let (shown, width, split, sort, revision, focused) = with_ws(|ws| {
+        let (shown, width, split, sort, spaces_rev, agent_rev, focused) = with_ws(|ws| {
             let (width, split) = (ws.sidebar_width(window), ws.sidebar_split(window));
             (
                 ws.sidebar_shown(window),
                 width,
                 split,
                 ws.agents_sort(window),
+                ws.spaces_revision(),
                 ws.agent_panes_revision(),
                 ws.focused_pane(window),
             )
@@ -424,6 +520,7 @@ impl Sidebar {
         self.grip.set_visible(shown);
         if !shown {
             // A hidden sidebar does not follow the lists: it reads them when it shows.
+            self.spaces_revision.set(None);
             self.revision.set(None);
             self.draw_navigation(None);
             return;
@@ -439,10 +536,15 @@ impl Sidebar {
             self.sort
                 .update_property(&[gtk::accessible::Property::Description(sort.label())]);
         }
-        if self.revision.get() != Some(revision) {
-            self.revision.set(Some(revision));
-            self.machines.update(window);
+        if self.spaces_revision.get() != Some(spaces_rev) {
+            self.spaces_revision.set(Some(spaces_rev));
             self.update(window);
+        } else if self.revision.get() != Some(agent_rev) {
+            self.update_statuses(window);
+        }
+        if self.revision.get() != Some(agent_rev) {
+            self.revision.set(Some(agent_rev));
+            self.machines.update(window);
             self.agents.update(window, sort);
         }
         self.agents.select(focused);
@@ -542,22 +644,38 @@ impl Sidebar {
     /// Draws the selection of navigation mode, and tells each newly selected item to the
     /// screen reader: the accessible label of its row, after a hint at the start of the mode.
     fn draw_navigation(&self, navigation: Option<SidebarNavigation>) {
-        let rows = self.rows.borrow();
-        let agent_rows = self.agents.rows.borrow();
-        let machine_rows = self.machines.rows.borrow();
+        if navigation.is_none() && self.navigation.get().is_none() {
+            return;
+        }
         let selected = navigation.and_then(|n| match n.item {
-            SidebarItem::Machine(_) => machine_rows.get(n.row).map(|r| (&r.row, &r.label)),
-            SidebarItem::Space(_) => rows.get(n.row).map(|r| (&r.row, &r.label)),
-            SidebarItem::AgentPane(_) => agent_rows.get(n.row).map(|r| (&r.row, &r.label)),
+            SidebarItem::Machine(_) => self
+                .machines
+                .rows
+                .borrow()
+                .get(n.row)
+                .map(|r| (r.row.clone(), r.label.borrow().clone())),
+            SidebarItem::Space(_) => self
+                .rows
+                .borrow()
+                .get(n.row)
+                .map(|r| (r.row.clone(), r.label.borrow().clone())),
+            SidebarItem::AgentPane(_) => self
+                .agents
+                .rows
+                .borrow()
+                .get(n.row)
+                .map(|r| (r.row.clone(), r.label.borrow().clone())),
         });
-        let all = rows.iter().map(|r| &r.row);
-        let all = all.chain(machine_rows.iter().map(|r| &r.row));
-        for row in all.chain(agent_rows.iter().map(|r| &r.row)) {
-            if Some(row) == selected.map(|(row, _)| row) {
-                row.add_css_class(NAVIGATION_CLASS);
-            } else {
-                row.remove_css_class(NAVIGATION_CLASS);
+        let prev_row = self.nav_row.upgrade();
+        let next_row = selected.as_ref().map(|(row, _)| row);
+        if prev_row.as_ref() != next_row {
+            if let Some(prev) = prev_row {
+                prev.remove_css_class(NAVIGATION_CLASS);
             }
+            if let Some(next) = next_row {
+                next.add_css_class(NAVIGATION_CLASS);
+            }
+            self.nav_row.set(next_row);
         }
         let (Some(navigation), Some((row, label))) = (navigation, selected) else {
             self.navigation.replace(None);
@@ -569,12 +687,11 @@ impl Sidebar {
         if before == Some(navigation.item) {
             return;
         }
-        let label = label.borrow().clone();
         let text = match before {
             Some(_) => label,
             None => format!("Navigate the sidebar: {label}. Enter goes there, Escape goes back"),
         };
-        self.lists.scroll_to(row);
+        self.lists.scroll_to(&row);
         row.announce(&text, gtk::AccessibleAnnouncementPriority::Medium);
         self.announced.replace(text);
     }
@@ -749,6 +866,50 @@ impl Sidebar {
         row.is_some_and(|row| row.activate())
     }
 
+    /// Opens the context menu of row `number` (from 1) of the agents list, or with `item` runs
+    /// the item of its submenus with this label, for a debug script.
+    pub fn debug_agent_menu(&self, number: usize, item: Option<&str>) -> bool {
+        let Some((model, row)) = self.debug_agent_model(number) else {
+            return false;
+        };
+        let list = &self.agents.list;
+        if let Some(label) = item {
+            return (0..model.n_items())
+                .filter_map(|i| model.item_link(i, gio::MENU_LINK_SUBMENU))
+                .any(|submenu| activate_item(list, &submenu, label));
+        }
+        let Some(bounds) = row.compute_bounds(list) else {
+            return false;
+        };
+        let y = bounds.y() + bounds.height() / 2.0;
+        pop_up(&self.menu, list, &model, 40.0, f64::from(y));
+        true
+    }
+
+    /// The submenus of the context menu of row `number` (from 1) of the agents list, each as
+    /// `<label>: <items>` with a dimmed item in brackets (debug scripts).
+    pub fn debug_agent_menu_items(&self, number: usize) -> Vec<String> {
+        let Some((model, _)) = self.debug_agent_model(number) else {
+            return vec!["none".to_owned()];
+        };
+        (0..model.n_items())
+            .filter_map(|i| {
+                let submenu = model.item_link(i, gio::MENU_LINK_SUBMENU)?;
+                let label = model.item_attribute_value(i, "label", None)?;
+                let label = label.get::<String>()?.replace('_', "");
+                let items = item_labels(&self.agents.list, &submenu).join(", ");
+                Some(format!("{label}: {items}"))
+            })
+            .collect()
+    }
+
+    fn debug_agent_model(&self, number: usize) -> Option<(gio::Menu, gtk::ListBoxRow)> {
+        let i = number.checked_sub(1)?;
+        let target = self.agents.targets.borrow().get(i).copied()?;
+        let row = self.agents.rows.borrow().get(i)?.row.clone();
+        Some((agent_menu(&self.agents.list, target)?, row))
+    }
+
     /// The items of the context menu of the row of space `number` (from 1), a dimmed item in
     /// brackets (debug scripts).
     pub fn debug_menu_items(&self, number: usize) -> Vec<String> {
@@ -817,6 +978,41 @@ impl Sidebar {
         match rows.get(active) {
             Some(row) => self.list.select_row(Some(&row.row)),
             None => self.list.unselect_all(),
+        }
+    }
+
+    /// Updates only the status symbols of existing space rows when `agent_panes_revision`
+    /// changed without `spaces_revision` changing.
+    fn update_statuses(&self, window: WindowId) {
+        let updates: Vec<(usize, RowData)> = {
+            let spaces = self.spaces.borrow();
+            let rows = self.rows.borrow();
+            with_ws(|ws| {
+                rows.iter()
+                    .zip(spaces.iter())
+                    .enumerate()
+                    .filter_map(|(idx, (row, &space))| {
+                        let status = ws.space_state(window, space);
+                        let cached = row.data.borrow();
+                        let data = cached.as_ref()?;
+                        if data.status == status {
+                            return None;
+                        }
+                        let mut updated = data.clone();
+                        updated.status = status;
+                        Some((idx, updated))
+                    })
+                    .collect()
+            })
+        };
+        if updates.is_empty() {
+            return;
+        }
+        let rows = self.rows.borrow();
+        for (idx, data) in updates {
+            if let Some(row) = rows.get(idx) {
+                fill_row(row, &data);
+            }
         }
     }
 }
@@ -963,15 +1159,16 @@ fn divider_reset() -> gtk::GestureClick {
 pub fn rows_of(ws: &Workspace, window: WindowId) -> Option<(Vec<RowData>, usize)> {
     let all = ws.spaces(window)?;
     let shown = all.spaces.get(all.active_space)?;
-    let rows = all
-        .spaces
-        .iter()
-        .filter(|space| space.machine == shown.machine)
+    let here = || (all.spaces.iter()).filter(|space| space.machine == shown.machine);
+    let icon_column = here().any(|space| space.icon.is_some());
+    let rows = here()
         .map(|space| RowData {
             space: space.id,
             number: space.number,
             name: space.name.clone(),
             status: ws.space_state(window, space.id),
+            icon: space.icon.clone(),
+            icon_column,
         })
         .collect();
     Some((rows, shown.number - 1))
@@ -985,6 +1182,7 @@ fn new_row() -> Row {
         .xalign(0.0)
         .css_classes([DIM_CLASS])
         .build();
+    let icon = row_icon();
     let name = gtk::Label::builder()
         .xalign(0.0)
         .hexpand(true)
@@ -993,6 +1191,7 @@ fn new_row() -> Row {
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     content.append(&status.label);
     content.append(&number);
+    content.append(&icon);
     content.append(&name);
     let row = gtk::ListBoxRow::builder()
         .child(&content)
@@ -1002,12 +1201,64 @@ fn new_row() -> Row {
         row,
         status,
         number,
+        icon,
         name,
         label: RefCell::default(),
+        data: RefCell::default(),
+    }
+}
+
+/// An empty icon of a row. The text of the row says what it means, so a screen reader skips
+/// it.
+fn row_icon() -> gtk::Image {
+    let icon = gtk::Image::builder()
+        .css_classes([ICON_CLASS])
+        .valign(gtk::Align::Start)
+        .visible(false)
+        .build();
+    icon.update_state(&[gtk::accessible::State::Hidden(true)]);
+    icon
+}
+
+/// The picture of `icon` for GTK, in the CSS colour of its widget: GTK does not give that
+/// colour to `currentColor`, but to a paint server of its own.
+fn agent_paintable(icon: AgentIcon) -> gtk::Svg {
+    let svg = icon
+        .svg()
+        .replace("currentColor", "url(#gpa:foreground) black");
+    gtk::Svg::from_bytes(&glib::Bytes::from_owned(svg))
+}
+
+/// The picture of `icon` for GTK.
+fn project_paintable(icon: &ProjectIcon) -> gdk::Paintable {
+    match icon {
+        ProjectIcon::Svg(bytes) => gtk::Svg::from_bytes(&glib::Bytes::from(bytes)).upcast(),
+        ProjectIcon::Pixels {
+            width,
+            height,
+            rgba,
+        } => gdk::MemoryTexture::new(
+            *width as i32,
+            *height as i32,
+            gdk::MemoryFormat::R8g8b8a8,
+            &glib::Bytes::from(rgba),
+            *width as usize * 4,
+        )
+        .upcast(),
     }
 }
 
 fn fill_row(row: &Row, data: &RowData) {
+    if row.data.borrow().as_ref() == Some(data) {
+        return;
+    }
+    let shown = row.data.borrow().as_ref().and_then(|d| d.icon.clone());
+    if shown != data.icon {
+        let paintable = data.icon.as_deref().map(project_paintable);
+        row.icon.set_paintable(paintable.as_ref());
+    }
+    row.icon.set_visible(data.icon_column);
+    row.data.replace(Some(data.clone()));
     // Only spaces 1 to 9 have a number: their shortcuts select them.
     let number = if data.number <= 9 {
         data.number.to_string()
@@ -1119,10 +1370,15 @@ fn new_machine_row() -> MachineWidgets {
         name,
         link,
         label: RefCell::default(),
+        data: RefCell::default(),
     }
 }
 
 fn fill_machine_row(row: &MachineWidgets, data: &MachineRow) {
+    if row.data.borrow().as_ref() == Some(data) {
+        return;
+    }
+    row.data.replace(Some(data.clone()));
     row.name.set_label(&data.name);
     row.status.set(data.state);
     let (link, words) = match data.link {
@@ -1130,6 +1386,7 @@ fn fill_machine_row(row: &MachineWidgets, data: &MachineRow) {
         MachineLink::Connected => ("", "Connected"),
         MachineLink::Connecting => ("...", "Connecting"),
         MachineLink::Offline => ("offline", "Does not answer"),
+        MachineLink::Refused => ("refused", "Refuses the connection"),
     };
     row.link.set_label(link);
     let there = matches!(data.link, MachineLink::Here | MachineLink::Connected);
@@ -1227,6 +1484,7 @@ impl Agents {
             targets,
             states,
             priority,
+            tier_divider: Cell::default(),
         }
     }
 
@@ -1264,14 +1522,19 @@ impl Agents {
                 AgentsListRow::Heading(heading) => Target::Space(heading.space),
             })
             .collect();
-        *self.states.borrow_mut() = data
+        let new_states: Vec<Option<AgentPaneState>> = data
             .iter()
             .map(|row| match row {
                 AgentsListRow::Agent(row) => Some(row.agent.state),
                 AgentsListRow::Heading(_) => None,
             })
             .collect();
-        self.list.invalidate_headers();
+        let next_divider =
+            (1..new_states.len()).find(|&i| shows_tier_divider(is_priority, &new_states, i));
+        *self.states.borrow_mut() = new_states;
+        if self.tier_divider.replace(next_divider) != next_divider {
+            self.list.invalidate_headers();
+        }
     }
 
     /// Highlights the row of `focused` (the focused pane of the window), or clears the
@@ -1373,8 +1636,10 @@ fn new_agent_row() -> AgentRow {
         .build();
     texts.append(&primary_row);
     texts.append(&title);
+    let icon = row_icon();
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     content.append(&state.label);
+    content.append(&icon);
     content.append(&texts);
     let row = gtk::ListBoxRow::builder()
         .child(&content)
@@ -1383,10 +1648,13 @@ fn new_agent_row() -> AgentRow {
     AgentRow {
         row,
         state,
+        icon,
+        shown_icon: Cell::default(),
         heading,
         program,
         title,
         label: RefCell::default(),
+        data: RefCell::default(),
     }
 }
 
@@ -1395,12 +1663,35 @@ fn new_agent_row() -> AgentRow {
 const SUFFIX_ALPHA: u16 = 36045;
 
 fn fill_agent_row(row: &AgentRow, data: &AgentPaneRow, priority: bool) {
+    {
+        let cached = row.data.borrow();
+        if matches!(
+            cached.as_ref(),
+            Some((AgentsListRow::Agent(prev), prev_priority))
+                if *prev_priority == priority && prev == data
+        ) {
+            return;
+        }
+    }
+    row.data
+        .replace(Some((AgentsListRow::Agent(data.clone()), priority)));
     let agent = &data.agent;
     let subtitle = agent.subtitle();
+    let starred = |text: &str| super::window::page_title(text, data.favorite);
     row.heading.remove_css_class(DIM_CLASS);
     set_widget_class(&row.heading, BOLD_CLASS, agent.state.needs_attention());
     row.row.set_activatable(true);
     row.row.set_selectable(true);
+    let icon = agent.icon();
+    let before = row.shown_icon.replace(Some(icon));
+    if before != Some(icon) {
+        if let Some(before) = before {
+            row.icon.remove_css_class(&icon_class(before));
+        }
+        row.icon.add_css_class(&icon_class(icon));
+        row.icon.set_paintable(Some(&agent_paintable(icon)));
+    }
+    row.icon.set_visible(true);
     row.state.label.set_visible(true);
     row.state.set(Some(agent.state));
     if priority {
@@ -1409,7 +1700,7 @@ fn fill_agent_row(row: &AgentRow, data: &AgentPaneRow, priority: bool) {
         if let Some(task) = &data.title {
             row.heading.set_wrap(true);
             row.heading.set_lines(2);
-            row.heading.set_label(task);
+            row.heading.set_label(&starred(task));
             row.program.set_visible(false);
             row.program.set_label("");
             row.title.set_wrap(false);
@@ -1422,7 +1713,7 @@ fn fill_agent_row(row: &AgentRow, data: &AgentPaneRow, priority: bool) {
         } else {
             row.heading.set_wrap(false);
             row.heading.set_lines(-1);
-            row.heading.set_label(&data.heading);
+            row.heading.set_label(&starred(&data.heading));
             row.program.set_label(&subtitle);
             row.program.set_visible(true);
             row.title.set_wrap(false);
@@ -1433,8 +1724,9 @@ fn fill_agent_row(row: &AgentRow, data: &AgentPaneRow, priority: bool) {
             row.title.set_visible(false);
         }
     } else {
-        let first = format!("{} \u{b7} {subtitle}", data.heading);
-        let start = u32::try_from(data.heading.len()).unwrap_or(u32::MAX);
+        let heading = starred(&data.heading);
+        let first = format!("{heading} \u{b7} {subtitle}");
+        let start = u32::try_from(heading.len()).unwrap_or(u32::MAX);
         let attrs = pango::AttrList::new();
         let mut weight = pango::AttrInt::new_weight(pango::Weight::Normal);
         weight.set_start_index(start);
@@ -1468,6 +1760,17 @@ fn fill_agent_row(row: &AgentRow, data: &AgentPaneRow, priority: bool) {
 /// A heading row in the widgets of an agent row: the title in the dim colour at the start of
 /// the row, with no symbol and no other line. The row of the space has the state already.
 fn fill_heading_row(row: &AgentRow, data: &AgentsHeading) {
+    {
+        let cached = row.data.borrow();
+        if matches!(
+            cached.as_ref(),
+            Some((AgentsListRow::Heading(prev), _)) if prev == data
+        ) {
+            return;
+        }
+    }
+    row.data
+        .replace(Some((AgentsListRow::Heading(data.clone()), false)));
     row.heading.set_wrap(false);
     row.heading.set_lines(-1);
     row.heading.set_label(&data.title);
@@ -1486,6 +1789,7 @@ fn fill_heading_row(row: &AgentRow, data: &AgentsHeading) {
     row.title.remove_css_class(AGENT_META_CLASS);
     row.title.set_label("");
     row.title.set_visible(false);
+    row.icon.set_visible(false);
     row.state.label.set_visible(false);
     row.state.set(None);
     row.row.set_tooltip_text(None);
@@ -1629,26 +1933,46 @@ fn row_at(list: &gtk::ListBox, spaces: &[SpaceId], y: f64) -> Option<(usize, Spa
     Some((index, *spaces.get(index)?))
 }
 
-/// The drag of a space row: its content is the space ([`SpaceDrag`]), and its icon is the
-/// row.
+/// Gives the drags of `source` a small label at the lower right of the pointer as their
+/// picture, so that it never hides the row under the pointer. The label has the text that the
+/// `prepare` handler puts in the returned cell.
+fn drag_label(source: &gtk::DragSource) -> Rc<RefCell<String>> {
+    let text = Rc::new(RefCell::new(String::new()));
+    source.connect_drag_begin(glib::clone!(
+        #[strong]
+        text,
+        move |_, drag| {
+            let label = gtk::Label::builder()
+                .label(text.borrow().as_str())
+                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .max_width_chars(32)
+                .css_classes([DRAG_LABEL_CLASS])
+                .build();
+            if let Ok(icon) = gtk::DragIcon::for_drag(drag).downcast::<gtk::DragIcon>() {
+                icon.set_child(Some(&label));
+            }
+        }
+    ));
+    text
+}
+
+/// The drag of a space row: its content is the space ([`SpaceDrag`]), and its picture has the
+/// name of the space.
 fn drag_source(spaces: &Rc<RefCell<Vec<SpaceId>>>) -> gtk::DragSource {
     let source = gtk::DragSource::builder()
         .actions(gdk::DragAction::MOVE)
         .build();
+    let text = drag_label(&source);
     source.connect_prepare(glib::clone!(
         #[strong]
         spaces,
-        move |source, x, y| {
+        #[strong]
+        text,
+        move |source, _, y| {
             let list = source.widget().and_downcast::<gtk::ListBox>()?;
             let (_, space) = row_at(&list, &spaces.borrow(), y)?;
-            let row = list.row_at_y(y as i32)?;
-            let at = row.compute_bounds(&list)?;
-            let paintable = gtk::WidgetPaintable::new(Some(&row));
-            source.set_icon(
-                Some(&paintable),
-                x as i32 - at.x() as i32,
-                y as i32 - at.y() as i32,
-            );
+            let name = with_ws(|ws| ws.space_name(ws.window_of_space(space)?, space));
+            text.replace(name.unwrap_or_default());
             let value = SpaceDrag(space.get()).to_value();
             Some(gdk::ContentProvider::for_value(&value))
         }
@@ -1657,28 +1981,29 @@ fn drag_source(spaces: &Rc<RefCell<Vec<SpaceId>>>) -> gtk::DragSource {
 }
 
 /// The drag of an agent row: its content is the tab of the pane ([`AgentTabDrag`]), and
-/// its icon is the row. Headings and pinned panes are not draggable.
+/// its picture has the title of the pane. Headings and pinned panes are not draggable.
 fn agent_drag_source(targets: &Rc<RefCell<Vec<Target>>>) -> gtk::DragSource {
     let source = gtk::DragSource::builder()
         .actions(gdk::DragAction::MOVE)
         .build();
+    let text = drag_label(&source);
     source.connect_prepare(glib::clone!(
         #[strong]
         targets,
-        move |source, x, y| {
+        #[strong]
+        text,
+        move |source, _, y| {
             let list = source.widget().and_downcast::<gtk::ListBox>()?;
             let row = list.row_at_y(y as i32)?;
             let index = usize::try_from(row.index()).ok()?;
-            let Target::Pane { tab: Some(tab), .. } = targets.borrow().get(index).copied()? else {
+            let Target::Pane {
+                pane,
+                tab: Some(tab),
+            } = targets.borrow().get(index).copied()?
+            else {
                 return None;
             };
-            let at = row.compute_bounds(&list)?;
-            let paintable = gtk::WidgetPaintable::new(Some(&row));
-            source.set_icon(
-                Some(&paintable),
-                x as i32 - at.x() as i32,
-                y as i32 - at.y() as i32,
-            );
+            text.replace(with_ws(|ws| ws.pane_title(pane)));
             let value = AgentTabDrag(tab.get()).to_value();
             Some(gdk::ContentProvider::for_value(&value))
         }
@@ -1705,7 +2030,7 @@ fn machine_row_at(
 }
 
 /// The tab that a drag of `value` moves, if it is one.
-fn dragged_tab(value: &glib::Value) -> Option<TabId> {
+pub(super) fn dragged_tab(value: &glib::Value) -> Option<TabId> {
     if let Ok(page) = value.get::<adw::TabPage>() {
         return page.child().downcast::<TabContent>().ok()?.tab();
     }
@@ -1714,6 +2039,116 @@ fn dragged_tab(value: &glib::Value) -> Option<TabId> {
     }
     let AgentTabDrag(raw) = value.get::<AgentTabDrag>().ok()?;
     Some(TabId::from_raw(raw))
+}
+
+/// The marks of the rows while the user drags something over the sidebar: a row that does not
+/// take it is dim, and the row under the pointer shows what the drop does ([`DropPlace`]).
+#[derive(Clone)]
+struct DropMarks {
+    machine_list: glib::WeakRef<gtk::ListBox>,
+    machines: Rc<RefCell<Vec<Option<String>>>>,
+    list: glib::WeakRef<gtk::ListBox>,
+    spaces: Rc<RefCell<Vec<SpaceId>>>,
+    agents_list: glib::WeakRef<gtk::ListBox>,
+    targets: Rc<RefCell<Vec<Target>>>,
+    priority: Rc<Cell<bool>>,
+}
+
+impl DropMarks {
+    /// Marks all rows for a drag of `value` with the pointer on the row `over`.
+    fn show(&self, value: &glib::Value, over: Option<&gtk::ListBoxRow>) {
+        let tab = dragged_tab(value);
+        if let Some(list) = self.machine_list.upgrade() {
+            let window = window_of(&list);
+            let machines = self.machines.borrow();
+            mark_rows(&list, over, |index| {
+                let (tab, window, to) = (tab?, window?, machines.get(index)?.as_deref());
+                with_ws(|ws| ws.move_tab_to_machine_unavailable(tab, window, to))
+                    .is_none()
+                    .then_some(DropPlace::Into)
+            });
+        }
+        if let Some(list) = self.list.upgrade() {
+            let spaces = self.spaces.borrow();
+            let moved = value.get::<SpaceDrag>().ok();
+            let from = moved.and_then(|SpaceDrag(id)| spaces.iter().position(|s| s.get() == id));
+            mark_rows(&list, over, |index| {
+                accepts_drop(value, *spaces.get(index)?).then(|| match moved {
+                    Some(_) => DropPlace::reorder(from, index),
+                    None => DropPlace::Into,
+                })
+            });
+        }
+        if let Some(list) = self.agents_list.upgrade() {
+            let targets = self.targets.borrow();
+            // Only an agent row goes to a place in this list.
+            let moved = value.get::<AgentTabDrag>().ok().and(tab);
+            mark_rows(&list, over, |index| {
+                let (tab, target) = (moved?, *targets.get(index)?);
+                if !accepts_agent_drop(tab, target, self.priority.get()) {
+                    return None;
+                }
+                Some(match target {
+                    Target::Pane { tab: Some(to), .. } => agent_drop_place(tab, to),
+                    _ => DropPlace::Into,
+                })
+            });
+        }
+    }
+
+    fn clear(&self) {
+        let lists = [&self.machine_list, &self.list, &self.agents_list];
+        for row in lists
+            .iter()
+            .filter_map(|l| l.upgrade())
+            .flat_map(|l| rows_in(&l))
+        {
+            mark_row(&row, true, None);
+        }
+    }
+}
+
+/// Where the tab `tab` lands with a drop on the agent row of the tab `to`
+/// (`Workspace::reorder_tab_to_tab`): it takes the place of `to`.
+fn agent_drop_place(tab: TabId, to: TabId) -> DropPlace {
+    with_ws(|ws| {
+        let (from, at) = (ws.space_of_tab(tab), ws.space_of_tab(to));
+        let tabs = at.and_then(|(window, space)| {
+            let all = ws.spaces(window)?.spaces;
+            Some(all.into_iter().find(|s| s.id == space)?.tabs)
+        });
+        let index = |tab| tabs.as_ref()?.iter().position(|t| t.id == tab);
+        let same_space = from.is_some() && from == at;
+        DropPlace::reorder(
+            index(tab).filter(|_| same_space),
+            index(to).unwrap_or_default(),
+        )
+    })
+}
+
+fn rows_in(list: &gtk::ListBox) -> impl Iterator<Item = gtk::ListBoxRow> + use<> {
+    let list = list.clone();
+    (0..).map_while(move |index| list.row_at_index(index))
+}
+
+/// Marks the rows of `list`: `place` tells what a drop on the row of an index does, none when
+/// that row does not take it.
+fn mark_rows(
+    list: &gtk::ListBox,
+    over: Option<&gtk::ListBoxRow>,
+    place: impl Fn(usize) -> Option<DropPlace>,
+) {
+    for (index, row) in rows_in(list).enumerate() {
+        let place = place(index);
+        mark_row(&row, place.is_some(), place.filter(|_| over == Some(&row)));
+    }
+}
+
+fn mark_row(row: &gtk::ListBoxRow, takes: bool, drop: Option<DropPlace>) {
+    set_widget_class(row, REFUSES_CLASS, !takes);
+    for place in DropPlace::ALL {
+        set_widget_class(row, place.class(), drop == Some(place));
+    }
 }
 
 /// The drop target of the sidebar: a tab or an agent row goes to the machine of the row under
@@ -1746,6 +2181,15 @@ fn drop_target(
         let lists = target.widget().and_downcast::<SidebarLists>()?;
         lists.agents_row_at(x, y)
     };
+    let marks = DropMarks {
+        machine_list: machines.list.downgrade(),
+        machines: machines.machines.clone(),
+        list: list.downgrade(),
+        spaces: spaces.clone(),
+        agents_list: agents_list.downgrade(),
+        targets: agents_targets.clone(),
+        priority: agents_priority.clone(),
+    };
     let (machine_list, machines) = (&machines.list, &machines.machines);
     // The value of a local drag is there during the motion, so the row can ask the core.
     target.set_preload(true);
@@ -1755,89 +2199,30 @@ fn drop_target(
         #[weak]
         machine_list,
         #[strong]
-        spaces,
-        #[strong]
-        agents_targets,
-        #[strong]
-        agents_priority,
-        #[weak]
-        list,
-        #[weak]
-        agents_list,
+        marks,
         #[upgrade_or]
         gdk::DragAction::empty(),
         move |target, x, y| {
-            let value = target.value();
-            let machine = machine_row_at(target, &machine_list, &machines.borrow(), x, y);
-            if let Some((row, machine)) = machine {
-                list.drag_unhighlight_row();
-                agents_list.drag_unhighlight_row();
-                let tab = value.as_ref().and_then(dragged_tab);
-                let window = window_of(&machine_list);
-                let accepts = tab.zip(window).is_some_and(|(tab, window)| {
-                    let to = machine.as_deref();
-                    with_ws(|ws| ws.move_tab_to_machine_unavailable(tab, window, to)).is_none()
-                });
-                if accepts {
-                    machine_list.drag_highlight_row(&row);
-                } else {
-                    machine_list.drag_unhighlight_row();
-                }
-                return gdk::DragAction::MOVE;
-            }
-            machine_list.drag_unhighlight_row();
-            if let Some(row) = space_row_under(target, x, y) {
-                agents_list.drag_unhighlight_row();
-                let space = usize::try_from(row.index())
-                    .ok()
-                    .and_then(|index| spaces.borrow().get(index).copied());
-                let accepts = space.is_some_and(|space| match &value {
-                    Some(value) => accepts_drop(value, space),
-                    None => false,
-                });
-                if accepts {
-                    list.drag_highlight_row(&row);
-                } else {
-                    list.drag_unhighlight_row();
-                }
-                return gdk::DragAction::MOVE;
-            }
-            list.drag_unhighlight_row();
-            let agent_row = agent_row_under(target, x, y);
-            let accepts_agent = agent_row.as_ref().is_some_and(|row| {
-                let Some(value) = &value else {
-                    return false;
-                };
-                let Ok(AgentTabDrag(raw)) = value.get::<AgentTabDrag>() else {
-                    return false;
-                };
-                let Some(item) = usize::try_from(row.index())
-                    .ok()
-                    .and_then(|i| agents_targets.borrow().get(i).copied())
-                else {
-                    return false;
-                };
-                accepts_agent_drop(TabId::from_raw(raw), item, agents_priority.get())
-            });
-            match agent_row.filter(|_| accepts_agent) {
-                Some(row) => agents_list.drag_highlight_row(&row),
-                None => agents_list.drag_unhighlight_row(),
+            let over = machine_row_at(target, &machine_list, &machines.borrow(), x, y)
+                .map(|(row, _)| row)
+                .or_else(|| space_row_under(target, x, y))
+                .or_else(|| agent_row_under(target, x, y));
+            if let (Some(lists), Some(value)) = (target.widget(), target.value()) {
+                lists.add_css_class(DRAGGING_CLASS);
+                marks.show(&value, over.as_ref());
             }
             // Also a drop that does nothing: a refused drop makes libadwaita open a window.
             gdk::DragAction::MOVE
         }
     ));
     target.connect_leave(glib::clone!(
-        #[weak]
-        machine_list,
-        #[weak]
-        list,
-        #[weak]
-        agents_list,
-        move |_| {
-            machine_list.drag_unhighlight_row();
-            list.drag_unhighlight_row();
-            agents_list.drag_unhighlight_row();
+        #[strong]
+        marks,
+        move |target| {
+            if let Some(lists) = target.widget() {
+                lists.remove_css_class(DRAGGING_CLASS);
+            }
+            marks.clear();
         }
     ));
     target.connect_drop(glib::clone!(
@@ -1853,14 +2238,15 @@ fn drop_target(
         agents_priority,
         #[weak]
         list,
-        #[weak]
-        agents_list,
+        #[strong]
+        marks,
         #[upgrade_or]
         false,
         move |target, value, x, y| {
-            machine_list.drag_unhighlight_row();
-            list.drag_unhighlight_row();
-            agents_list.drag_unhighlight_row();
+            if let Some(lists) = target.widget() {
+                lists.remove_css_class(DRAGGING_CLASS);
+            }
+            marks.clear();
             let machine = machine_row_at(target, &machine_list, &machines.borrow(), x, y);
             if let Some((_, machine)) = machine {
                 let tab = dragged_tab(value);
@@ -1955,7 +2341,8 @@ fn accepts_agent_drop(tab: TabId, target: Target, priority: bool) -> bool {
     }
 }
 
-fn move_tab_to_space_async(tab: TabId, space: SpaceId) {
+/// Moves `tab` to the end of `space`, which can be in another window.
+pub(super) fn move_tab_to_space_async(tab: TabId, space: SpaceId) {
     if with_ws(|ws| ws.move_tab_to_space_unavailable(tab, space)).is_some() {
         return;
     }
@@ -2036,7 +2423,42 @@ fn drop_tab(page: adw::TabPage, space: Option<SpaceId>) {
             })
         })
         .map(SpaceDropTarget::Space);
-    app.set_space_drop(Some(SpaceDrop { page, to }));
+    app.set_space_drop(Some(SpaceDrop {
+        page,
+        to,
+        transfer: false,
+    }));
+}
+
+/// A drag of `tab` with `value` dropped on the `side` of `target`. Returns whether it lands.
+pub(super) fn drop_tab_on_pane(
+    value: &glib::Value,
+    tab: TabId,
+    target: PaneId,
+    side: Direction,
+) -> bool {
+    let Some(app) = PyTTYApplication::get() else {
+        return false;
+    };
+    if !with_ws(|ws| ws.can_merge_tab(tab, target)) {
+        return false;
+    }
+    if let Ok(page) = value.get::<adw::TabPage>() {
+        // The core moves the panes when the page is back in its view.
+        app.set_space_drop(Some(SpaceDrop {
+            page,
+            to: Some(SpaceDropTarget::Pane(target, side)),
+            transfer: false,
+        }));
+        return true;
+    }
+    // The new layout arrives after the drop has finished.
+    glib::idle_add_local_once(move || {
+        if with_ws(|ws| ws.merge_tab(tab, target, side)) {
+            app.pump();
+        }
+    });
+    true
 }
 
 /// A space row dropped on row `index` of `list`: the space goes to that place. Only a space
@@ -2059,14 +2481,33 @@ fn drop_space(space: SpaceId, index: usize, list: &gtk::ListBox) -> bool {
 
 /// Opens `menu` for the row of `space`, at `x`, `y` of `list`.
 fn show_menu(menu: &gtk::PopoverMenu, list: &gtk::ListBox, space: SpaceId, x: f64, y: f64) {
+    enable_moves(list, space);
+    pop_up(menu, list, &row_menu(space), x, y);
+}
+
+/// The context menu of a row of the agents list. A heading row and a pinned pane, which is in
+/// no tab, have none.
+fn agent_menu(list: &gtk::ListBox, target: Target) -> Option<gio::Menu> {
+    let Target::Pane {
+        pane,
+        tab: Some(tab),
+    } = target
+    else {
+        return None;
+    };
+    let window = list.root().and_downcast::<PyTTYWindow>()?;
+    window.agent_menu(tab, pane)
+}
+
+/// Opens `menu` with the items of `model` at `x`, `y` of `list`.
+fn pop_up(menu: &gtk::PopoverMenu, list: &gtk::ListBox, model: &gio::Menu, x: f64, y: f64) {
     let Some(parent) = menu.parent() else {
         return;
     };
     let at = list
         .compute_point(&parent, &gtk::graphene::Point::new(x as f32, y as f32))
         .unwrap_or_else(|| gtk::graphene::Point::new(x as f32, y as f32));
-    enable_moves(list, space);
-    menu.set_menu_model(Some(&row_menu(space)));
+    menu.set_menu_model(Some(model));
     let rect = gdk::Rectangle::new(at.x() as i32, at.y() as i32, 1, 1);
     menu.set_pointing_to(Some(&rect));
     menu.popup();
@@ -2075,6 +2516,13 @@ fn show_menu(menu: &gtk::PopoverMenu, list: &gtk::ListBox, space: SpaceId, x: f6
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_moved_row_lands_below_a_later_row_and_above_an_earlier_one() {
+        assert_eq!(DropPlace::reorder(Some(0), 2), DropPlace::After);
+        assert_eq!(DropPlace::reorder(Some(2), 0), DropPlace::Before);
+        assert_eq!(DropPlace::reorder(None, 2), DropPlace::Before);
+    }
 
     #[test]
     fn focused_row_index_finds_only_matching_agent_pane() {

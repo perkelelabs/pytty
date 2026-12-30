@@ -16,6 +16,7 @@ mod hotkey;
 mod ime;
 mod import;
 mod input;
+mod name_dialog;
 mod notify;
 mod paint;
 mod palette;

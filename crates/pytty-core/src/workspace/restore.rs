@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use parking_lot::{Condvar, Mutex};
 use serde::{Deserialize, Serialize};
 
+use super::views::ViewKind;
 use super::{
     PaneStart, SIDEBAR_SPLIT_MAX, SIDEBAR_SPLIT_MIN, SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN,
     SpawnOptions, Window, WindowFrame, WindowState, Workspace, WorkspaceEvent,
@@ -97,6 +98,7 @@ pub(super) struct SavedCommand {
 
 struct CheckpointTab {
     title: Option<String>,
+    favorite: bool,
     focused: PaneId,
     zoom: Option<ZoomRoot>,
     root: Node,
@@ -629,6 +631,7 @@ fn resolve_checkpoint_job(
                 let (zoomed, zoom_levels) = saved_zoom(&tab.root, &root, tab.focused, tab.zoom);
                 tabs.push(SavedTab {
                     title: tab.title,
+                    favorite: tab.favorite,
                     zoomed,
                     zoom_levels,
                     nodes,
@@ -667,6 +670,7 @@ fn resolve_checkpoint_job(
                 save_tree(&root, &mut nodes, &mut save_pane);
                 tabs.push(SavedTab {
                     title: None,
+                    favorite: false,
                     zoomed: false,
                     zoom_levels: 0,
                     nodes,
@@ -853,6 +857,78 @@ fn is_zero<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()
 }
 
+/// The machine of a saved tab: that of its panes, when all of them are on the same other
+/// machine; else `None`, this computer.
+fn machine_of_tab(tab: &SavedTab) -> Option<String> {
+    let mut machines = tab.nodes.iter().filter_map(|node| match node {
+        SavedNode::Pane { pane, .. } => {
+            let host = pane.tyttyy_host.as_deref();
+            Some(host.and_then(super::machines::machine_of_host))
+        }
+        SavedNode::Split { .. } => None,
+    });
+    let first = machines.next()??;
+    machines
+        .all(|machine| machine.as_ref() == Some(&first))
+        .then_some(first)
+}
+
+/// Gives each tab of `window` a space of its machine (ADR 0037). A pytty that shows no
+/// machines saves spaces with no machine, and one space can have tabs of several machines.
+/// Such a space becomes one space for each machine, in the order of the tabs.
+fn place_on_machines(window: &mut SavedWindow) {
+    if window.spaces.is_empty() {
+        window.spaces.push(SavedSpace {
+            active_tab: window.active_tab,
+            ..SavedSpace::default()
+        });
+    }
+    let saved = std::mem::take(&mut window.spaces);
+    let on_screen = std::mem::take(&mut window.active_space);
+    let mut tabs: Vec<Vec<SavedTab>> = saved.iter().map(|_| Vec::new()).collect();
+    for tab in std::mem::take(&mut window.tabs) {
+        tabs[tab.space.min(saved.len() - 1)].push(tab);
+    }
+    for (index, (space, tabs)) in saved.into_iter().zip(tabs).enumerate() {
+        let active = space.active_tab.min(tabs.len().saturating_sub(1));
+        let mut parts: Vec<(SavedSpace, Vec<SavedTab>)> = Vec::new();
+        for (at, tab) in tabs.into_iter().enumerate() {
+            let machine = space.machine.clone().or_else(|| machine_of_tab(&tab));
+            let known = parts.iter().position(|(part, _)| part.machine == machine);
+            let part = known.unwrap_or_else(|| {
+                let part = SavedSpace {
+                    name: space.name.clone(),
+                    machine,
+                    active_tab: 0,
+                };
+                parts.push((part, Vec::new()));
+                parts.len() - 1
+            });
+            if at == active {
+                parts[part].0.active_tab = parts[part].1.len();
+                if index == on_screen {
+                    window.active_space = window.spaces.len() + part;
+                }
+            }
+            parts[part].1.push(tab);
+        }
+        // The name of another machine is wrong for the tabs of this computer.
+        let is_machine = parts
+            .iter()
+            .any(|(part, _)| part.machine.is_some() && part.machine == space.name);
+        for (mut part, tabs) in parts {
+            if is_machine && part.machine.is_none() {
+                part.name = None;
+            }
+            let space = window.spaces.len();
+            window
+                .tabs
+                .extend(tabs.into_iter().map(|tab| SavedTab { space, ..tab }));
+            window.spaces.push(part);
+        }
+    }
+}
+
 /// The zoom of a saved tab: whether it is zoomed, and its [`Tab::zoom_levels`]. `root` is
 /// the tree of the tab, `kept` the same tree without the panes that are not saved.
 fn saved_zoom(root: &Node, kept: &Node, focused: PaneId, zoom: Option<ZoomRoot>) -> (bool, u8) {
@@ -969,6 +1045,8 @@ struct Saving {
 pub struct SavedTab {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub favorite: bool,
     #[serde(default)]
     pub zoomed: bool,
     /// While `zoomed`: the zoom root is this number of splits above the focused pane
@@ -1133,6 +1211,7 @@ impl Workspace {
             self.checkpoint_dirty = false;
             self.schedule_checkpoint();
         }
+        self.start_cluster(dir.map(Path::to_owned), &mut opened);
         Ok(opened)
     }
 
@@ -1196,6 +1275,7 @@ impl Workspace {
                     collect_node_panes(tab.root(), &mut pane_ids);
                     tabs.push(CheckpointTab {
                         title: tab.title.clone(),
+                        favorite: tab.favorite,
                         focused: tab.focused(),
                         zoom: tab.zoom_root(),
                         root: tab.root().clone(),
@@ -1243,7 +1323,7 @@ impl Workspace {
             .filter_map(|pane| {
                 let state = self.panes.get(&pane)?;
                 let tyttyy = keep_tyttyy
-                    .then(|| state.session.tyttyy_running_identity())
+                    .then(|| state.session.tyttyy_saved_identity())
                     .flatten();
                 let (tyttyy_host, tyttyy_session) = match tyttyy {
                     Some((host, sid)) => (Some(host), Some(sid)),
@@ -1274,9 +1354,14 @@ impl Workspace {
     }
 
     pub(crate) fn save_to(&self, dir: Option<&Path>) -> io::Result<()> {
+        // The panes have no sessions to save any more: keep what the first save wrote.
+        if self.left_shared_sessions() {
+            return Ok(());
+        }
         self.checkpoint.cancel_and_wait();
         let saved = dir.map_or(Ok(()), |dir| self.save_or_forget(dir));
         self.end_attached_sessions();
+        self.leave_shared_sessions();
         saved
     }
 
@@ -1378,6 +1463,12 @@ impl Workspace {
             .iter()
             .filter(|window| self.is_saved(window))
             .collect();
+        // One window has the set that several show, a native one when there is one.
+        let shares = |window: &&&Window| self.shares(window.id);
+        let native = |window: &&&Window| (window.kind == ViewKind::Window, window.used);
+        let shown = windows.iter().filter(shares).max_by_key(native);
+        let shown = shown.map(|window| window.id);
+        windows.retain(|window| !self.shares(window.id) || Some(window.id) == shown);
         windows.sort_by_key(|window| window.focused_at);
         windows
     }
@@ -1589,6 +1680,11 @@ impl Workspace {
                     let snap = saving.contents.then(|| session.snapshot()).flatten();
                     (None, None, None, snap)
                 }
+            } else if saving.processes
+                && let Some((host, sid)) = session.tyttyy_saved_identity()
+            {
+                let snap = saving.contents.then(|| session.snapshot()).flatten();
+                (None, Some(host), Some(sid), snap)
             } else if saving.processes && self.quit_keeps_programs() {
                 let (id, snap) = session.detach_with_snapshot(saving.contents);
                 (id.map(|id| id.to_string()), None, None, snap)
@@ -1646,6 +1742,7 @@ impl Workspace {
                     saved_zoom(tab.root(), &root, tab.focused(), tab.zoom_root());
                 tabs.push(SavedTab {
                     title: tab.title.clone(),
+                    favorite: tab.favorite,
                     zoomed,
                     zoom_levels,
                     nodes,
@@ -1681,6 +1778,7 @@ impl Workspace {
                 save_tree(&root, &mut nodes, &mut save_pane);
                 tabs.push(SavedTab {
                     title: None,
+                    favorite: false,
                     zoomed: false,
                     zoom_levels: 0,
                     nodes,
@@ -1769,6 +1867,21 @@ impl Workspace {
     /// `[restore] commands` is enabled), else its profile's shell in its directory, below
     /// its contents.
     fn restore_pane(
+        &mut self,
+        window: WindowId,
+        size: GridSize,
+        dir: &Path,
+        saved: SavedPane,
+    ) -> Result<PaneId> {
+        let was = saved.tyttyy_host.clone().zip(saved.tyttyy_session.clone());
+        let pane = self.reopen_pane(window, size, dir, saved)?;
+        if let Some(was) = was {
+            self.note_restored(pane, was);
+        }
+        Ok(pane)
+    }
+
+    fn reopen_pane(
         &mut self,
         window: WindowId,
         size: GridSize,
@@ -2179,7 +2292,10 @@ impl Workspace {
         let last = self.config.restore.window_frame == RestoredFrame::Last || saved.restart;
         let mut opened = Vec::new();
         let mut first_err = None;
-        for window in saved.windows {
+        for mut window in saved.windows {
+            if self.shows_machines && self.shows_spaces {
+                place_on_machines(&mut window);
+            }
             if let Some(id) = self.restore_window(dir, window, last, saved.restart, &mut first_err)
             {
                 self.push(WorkspaceEvent::WindowOpened(id));
@@ -2250,6 +2366,7 @@ impl Workspace {
             let zoom_levels = saved_tab.zoomed.then_some(saved_tab.zoom_levels);
             let mut tab = Tab::from_root(root, focused, zoom_levels);
             tab.title = saved_tab.title;
+            tab.favorite = saved_tab.favorite;
             tabs[saved_tab.space.min(count - 1)].push(tab);
         }
         let mut spaces = Vec::new();
@@ -3255,6 +3372,7 @@ mod tests {
             spaces: Vec::new(),
             tabs: vec![SavedTab {
                 title: None,
+                favorite: false,
                 zoomed: false,
                 zoom_levels: 0,
                 space: 0,
@@ -3734,6 +3852,7 @@ mod tests {
     ) -> SpaceTabs {
         let tab = |title: &&str| SavedTab {
             title: Some((*title).to_owned()),
+            favorite: false,
             zoomed: false,
             zoom_levels: 0,
             space: 0,
@@ -3834,6 +3953,89 @@ mod tests {
         // One space with a name keeps the name.
         let flat = flatten_spaces(vec![space_tabs(Some("pytty"), true, 0, &["a"])]);
         assert_eq!(flat.spaces.len(), 1);
+    }
+
+    fn window_of(spaces: Vec<SpaceTabs>) -> SavedWindow {
+        let flat = flatten_spaces(spaces);
+        let text = "active_tab = 0\nfont_size = 13.0\ntabs = []";
+        SavedWindow {
+            active_tab: flat.active_tab,
+            active_space: flat.active_space,
+            spaces: flat.spaces,
+            tabs: flat.tabs,
+            ..toml::from_str(text).unwrap()
+        }
+    }
+
+    /// A tab with one pane for each host.
+    fn on_hosts(mut space: SpaceTabs, hosts: &[&[&str]]) -> SpaceTabs {
+        for (tab, hosts) in space.tabs.iter_mut().zip(hosts) {
+            let pane = |host: &&str| SavedNode::Pane {
+                focused: false,
+                pane: Box::new(SavedPane {
+                    tyttyy_host: Some((*host).to_owned()),
+                    ..SavedPane::default()
+                }),
+            };
+            tab.nodes = hosts.iter().map(pane).collect();
+        }
+        space
+    }
+
+    type Placed<'a> = Vec<(Option<&'a str>, Option<&'a str>, usize, Vec<&'a str>)>;
+
+    /// The name, the machine, the active tab and the titles of the tabs of each space.
+    fn placed(window: &SavedWindow) -> Placed<'_> {
+        let spaces = window.spaces.iter().enumerate();
+        spaces
+            .map(|(index, space)| {
+                let tabs = window.tabs.iter().filter(|tab| tab.space == index);
+                let titles = tabs.map(|tab| tab.title.as_deref().unwrap()).collect();
+                let (name, machine) = (space.name.as_deref(), space.machine.as_deref());
+                (name, machine, space.active_tab, titles)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_space_with_tabs_of_two_machines_becomes_a_space_for_each() {
+        let mixed = space_tabs(Some("box"), true, 3, &["a", "b", "c", "d"]);
+        let mut window = window_of(vec![
+            on_hosts(space_tabs(None, false, 0, &["z"]), &[&["local"]]),
+            on_hosts(mixed, &[&["box"], &["box"], &["local"], &["local"]]),
+            on_hosts(space_tabs(Some("logs"), false, 0, &["e"]), &[&["other"]]),
+        ]);
+        place_on_machines(&mut window);
+        assert_eq!(
+            placed(&window),
+            [
+                (None, None, 0, vec!["z"]),
+                (Some("box"), Some("box"), 0, vec!["a", "b"]),
+                // Not "box": these tabs are on this computer.
+                (None, None, 1, vec!["c", "d"]),
+                (Some("logs"), Some("other"), 0, vec!["e"]),
+            ]
+        );
+        assert_eq!(window.active_space, 2, "the tab on screen stays on screen");
+        let again = window.clone();
+        place_on_machines(&mut window);
+        assert_eq!(window, again);
+    }
+
+    #[test]
+    fn a_window_with_no_spaces_key_gets_spaces_of_its_machines() {
+        let hosts: &[&[&str]] = &[&["local"], &["box"], &["box", "local"]];
+        let tabs = space_tabs(None, true, 1, &["a", "b", "c"]);
+        let mut window = window_of(vec![on_hosts(tabs, hosts)]);
+        assert!(window.spaces.is_empty());
+        place_on_machines(&mut window);
+        // A tab with panes of two machines stays on this computer.
+        let expected = [
+            (None, None, 0, vec!["a", "c"]),
+            (None, Some("box"), 0, vec!["b"]),
+        ];
+        assert_eq!(placed(&window), expected);
+        assert_eq!(window.active_space, 1);
     }
 
     #[test]
@@ -4053,6 +4255,7 @@ mod tests {
                 spaces: Vec::new(),
                 tabs: vec![SavedTab {
                     title: None,
+                    favorite: false,
                     zoomed: false,
                     zoom_levels: 0,
                     space: 0,

@@ -38,7 +38,7 @@ pub(crate) use std::time::Instant;
 #[cfg(target_family = "wasm")]
 pub(crate) use web_time::Instant;
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 pub use target::MetalLayer;
 pub use target::SurfaceTarget;
 use target::Target;
@@ -519,7 +519,7 @@ impl Renderer {
     /// `CACurrentMediaTime` and `CLOCK_UPTIME_RAW`) at which the next frame this renderer
     /// presents reached the display; 0 when it never did (a layer outside any window). For
     /// latency measurements.
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     pub fn trace_next_present(&mut self, f: impl FnOnce(f64) + Send + 'static) {
         self.backend.trace_next_present(Box::new(f));
     }
@@ -568,6 +568,13 @@ impl Renderer {
     /// spare.
     pub fn drop_spare(&mut self) {
         self.backend.drop_spare();
+    }
+
+    /// Lets go of every unheld dmabuf, including the current frame (call `release_dmabuf`
+    /// for what GTK released first). The next frame creates a buffer again. Other targets
+    /// have no dmabufs.
+    pub fn drop_all(&mut self) {
+        self.backend.drop_all();
     }
 
     /// GPU memory in use, bytes, for diagnostics.
@@ -642,10 +649,11 @@ mod tests {
 
     #[test]
     fn reports_the_adapter_windows_use() {
+        let _gpu = crate::backend::wgpu::test_lock();
         let info = adapter_info().expect("an adapter");
         assert!(!info.name.is_empty(), "{info:?}");
         assert!(info.to_string().starts_with(&info.name), "{info}");
-        if cfg!(target_os = "macos") {
+        if cfg!(target_vendor = "apple") {
             assert_eq!(info.api, "Metal", "{info:?}");
         }
     }
@@ -655,6 +663,7 @@ mod tests {
     /// as losing the device breaks it for everything else in the process.
     #[test]
     fn gpu_errors_fail_the_frame_and_the_renderer_starts_over() {
+        let _gpu = crate::backend::wgpu::test_lock();
         let font = FontConfig {
             thicken: Some(false),
             ..FontConfig::default()

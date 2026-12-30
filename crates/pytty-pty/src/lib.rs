@@ -11,6 +11,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+pub mod devices;
 mod process_env;
 pub use process_env::{ProcessCommand, diff_env, is_ephemeral_env_key};
 
@@ -60,6 +61,9 @@ pub fn in_flatpak_sandbox() -> bool {
 #[cfg_attr(not(unix), path = "daemon_unsupported.rs")]
 pub mod daemon;
 pub use daemon::{AdoptSession, Attached, Daemon, HandedOff, Upgrade};
+
+#[cfg(unix)]
+pub mod dial;
 
 /// Client for the standalone `tyttyy` backend daemon (local and remote transports).
 pub mod tyttyy;
@@ -336,6 +340,17 @@ pub fn find_program(command: &Command) -> Result<PathBuf, ProgramError> {
     sys::find_program(command)
 }
 
+/// Whether this user can run the file at `path`, which must be absolute. It waits as
+/// [`path_kind`] does, and is false without an answer.
+pub fn is_executable(path: &Path) -> bool {
+    let command = Command::new(path);
+    #[cfg(target_os = "linux")]
+    if let Some(found) = flatpak::is_executable(&command) {
+        return found;
+    }
+    sys::find_program(&command).is_ok()
+}
+
 /// What is at a path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PathKind {
@@ -385,6 +400,35 @@ pub fn list_dir(path: &Path) -> io::Result<Vec<(OsString, PathKind)>> {
         return list;
     }
     list_dir_local(path)
+}
+
+/// The content of the file at `path` (absolute) as the programs in the terminals see it:
+/// inside a Flatpak sandbox the host agent reads it. Only of a regular file, and an error when
+/// it has more than `max` bytes. It waits for the disk (and the agent) as long as they take:
+/// call it on a worker thread.
+pub fn read_file(path: &Path, max: usize) -> io::Result<Vec<u8>> {
+    #[cfg(target_os = "linux")]
+    if let Some(content) = flatpak::read_file(path, max) {
+        return content;
+    }
+    read_file_local(path, max)
+}
+
+/// [`read_file`] as this process sees the file.
+pub(crate) fn read_file_local(path: &Path, max: usize) -> io::Result<Vec<u8>> {
+    // Before the open: an open of a FIFO waits for a writer.
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(io::Error::other("not a regular file"));
+    }
+    let mut content = Vec::new();
+    let limit = u64::try_from(max).unwrap_or(u64::MAX).saturating_add(1);
+    std::fs::File::open(path)?
+        .take(limit)
+        .read_to_end(&mut content)?;
+    if content.len() > max {
+        return Err(io::ErrorKind::FileTooLarge.into());
+    }
+    Ok(content)
 }
 
 /// [`list_dir`] as this process sees the folder.
@@ -462,6 +506,14 @@ impl From<ProgramError> for io::Error {
     }
 }
 
+/// Ordered event returned by [`PtyReader::read_or_resize`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadEvent {
+    Data(usize),
+    Resize(PtySize),
+    Eof,
+}
+
 /// Blocking reader for the child's output. Returns `Ok(0)` once the terminal is closed.
 ///
 /// On Unix the PTY is non-blocking underneath (so [`PtyWriter::try_write`] never waits);
@@ -500,6 +552,17 @@ impl PtyReader {
             #[cfg(unix)]
             remote: None,
             tyttyy: Some(reader),
+        }
+    }
+
+    /// Reads the next output bytes or an in-band resize event (for `tyttyy` streams).
+    pub fn read_or_resize(&mut self, buf: &mut [u8]) -> io::Result<ReadEvent> {
+        if let Some(reader) = &mut self.tyttyy {
+            return reader.read_or_resize(buf);
+        }
+        match self.read(buf)? {
+            0 => Ok(ReadEvent::Eof),
+            n => Ok(ReadEvent::Data(n)),
         }
     }
 
@@ -564,6 +627,16 @@ fn is_closed_error(err: &io::Error) -> bool {
 /// Blocking writer for the child's input.
 pub struct PtyWriter(WriterImpl);
 
+/// Who made the bytes for the program. Several clients can show one `tyttyy` session: then the
+/// program gets what each user types, but only one of the answers of their terminals.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InputSource {
+    /// Keys, pastes, mouse reports.
+    User,
+    /// Replies to queries, focus reports.
+    Terminal,
+}
+
 enum WriterImpl {
     File(std::fs::File),
     Tyttyy(tyttyy::TyttyyWriter),
@@ -583,7 +656,7 @@ impl PtyWriter {
     /// Write what the terminal takes right now, without waiting: `WouldBlock` when it takes
     /// nothing (the program stopped reading its input). Always `WouldBlock` on Windows,
     /// where only [`Write::write`] writes.
-    pub fn try_write(&mut self, buf: &[u8]) -> io::Result<usize> {
+    pub fn try_write(&mut self, buf: &[u8], source: InputSource) -> io::Result<usize> {
         match &mut self.0 {
             WriterImpl::File(f) => {
                 #[cfg(unix)]
@@ -596,7 +669,15 @@ impl PtyWriter {
                     Err(io::ErrorKind::WouldBlock.into())
                 }
             }
-            WriterImpl::Tyttyy(w) => w.write(buf),
+            WriterImpl::Tyttyy(w) => w.send(buf, source),
+        }
+    }
+
+    /// [`Write::write_all`] for bytes of `source`.
+    pub fn write_all_from(&mut self, buf: &[u8], source: InputSource) -> io::Result<()> {
+        match &mut self.0 {
+            WriterImpl::File(_) => self.write_all(buf),
+            WriterImpl::Tyttyy(w) => w.send(buf, source).map(|_| ()),
         }
     }
 
@@ -623,14 +704,14 @@ impl Write for PtyWriter {
                     other => return other,
                 }
             },
-            WriterImpl::Tyttyy(w) => w.write(buf),
+            WriterImpl::Tyttyy(w) => w.send(buf, InputSource::User),
         }
     }
 
     fn flush(&mut self) -> io::Result<()> {
         match &mut self.0 {
             WriterImpl::File(f) => f.flush(),
-            WriterImpl::Tyttyy(w) => w.flush(),
+            WriterImpl::Tyttyy(_) => Ok(()),
         }
     }
 }
@@ -669,18 +750,12 @@ impl PtyMaster {
         }
     }
 
-    /// Names of the foreground command started under `shell`. On Linux this walks
-    /// descendants in the foreground process group so wrapped agents (for example
-    /// `tokenhub run agy`) expose both the wrapper and the agent name.
+    /// Names of the foreground command started under `shell`. On Linux and for `tyttyy`
+    /// sessions on all platforms this walks descendants in the foreground process group so
+    /// wrapped agents (for example `tokenhub run agy` or `agentleman launch -- claude`)
+    /// expose both the wrapper and the agent name.
     pub fn foreground_command_names(&self, shell: &Child) -> Option<Vec<String>> {
-        #[cfg(target_os = "linux")]
-        {
-            self.0.foreground_command_names(shell.pid())
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            self.foreground_command_process(shell).map(|p| p.names())
-        }
+        self.0.foreground_command_names(shell.pid())
     }
 
     /// [`process_cwd`] of a process of this terminal. Inside a Flatpak `None` also when
@@ -723,6 +798,11 @@ impl PtyMaster {
         self.0.tyttyy_echo_state()
     }
 
+    /// If backed by `tyttyy`, its connection and the id of the session there.
+    pub fn tyttyy_connection(&self) -> Option<(std::sync::Arc<tyttyy::TyttyyConnection>, String)> {
+        self.0.tyttyy_connection()
+    }
+
     /// If backed by `tyttyy`, return `(host, session_id)`.
     pub fn tyttyy_identity(&self) -> Option<(String, String)> {
         self.0.tyttyy_identity()
@@ -737,6 +817,11 @@ impl PtyMaster {
     /// If backed by `tyttyy`, return the session's size as reported on attach or last resize.
     pub fn tyttyy_size(&self) -> Option<PtySize> {
         self.0.tyttyy_size()
+    }
+
+    /// Forget any size this client last sent to `tyttyy` so reconnect will not push it.
+    pub fn clear_tyttyy_size(&self) {
+        self.0.clear_tyttyy_size();
     }
 
     /// Drain any initial attach snapshot/replay chunks so the caller can parse them before

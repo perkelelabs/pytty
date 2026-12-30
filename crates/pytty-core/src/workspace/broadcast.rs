@@ -192,7 +192,7 @@ impl Workspace {
             return false;
         }
         self.broadcast_all = on;
-        for window in self.windows() {
+        for window in self.all_windows() {
             self.sync_broadcast(window);
             self.push(WorkspaceEvent::LayoutChanged(window));
         }

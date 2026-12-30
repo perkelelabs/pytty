@@ -91,7 +91,7 @@ flatpak-status:
 flatpak-info:
     flatpak info --user com.perkelelabs.PyTTY
 
-# Show the Flatpak and git commits of the installed pytty, the running app and its pty daemon
+# Show the Flatpak and git commits of the installed pytty, the running app, its pty daemon and the GNOME extension
 [linux]
 flatpak-check:
     #!/usr/bin/env bash
@@ -139,6 +139,36 @@ flatpak-check:
             fi
             echo "daemon:    ${daemon_commit:0:12}  $state"
         done
+    fi
+
+    if [[ "${XDG_CURRENT_DESKTOP:-}" == *GNOME* ]]; then
+        ext_uuid=pytty@perkelelabs.com
+        ext_src=apps/linux/gnome-shell-extension
+        ext_dir="${XDG_DATA_HOME:-$HOME/.local/share}/gnome-shell/extensions/$ext_uuid"
+        if [[ ! -d "$ext_dir" ]]; then
+            echo "extension: not installed"
+        else
+            ext_files="up to date"
+            for f in metadata.json extension.js frame.js windows.js; do
+                if ! cmp -s "$ext_src/$f" "$ext_dir/$f"; then
+                    ext_files="out of date"
+                    break
+                fi
+            done
+            if [[ ! -x /usr/bin/gnome-extensions ]]; then
+                ext_state="unknown"
+            elif ext_info=$(LC_ALL=C /usr/bin/gnome-extensions info "$ext_uuid" 2> /dev/null); then
+                state=$(awk '/^[[:space:]]*State:[[:space:]]*/ { sub(/^[[:space:]]*State:[[:space:]]*/, ""); print; exit }' <<< "$ext_info")
+                if [[ "$state" == "ACTIVE" || "$state" == "ENABLED" ]]; then
+                    ext_state="$state"
+                else
+                    ext_state="${state:-unknown} (log out and log in)"
+                fi
+            else
+                ext_state="not loaded (log out and log in)"
+            fi
+            echo "extension: $ext_files, $ext_state"
+        fi
     fi
 
 # Remove pytty from this machine (the Flatpak and the .deb); `force`: also while pytty runs

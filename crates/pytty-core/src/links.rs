@@ -378,6 +378,67 @@ pub(crate) fn text_target(text: &str, rules: &LinkRules, cwd: Option<&Cwd>) -> O
         })
 }
 
+/// Whether viewport cell `at` lies inside the current selection.
+pub fn selection_contains(vt: &Vt, at: CellPoint) -> bool {
+    let Some((start, end, is_rect)) = vt.selection_range() else {
+        return false;
+    };
+    let p = ScreenPoint::new(at.col, vt.viewport_top() + u64::from(at.row));
+    if is_rect {
+        p.row >= start.row && p.row <= end.row && p.col >= start.col && p.col <= end.col
+    } else {
+        p >= start && p <= end
+    }
+}
+
+/// Google Search URL for `query`, collapsing whitespace and percent-encoding UTF-8 bytes.
+pub fn google_search_url(query: &str) -> Option<String> {
+    let normalized = query.split_whitespace().collect::<Vec<_>>().join(" ");
+    if normalized.is_empty() {
+        return None;
+    }
+    let mut url = String::from("https://www.google.com/search?q=");
+    for byte in normalized.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                url.push(byte as char);
+            }
+            b' ' => url.push('+'),
+            other => {
+                url.push('%');
+                url.push(HEX[(other >> 4) as usize] as char);
+                url.push(HEX[(other & 0x0f) as usize] as char);
+            }
+        }
+    }
+    Some(url)
+}
+
+const HEX: &[u8; 16] = b"0123456789ABCDEF";
+
+/// Target for selected text: a matching link rule (URL, email, file) if one covers the whole
+/// selection, otherwise a Google search URL.
+pub fn selection_target(text: &str, rules: &LinkRules, cwd: Option<&Cwd>) -> Option<LinkTarget> {
+    text_target(text, rules, cwd).or_else(|| google_search_url(text).map(LinkTarget::Url))
+}
+
+/// A hoverable/clickable hit covering the current selection when `at` is inside it.
+pub fn selection_hit(vt: &Vt, at: CellPoint, rules: &LinkRules, cwd: Option<&Cwd>) -> Option<Hit> {
+    if !selection_contains(vt, at) {
+        return None;
+    }
+    let (start, end, _) = vt.selection_range()?;
+    let text = vt.selection_text()?;
+    let target = selection_target(&text, rules, cwd)?;
+    Some(Hit {
+        text,
+        start,
+        end,
+        target: Some(target),
+        rule: "selection".into(),
+    })
+}
+
 /// The part of a match that counts and where opening it leads; `None` when it does not
 /// qualify (a path that does not exist).
 fn resolve(
@@ -956,5 +1017,38 @@ mod tests {
             token_at(&mut wrapped, 2, 1).as_deref(),
             Some("PATH=/aaa:/bbb")
         );
+    }
+
+    #[test]
+    fn google_search_url_encodes_whitespace_punctuation_and_utf8() {
+        assert_eq!(google_search_url("   \n\t  "), None);
+        assert_eq!(
+            google_search_url("hello   world\nline"),
+            Some("https://www.google.com/search?q=hello+world+line".into())
+        );
+        assert_eq!(
+            google_search_url("a&b?c#d+e%f=g"),
+            Some("https://www.google.com/search?q=a%26b%3Fc%23d%2Be%25f%3Dg".into())
+        );
+        assert_eq!(
+            google_search_url("päivä öljy å"),
+            Some("https://www.google.com/search?q=p%C3%A4iv%C3%A4+%C3%B6ljy+%C3%A5".into())
+        );
+    }
+
+    #[test]
+    fn selection_target_prefers_links_and_falls_back_to_google() {
+        let rules = LinkRules::default();
+        assert_eq!(
+            selection_target("www.example.org", &rules, None),
+            Some(LinkTarget::Url("https://www.example.org".into()))
+        );
+        assert_eq!(
+            selection_target("rust borrow checker", &rules, None),
+            Some(LinkTarget::Url(
+                "https://www.google.com/search?q=rust+borrow+checker".into()
+            ))
+        );
+        assert_eq!(selection_target("  ", &rules, None), None);
     }
 }

@@ -336,8 +336,16 @@ const WINDOWS_LINES: &[KnownProgram] = &[terminal(
     LESS_AT_LINE,
 )];
 
+/// `env` runs the file itself: the command of a rule starts with a program of the config.
+const UNIX_EXECUTABLES: &[KnownProgram] = &[KnownProgram {
+    name: "Run the file",
+    programs: &["env"],
+    args: "{path}",
+    place: OpenPlace::SplitDown,
+}];
+
 /// The known programs of `platform` for links of `kind`, in the order of the settings window.
-/// There are none for folders: the file manager opens them.
+/// There are none for folders (the file manager opens them) and for executable files on Windows.
 pub fn known_programs(platform: Platform, kind: LinkKind) -> &'static [KnownProgram] {
     let (browsers, images, files, lines) = match platform {
         Platform::Linux => (LINUX_BROWSERS, LINUX_IMAGES, LINUX_FILES, LINUX_LINES),
@@ -354,6 +362,8 @@ pub fn known_programs(platform: Platform, kind: LinkKind) -> &'static [KnownProg
         LinkKind::Image => images,
         LinkKind::File => files,
         LinkKind::FileLine => lines,
+        LinkKind::Executable if platform == Platform::Windows => &[],
+        LinkKind::Executable => UNIX_EXECUTABLES,
         LinkKind::Folder => &[],
     }
 }
@@ -457,12 +467,13 @@ mod tests {
             line,
             column: None,
             directory: kind == LinkKind::Folder,
+            executable: kind == LinkKind::Executable,
         };
         match kind {
             LinkKind::Web => OpenItem::Address(ADDRESS),
             LinkKind::Image => file("/a b/c.png", None),
             LinkKind::FileLine => file("/a b/c.md", Some(3)),
-            LinkKind::Folder | LinkKind::File => file("/a b/c.md", None),
+            LinkKind::Folder | LinkKind::Executable | LinkKind::File => file("/a b/c.md", None),
         }
     }
 
@@ -511,6 +522,7 @@ mod tests {
                     LinkKind::Image => 3,
                     LinkKind::File => 3,
                     LinkKind::FileLine => 1,
+                    LinkKind::Executable => usize::from(platform != Platform::Windows),
                     LinkKind::Folder => 0,
                 };
                 assert!(known.len() >= at_least, "{platform:?} {kind:?}");
@@ -523,10 +535,10 @@ mod tests {
                     OpenItem::File { path, .. } => path.to_str().unwrap(),
                 };
                 for program in known {
-                    let terminal = matches!(kind, LinkKind::File | LinkKind::FileLine);
-                    let place = match terminal {
-                        true => OpenPlace::Window,
-                        false => OpenPlace::Detached,
+                    let place = match kind {
+                        LinkKind::File | LinkKind::FileLine => OpenPlace::Window,
+                        LinkKind::Executable => OpenPlace::SplitDown,
+                        _ => OpenPlace::Detached,
                     };
                     assert_eq!(program.place, place, "{program:?}");
                     for wanted in program.programs {
@@ -661,6 +673,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "a home folder of macOS has no backslashes")]
     fn a_mac_app_in_the_applications_folder_of_the_user_opens_through_its_bundle() {
         let home = etcetera::home_dir().unwrap().to_string_lossy().into_owned();
         let firefox = format!("{home}/Applications/Firefox.app/Contents/MacOS/firefox");

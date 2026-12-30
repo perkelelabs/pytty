@@ -317,7 +317,10 @@ pub(crate) fn spawn_in_place(program: &Path, argv: &[OsString]) -> io::Result<()
 }
 
 /// Wait for a child nobody else waits for, so it does not stay a zombie, then call `ended`.
-fn reap_in_background(pid: Pid, ended: impl FnOnce(ExitStatus) + Send + 'static) -> io::Result<()> {
+pub(crate) fn reap_in_background(
+    pid: Pid,
+    ended: impl FnOnce(ExitStatus) + Send + 'static,
+) -> io::Result<()> {
     std::thread::Builder::new()
         .name("pytty-detached".into())
         .spawn(move || {
@@ -447,6 +450,13 @@ fn posix_spawn_child(
                 }
             }
         }
+        // iOS has no such call, and an app there cannot start programs: its terminals are of
+        // another machine.
+        #[cfg(target_os = "ios")]
+        if cwd.is_some() {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        #[cfg(not(target_os = "ios"))]
         if let Some(cwd) = cwd {
             check(libc::posix_spawn_file_actions_addchdir_np(
                 &mut actions.0,
@@ -983,7 +993,7 @@ pub(crate) fn terminal_size(master: &OwnedFd) -> io::Result<PtySize> {
     })
 }
 
-#[cfg(target_vendor = "apple")]
+#[cfg(target_os = "macos")]
 fn process_name(pid: u32) -> Option<String> {
     let mut name = [0u8; 256];
     // SAFETY: the buffer is valid for its whole length, which is passed along.
@@ -998,13 +1008,13 @@ fn process_name(pid: u32) -> Option<String> {
     Some(String::from_utf8_lossy(&name[..len]).into_owned())
 }
 
-#[cfg(not(target_vendor = "apple"))]
+#[cfg(not(target_os = "macos"))]
 fn process_name(pid: u32) -> Option<String> {
     let name = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
     Some(name.trim_end().to_owned())
 }
 
-#[cfg(target_vendor = "apple")]
+#[cfg(target_os = "macos")]
 pub(crate) fn process_cwd(pid: u32) -> Option<std::path::PathBuf> {
     let mut info = MaybeUninit::<libc::proc_vnodepathinfo>::zeroed();
     let size = i32::try_from(std::mem::size_of::<libc::proc_vnodepathinfo>()).ok()?;
@@ -1034,7 +1044,7 @@ pub(crate) fn process_cwd(pid: u32) -> Option<std::path::PathBuf> {
     (!path.is_empty()).then(|| std::path::PathBuf::from(OsStr::from_bytes(&path)))
 }
 
-#[cfg(not(target_vendor = "apple"))]
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn process_cwd(pid: u32) -> Option<std::path::PathBuf> {
     std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
 }
@@ -1200,7 +1210,7 @@ pub(crate) fn process_exists(pid: u32) -> bool {
     !matches!(rustix::process::test_kill_process(pid), Err(Errno::SRCH))
 }
 
-#[cfg(not(target_vendor = "apple"))]
+#[cfg(not(target_os = "macos"))]
 fn parse_proc_stat_ppid(stat: &str) -> Option<u32> {
     let close = stat.rfind(')')?;
     let rest = stat.get(close + 1..)?;
@@ -1212,13 +1222,13 @@ fn parse_proc_stat_ppid(stat: &str) -> Option<u32> {
     fields.next()?.parse::<u32>().ok()
 }
 
-#[cfg(not(target_vendor = "apple"))]
+#[cfg(not(target_os = "macos"))]
 fn process_parent_alive(pid: u32) -> Option<u32> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     parse_proc_stat_ppid(&stat)
 }
 
-#[cfg(target_vendor = "apple")]
+#[cfg(target_os = "macos")]
 fn process_parent_alive(pid: u32) -> Option<u32> {
     let mut info = MaybeUninit::<libc::proc_bsdinfo>::zeroed();
     let size = i32::try_from(std::mem::size_of::<libc::proc_bsdinfo>()).ok()?;

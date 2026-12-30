@@ -46,6 +46,10 @@ jobs:
         shell: bash
         run: apps/windows/scripts/fetch-conpty.sh ${{ matrix.target }} release
 
+      - name: Build the web page
+        shell: bash
+        run: apps/web/build.sh target/windows/web
+
       # Builds pytty-setup twice (the payload-less uninstaller, then the installer with the
       # app packed in). Signing hook: without the WINDOWS_SIGNTOOL_ARGS secret (today)
       # nothing is signed.

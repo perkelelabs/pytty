@@ -129,7 +129,7 @@ pub struct PyTTYSettingsPage {
     pub sections: *const *const c_char,
     pub section_count: usize,
     /// `PYTTY_ENTRY_*` codes (`PYTTY_ENTRY_TRIGGER`, `PYTTY_ENTRY_LINK_RULE`,
-    /// `PYTTY_ENTRY_LINK_OPEN`).
+    /// `PYTTY_ENTRY_LINK_OPEN`, `PYTTY_ENTRY_MACHINE`).
     pub entries: *const u32,
     pub entry_count: usize,
 }
@@ -138,7 +138,7 @@ pub type PyTTYSettingsPageCallback =
     Option<unsafe extern "C" fn(userdata: *mut c_void, page: *const PyTTYSettingsPage)>;
 
 /// Calls `callback` for every settings page in the canonical cross-platform order
-/// (`pytty_core::config::SETTINGS_PAGES`).
+/// (`pytty_core::config::SETTINGS_PAGES`), then the Machines page.
 ///
 /// # Safety
 /// `callback` is valid; `userdata` is what it expects.
@@ -148,7 +148,10 @@ pub unsafe extern "C" fn pytty_settings_pages(
     userdata: *mut c_void,
 ) {
     let Some(callback) = callback else { return };
-    for page in config::SETTINGS_PAGES {
+    for page in config::SETTINGS_PAGES
+        .iter()
+        .chain([&config::MACHINES_PAGE])
+    {
         let id = c_string(page.id);
         let title = c_string(page.title);
         let section_strings: Vec<CString> = page.sections.iter().map(|s| c_string(s)).collect();

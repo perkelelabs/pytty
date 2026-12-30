@@ -1,14 +1,14 @@
 # Debian/Ubuntu package builds for pytty (`scripts/linux.sh package`): built on Ubuntu 26.04
 # so the binary links against its GTK 4.22 / libadwaita 1.9 and dpkg-shlibdeps resolves the
 # runtime dependencies there. Same volumes as linux.Dockerfile, separate target dir.
-# PYTTY_EXTRA_CA_CERTS: docker_build (scripts/ci/lib.sh) sets BASE to a copy that trusts them.
+# SSL_CERT_FILE: docker_build (scripts/ci/lib.sh) sets BASE to a copy that trusts them.
 ARG BASE=docker.io/library/ubuntu:26.04
 FROM ${BASE}
 
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
         build-essential pkg-config curl ca-certificates xz-utils git dpkg-dev file \
-        libgtk-4-dev libadwaita-1-dev libgtk4-layer-shell-dev libfontconfig-dev libfreetype-dev \
+        libgtk-4-dev libadwaita-1-dev libgtk4-layer-shell-dev libfontconfig-dev libfreetype-dev libwebkitgtk-6.0-dev \
         libvulkan-dev librsvg2-bin appstream desktop-file-utils \
     && rm -rf /var/lib/apt/lists/*
 

@@ -9,7 +9,8 @@
 //! - zsh: `ZDOTDIR` points at pytty's `.zshenv`, which restores `ZDOTDIR`, sources the
 //!   user's `.zshenv` and installs the hooks; zsh then reads the user's other files.
 //! - bash 4.4+: `bash --posix` with `ENV` set; the script leaves POSIX mode and runs the
-//!   startup files bash would have (login or not). macOS's bash 3.2 is left alone.
+//!   startup files bash would have (login or not). `ZDOTDIR` is set as for zsh while they
+//!   run, so a zsh that they start also loads its hooks. macOS's bash 3.2 is left alone.
 //! - fish: a `vendor_conf.d` script found through `XDG_DATA_DIRS` (restored right away).
 //! - nushell: `nu --execute` sources the script after the user's config.
 //! - PowerShell: `-NoExit -Command` dot-sources the script after the profile.

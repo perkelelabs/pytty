@@ -12,6 +12,7 @@ use pytty_core::frame_types::Rgb;
 use pytty_core::{Appearance, Theme};
 
 use super::app::with_ws;
+use super::preferences::COMBO_LIST_MAX_CHARS;
 
 /// How a run of sample text is coloured.
 #[derive(Clone, Copy)]
@@ -311,7 +312,15 @@ pub fn swatch_factory(themes: Vec<Theme>) -> gtk::SignalListItemFactory {
         let item = item.downcast_ref::<gtk::ListItem>().expect("a ListItem");
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         row.append(&gtk::Label::new(None));
-        row.append(&gtk::Label::builder().xalign(0.0).build());
+        row.append(
+            &gtk::Label::builder()
+                .xalign(0.0)
+                .valign(gtk::Align::Center)
+                .hexpand(true)
+                .ellipsize(pango::EllipsizeMode::End)
+                .max_width_chars(COMBO_LIST_MAX_CHARS)
+                .build(),
+        );
         item.set_child(Some(&row));
     });
     factory.connect_bind(move |_, item| {
@@ -333,12 +342,17 @@ pub fn swatch_factory(themes: Vec<Theme>) -> gtk::SignalListItemFactory {
             markup.push_str(" </span>");
         }
         swatches.set_markup(&markup);
-        let title = item.item().and_downcast::<gtk::StringObject>();
+        let text = item
+            .item()
+            .and_downcast::<gtk::StringObject>()
+            .map(|t| t.string())
+            .unwrap_or_default();
         let label = row
             .last_child()
             .and_downcast::<gtk::Label>()
             .expect("title");
-        label.set_label(&title.map(|t| t.string()).unwrap_or_default());
+        label.set_label(&text);
+        label.set_tooltip_text((!text.is_empty()).then_some(text.as_str()));
     });
     factory
 }

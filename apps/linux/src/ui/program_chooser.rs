@@ -13,6 +13,7 @@ use gtk::glib;
 use pytty_core::editors::{self, ProgramState};
 
 use super::host;
+use super::preferences::widen_combo_row;
 
 const CUSTOM: &str = "Custom Command";
 const CHOOSE: &str = "Choose Program";
@@ -63,6 +64,7 @@ impl ProgramChooser {
             .use_subtitle(true)
             .tooltip_text(help)
             .build();
+        widen_combo_row(&row);
         let command = adw::EntryRow::builder()
             .title("Command")
             .tooltip_text(help)

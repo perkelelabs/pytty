@@ -52,7 +52,7 @@ fn offscreen_panes_on_two_threads() {
     });
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 #[test]
 fn metal_layer_panes_on_two_threads() {
     use std::ptr::NonNull;

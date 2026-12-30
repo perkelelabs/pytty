@@ -20,7 +20,7 @@ case "$kind" in
     deb)
         export DEBIAN_FRONTEND=noninteractive
         apt-get update -qq >/dev/null
-        apt-get install -y -qq "$package" procps \
+        apt-get install -y -qq "$package" procps curl \
             weston dbus-daemon dbus-bin mesa-vulkan-drivers fonts-dejavu-core >/dev/null
         dpkg-query -W -f='depends: ${Depends}\n' pytty
         ;;
@@ -32,8 +32,18 @@ cat "$info"
 grep -qx "version = \"$(pytty --version | cut -d' ' -f2)\"" "$info" \
     || { echo "$info does not name the version of pytty" >&2; exit 1; }
 grep -qx 'build = "[0-9a-f]\{8\}"' "$info" || { echo "$info has no build key" >&2; exit 1; }
-PYTTY_APP=/usr/bin/pytty PYTTY_DEBUG_SCRIPT=$'type echo installed from the '"$kind"$' package\\n\nexpect from the' \
-    /src/docker/screenshot.sh "/src/build/linux/package-$kind.png"
+# The package has the files of the web page (docs/web.md), and the app serves them.
+page='mkdir -p ~/.config/pytty; printf "[web]\\nenabled = true\\n" > ~/.config/pytty/config.toml'
+answers='for _ in $(seq 40); do curl -s -o /tmp/page http://127.0.0.1:9090/ && break; sleep 0.1; done'
+PYTTY_APP=/usr/bin/pytty PYTTY_DEBUG_SCRIPT="exec $page
+do reload_config
+exec $answers
+type echo installed from the $kind package\\n
+expect from the" /src/docker/screenshot.sh "/src/build/linux/package-$kind.png"
+test -s /usr/share/pytty/web/index.html
+# Nobody gets in without tailscale, but the server answers only when it found its files.
+grep -q "not your pytty" /tmp/page || { echo "the app does not serve the web page" >&2; exit 1; }
+rm ~/.config/pytty/config.toml
 
 # Relaunch to Update: the package manager installs the package again over the running pytty
 # (each file gets a new inode, as in an update), and its build-info then names another

@@ -2,7 +2,7 @@
 //! configure, colour space, display sync, backdrop, drawables fetched ahead and presented,
 //! presentation traces, translucency and resize.
 
-#![cfg(target_os = "macos")]
+#![cfg(target_vendor = "apple")]
 
 mod support;
 

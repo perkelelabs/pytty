@@ -18,7 +18,7 @@ export const $ = (id) => document.getElementById(id);
 
 export function icon(name, extra = "") {
   const element = el(`span.icon${extra}`, { ariaHidden: "true" });
-  element.style.setProperty("--icon", `url(icons/${name}.svg)`);
+  element.style.setProperty("--icon", `url(${new URL(`./icons/${name}.svg`, import.meta.url).pathname})`);
   return element;
 }
 
@@ -103,7 +103,7 @@ export function dialog(kind, ...children) {
  * Asks the user. The answer is `null` for Cancel, else the text of the field, or `true` without a
  * field.
  */
-export function ask({ title, text, confirm = "OK", danger = false, value, cancel = "Cancel" }) {
+export function ask({ title, text, confirm = "OK", danger = false, value, cancel = "Cancel", act }) {
   return new Promise((resolve) => {
     let answer = null;
     const field = value === undefined ? null : el("input.entry", { value, ariaLabel: title });
@@ -111,7 +111,7 @@ export function ask({ title, text, confirm = "OK", danger = false, value, cancel
       el("div.buttons", {},
         cancel ? el("button.pill", { onclick: () => box.close() }, cancel) : null,
         el(`button.pill.${danger ? "danger" : "suggested"}`, {
-          autofocus: !field, onclick: () => { answer = field ? field.value : true; box.close(); },
+          autofocus: !field, onclick: () => { answer = act ? act() : field ? field.value : true; box.close(); },
         }, confirm)));
     field?.addEventListener("keydown", (event) => {
       if (event.key === "Enter" && !event.isComposing) { answer = field.value; box.close(); }

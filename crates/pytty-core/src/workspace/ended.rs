@@ -254,7 +254,9 @@ impl Workspace {
             }
             return;
         };
-        let at_once = ended_at_once(p.session.lifetime(), p.session.had_input(), self.quick_exit);
+        // A hangup (SIGHUP) is a close from elsewhere and no failure of the command.
+        let at_once = status.signal != Some(1)
+            && ended_at_once(p.session.lifetime(), p.session.had_input(), self.quick_exit);
         if !at_once && start.program() == Program::Config {
             // It works now (a network that was down): an older line about it goes.
             let profile = p.profile.clone();

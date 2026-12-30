@@ -184,6 +184,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "Windows has no watch")]
     fn a_newer_installed_build_gives_one_notice() {
         let dir = std::env::temp_dir().join(format!("pytty-relaunch-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -259,6 +260,7 @@ mod tests {
 
     /// The installed build is not newer any more: the row and the menu item go.
     #[test]
+    #[cfg_attr(windows, ignore = "Windows has no watch")]
     fn the_notice_goes_when_the_installed_build_is_not_newer() {
         let dir = temp("relaunch-older");
         let (mut ws, _, _running) = notice_of(&dir, "1.2.4");
@@ -273,6 +275,7 @@ mod tests {
     /// The files change again after the notice (plan, failure row 11): the relaunch does not
     /// start a build that is half installed. The notice goes until the files stay the same.
     #[test]
+    #[cfg_attr(windows, ignore = "Windows has no watch")]
     fn the_relaunch_checks_the_files_again() {
         let dir = temp("relaunch-again");
         let (mut ws, pane, _running) = notice_of(&dir, "1.2.4");

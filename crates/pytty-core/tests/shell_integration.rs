@@ -36,7 +36,22 @@ impl Pane {
 
     /// Start `shell` with an empty home holding `files` (name, contents).
     fn start_with(name: &str, shell: &str, files: &[(&str, &str)]) -> Option<Self> {
-        Self::start_config(name, shell, files, |_, _| {})
+        Self::start_with_zdotdir(name, shell, files, None)
+    }
+
+    /// As [`Pane::start_with`], with `ZDOTDIR` set to the directory `zdotdir` of the home.
+    fn start_with_zdotdir(
+        name: &str,
+        shell: &str,
+        files: &[(&str, &str)],
+        zdotdir: Option<&str>,
+    ) -> Option<Self> {
+        Self::start_config(name, shell, files, |config, home| {
+            if let Some(dir) = zdotdir {
+                let dir = home.join(dir).to_string_lossy().into_owned();
+                config.terminal.env.insert("ZDOTDIR".into(), dir);
+            }
+        })
     }
 
     /// [`Pane::start_with`] as a session on another machine starts: the login shell is `shell`,
@@ -100,6 +115,8 @@ impl Pane {
             "XDG_CONFIG_HOME".into(),
             home.join(".config").to_string_lossy().into_owned(),
         );
+        // As for an app that the desktop starts: the shell of the pane is the first one.
+        config.terminal.env.insert("SHLVL".into(), "0".into());
         change(&mut config, &home);
         let (wake, woken) = mpsc::channel();
         let (mut ws, _) = Workspace::new(
@@ -394,6 +411,78 @@ fn bash_on_another_machine() {
         ".bash_profile",
         "PS1='my-prompt> '\n",
     );
+}
+
+/// Whether this machine has the bash (4.4 or newer) and the zsh of the handoff tests.
+fn has_bash_and_zsh() -> bool {
+    let bash = find("bash");
+    let old =
+        cfg!(target_os = "macos") && bash.as_deref() == Some(std::path::Path::new("/bin/bash"));
+    let found = bash.is_some() && !old && find("zsh").is_some();
+    if !found {
+        eprintln!("skipped: bash 4.4 or zsh is not installed");
+    }
+    found
+}
+
+/// Wait for the first prompt with a directory, then run `test`, which must succeed.
+fn check_succeeds(pane: &mut Pane, case: &str, test: &str) {
+    let input = |e: &Event| matches!(e, Event::Semantic(SemanticMark::CommandStart));
+    let directory = |e: &Event| matches!(e, Event::CwdChanged(_));
+    pane.wait(&format!("prompt: {case}"), &[&input, &directory]);
+    pane.run(test);
+    let finished = |e: &Event| matches!(e, Event::CommandFinished { .. });
+    let Event::CommandFinished { exit_code, .. } = pane.take(case, finished) else {
+        unreachable!()
+    };
+    assert_eq!(exit_code, Some(0), "{case}: {test}");
+}
+
+/// A startup file of bash that starts zsh, in any way, gives a zsh with the integration, the
+/// files of the user and the `ZDOTDIR` of the user.
+#[test]
+fn zsh_started_by_bashrc() {
+    if !has_bash_and_zsh() {
+        return;
+    }
+    for (name, bashrc) in [
+        ("exec", "exec zsh\n"),
+        ("path", "exec \"$(command -v zsh)\" -l\n"),
+        (
+            "shlvl",
+            "[[ $- == *i* ]] && [ \"$SHLVL\" = 1 ] && exec zsh -l\n",
+        ),
+        ("child", "zsh; exit\n"),
+    ] {
+        let files = [(".bashrc", bashrc), (".zshrc", "mine=1\n")];
+        let mut pane = Pane::start_with(&format!("bashrc-{name}"), "bash", &files).unwrap();
+        let test = "[[ -n $ZSH_VERSION && $mine = 1 && -z ${ZDOTDIR+x}${PYTTY_ZSH_ZDOTDIR+x} ]]";
+        check_succeeds(&mut pane, name, test);
+    }
+    let files = [(".bashrc", "exec zsh\n"), ("z/.zshrc", "mine=2\n")];
+    let mut pane = Pane::start_with_zdotdir("bashrc-zdotdir", "bash", &files, Some("z")).unwrap();
+    let test = "[[ -n $ZSH_VERSION && $mine = 2 && $ZDOTDIR = $HOME/z ]]";
+    check_succeeds(&mut pane, "zdotdir", test);
+}
+
+/// A bash that stays has the `ZDOTDIR` of the user, not that of pytty.
+#[test]
+fn bash_restores_zdotdir() {
+    if !has_bash_and_zsh() {
+        return;
+    }
+    let none = "[[ -n $BASH_VERSION && -z ${ZDOTDIR+x}${PYTTY_ZSH_ZDOTDIR+x} ]]";
+    let own = "[[ $ZDOTDIR = \"$HOME/z\" && -z ${PYTTY_ZSH_ZDOTDIR+x} ]]";
+    for (name, bashrc, zdotdir, test) in [
+        ("unset", "", None, none),
+        ("kept", "", Some("z"), own),
+        ("set-by-bashrc", "export ZDOTDIR=$HOME/z\n", None, own),
+    ] {
+        let files = [(".bashrc", bashrc)];
+        let home = format!("zdotdir-{name}");
+        let mut pane = Pane::start_with_zdotdir(&home, "bash", &files, zdotdir).unwrap();
+        check_succeeds(&mut pane, name, test);
+    }
 }
 
 #[test]

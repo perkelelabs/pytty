@@ -83,6 +83,15 @@ public enum SidebarSplitLayout {
         return keepLeast(height: height, wanted: wanted, top: top, bottom: bottom)
     }
 
+    /// Height of the machines section above the other two (ADR 0037): its heading and `rows`,
+    /// but never what the two lists need for their `least` heights. 0 with no rows.
+    public static func machines(height: Double, heading: Double, rows: [Double],
+                                top: SidebarSectionExtent, bottom: SidebarSectionExtent) -> Double {
+        guard !rows.isEmpty else { return 0 }
+        let room = height - separator - top.least - bottom.least
+        return max(0, min(heading + rows.reduce(0, +), room)).rounded(.down)
+    }
+
     /// Share in parts of 1000 for a divider dragged to `y`, clamped to the allowed range.
     public static func share(at y: Double, height: Double,
                              top: SidebarSectionExtent, bottom: SidebarSectionExtent) -> UInt32 {

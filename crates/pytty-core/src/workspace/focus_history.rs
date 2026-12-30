@@ -118,7 +118,7 @@ impl Workspace {
     pub fn set_focus_history_paused(&mut self, paused: bool) {
         self.focus_history.paused = paused;
         if !paused {
-            for pane in self.keyboard_focus(&self.windows()) {
+            for pane in self.keyboard_focus(&self.all_windows()) {
                 self.record_focus(pane);
                 self.see_result(pane);
             }

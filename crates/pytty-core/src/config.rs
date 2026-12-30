@@ -107,6 +107,8 @@ pub struct Config {
     pub images: ImagesConfig,
     pub keys: KeysConfig,
     pub sidebar: SidebarConfig,
+    pub cluster: ClusterConfig,
+    pub web: WebConfig,
     pub profiles: BTreeMap<String, Profile>,
     /// `"shortcut" = "action"`, layered over the platform defaults. `"unbind"` removes one.
     pub keybindings: BTreeMap<String, String>,
@@ -251,7 +253,7 @@ section! {
         /// Blur what shows through a translucent background (where the platform can).
         blur: bool = false, "Blur background";
         /// Dim split panes other than the tab's focused one: a veil of the background colour at this opacity; 0.0 is off.
-        dim_inactive_panes: f32 = 0.75, "Dim inactive panes", float(0.0, 1.0);
+        dim_inactive_panes: f32 = 0.25, "Dim inactive panes", float(0.0, 1.0);
         /// Ask before closing a window with running programs.
         confirm_close: bool = true, "Confirm close";
         /// Seconds to keep a closed pane, tab or window running so Undo Close can bring it back; 0 turns undo off.
@@ -266,7 +268,7 @@ section! {
         pane_title_bars: PaneTitleBars = PaneTitleBars::Split, "Pane title bars";
         /// Linux: when the menu bar (File, Edit, View, Profiles, Window, Help) shows. `alt`: a tap of the Alt key shows it over the top row, and the terminal keeps its size; `always`: it has its own row above the tabs; `never`: stays hidden and ignores Alt taps.
         menu_bar: MenuBarMode = MenuBarMode::Alt, "Menu bar";
-        /// Show the buttons in the tab bar (Show Spaces, New Space and New Tab on macOS and Linux; the New Tab button on Windows).
+        /// Show the buttons in the tab bar (Show Spaces, New Space and New Tab on macOS and Linux; the New Tab and Settings buttons on Windows).
         tab_bar_buttons: bool = true, "Show tab bar buttons";
     }
 }
@@ -290,6 +292,10 @@ choice! {
     }
 }
 
+const fn default_scrollback_mb() -> u32 {
+    if cfg!(target_os = "ios") { 4 } else { 64 }
+}
+
 section! {
     /// `[terminal]`.
     pub struct TerminalConfig {
@@ -300,7 +306,7 @@ section! {
         /// Extra environment variables. Keep secrets out: use your shell profile or a keychain.
         env: BTreeMap<String, String> = BTreeMap::new(), "Environment", OptionKind::Environment;
         /// Scrollback memory budget per session, in MiB; 0 keeps no scrollback.
-        scrollback_mb: u32 = 64, "Scrollback (MiB)", int(0, 65536);
+        scrollback_mb: u32 = default_scrollback_mb(), "Scrollback (MiB)", int(0, 65536);
         /// Cursor shape.
         cursor_style: CursorStyleName = CursorStyleName::Block, "Cursor style";
         /// Blink the cursor.
@@ -367,7 +373,7 @@ section! {
         cursor_text: Option<String> = None, "Cursor text", OptionKind::Color;
         /// Selected text; unset keeps the text colour.
         selection_foreground: Option<String> = None, "Selection text", OptionKind::Color;
-        /// Selection background; default `#b3d7ff`.
+        /// Selection background; default `#1f3a5c` (dark) or `#b3d7ff` (light).
         selection_background: Option<String> = None, "Selection", OptionKind::Color;
         /// The 16 ANSI colours (0-7 normal, 8-15 bright); fewer entries set a prefix.
         palette: Vec<String> = Vec::new(), "ANSI colours", OptionKind::ColorList;
@@ -441,8 +447,8 @@ choice! {
 choice! {
     /// Which screen the hotkey window appears on.
     pub enum HotkeyScreen {
-        Pointer => "pointer", "Screen with the Pointer";
-        Focused => "focused", "Screen with the Focused Window";
+        Pointer => "pointer", "Screen with Pointer";
+        Focused => "focused", "Screen with Focused Window";
         Primary => "primary", "Primary Screen";
     }
 }
@@ -531,6 +537,8 @@ section! {
     pub struct NotificationsConfig {
         /// Show desktop notifications programs send (OSC 9, OSC 777).
         desktop: bool = true, "Program notifications";
+        /// Notify when an agent finishes (OSC 7501 `done`).
+        agent_finished: bool = false, "Agent finished";
         /// Notify when a command that ran at least this many seconds finishes; 0 is off. Needs shell integration.
         long_command_seconds: u32 = 10, "Long command finished (s)", int(0, 86_400);
         /// Only notify while the pane is not focused.
@@ -678,6 +686,8 @@ section! {
         contents: bool = false, "Restore terminal contents";
         /// Keep the programs in the panes running when the app quits, crashes or is updated, and show them again at the next launch (macOS and Linux, on Windows only the terminals on a server; needs `enabled`). Uses the standalone `tyttyy` backend when installed and falls back to the bundled `pytty-ptyd` daemon; while no app runs it keeps the end of each program's output (4 MiB) and the terminal's screen and scrollback. Closing a pane, tab or window ends its programs as always, except the close button (or Alt+F4) of the last window on Linux and Windows, which quits as Quit does when programs run on; `quit_and_end_programs` quits and ends them all. Off: programs end with the app.
         processes: bool = true, "Keep programs running";
+        /// Show a terminal that starts somewhere else, for example in the web version or in pytty on another computer, as a new tab here too: each running `tyttyy` session of this computer and of the `[[hosts]]` that no pane shows gets a tab, without a change of what is on screen. pytty connects to all `[[hosts]]` at launch. The tab shows the same terminal, so closing it ends the program for all. Needs `enabled` and `processes`: without them, quitting would end the terminals of the others. It is always on with `[cluster]`.
+        show_new_sessions: bool = false, "Show terminals opened elsewhere";
         /// Omit panes running these foreground program names at save time, including their scrollback. Names match exactly (on Windows, case and a final `.exe` are optional). On macOS a program has two names, and either one matches: the name of the file that runs (`2.1.345` for the `claude` of the installer, `node` for `pi`) and the name that started it (`argv[0]`: `claude`, or the title that `pi` sets). An unknown foreground program is kept.
         skip: Vec<String> = Vec::new(), "Skip foreground programs";
         /// Restart each pane's command and environment when its process is no longer running (for example after a restart of the computer). Both panes started with a custom command or environment and foreground programs running inside a shell are saved unencrypted in the private state directory (0700 directory and 0600 files on macOS and Linux, your per-user folder on Windows) with their non-ephemeral environment changes. Turn this off if you do not want command lines or per-pane environment variables saved to disk. Commands listed in `skip_commands` are not restarted, and neither are the programs that `quit_and_end_programs` ended.
@@ -728,6 +738,34 @@ section! {
     }
 }
 
+section! {
+    /// `[cluster]`: pyttys that show the same spaces and tabs (ADR 0041).
+    pub struct ClusterConfig {
+        /// Show the same machines, spaces and tabs as pytty on your other computers and your phone. They connect through Tailscale. Each one keeps its own tab on screen. A terminal that runs with no tab gets one, quitting pytty ends no program, and closing a tab ends its programs for all. Only the devices in `~/.config/tyttyy/devices` can connect to this computer: without that list, none. Needs `tyttyy` on each computer. How to set it up: docs/cluster.md.
+        enabled: bool = false, "Share tabs between computers";
+        /// The name of this computer on the others. Give each one its own name, and keep it: the terminals are known by it. Empty: the host name.
+        name: String = String::new(), "Name of this computer";
+        /// The Tailscale login of the only user who can connect. Empty: the login of this computer.
+        owner: String = String::new(), "Owner";
+        /// Tailscale names of your other computers. One is enough: pytty learns about all others from it.
+        peers: Vec<String> = Vec::new(), "Connect with";
+    }
+}
+
+section! {
+    /// `[web]`: this pytty in a browser (ADR 0041).
+    pub struct WebConfig {
+        /// Show this pytty as a web page, for a phone or another computer. It answers only on this computer, at `127.0.0.1`; `tailscale serve` brings it to your other devices. Only your devices in the file `~/.config/tyttyy/devices` get in, because the page is a shell on this computer: docs/web.md.
+        enabled: bool = false, "Web page";
+        /// The port of the web page.
+        port: u16 = 9090, "Port", int(1, 65_535);
+        /// Ports for links to servers on this computer and on the other machines, such as `9001-9008`: a link to `http://127.0.0.1:3000` in a terminal then opens in the browser through one of them. `tailscale serve` must bring out each one with the same number. Empty: such links do not open.
+        link_ports: String = String::new(), "Ports for links";
+        /// The command of the New Agent button of the page, such as `claude`. It runs in your shell on the machine that the page shows. Empty: no button.
+        agent: String = String::new(), "New Agent command";
+    }
+}
+
 choice! {
     /// Which panes the agents list of a window shows.
     pub enum AgentsScope {
@@ -771,7 +809,7 @@ section! {
         show: SidebarShow = SidebarShow::Auto, "Show";
         /// Default width of the sidebar in logical pixels (points on macOS), 140 to 960. Dragging the edge changes one window, until this setting changes.
         width: u32 = crate::workspace::SIDEBAR_WIDTH, "Width", int(crate::workspace::SIDEBAR_WIDTH_MIN as i64, crate::workspace::SIDEBAR_WIDTH_MAX as i64);
-        /// The agent panes of the `space` on screen, of `all` windows, or of the `window`. Next Agent and Previous Agent follow it. First Agent by Priority looks in all windows with `space` too. Where pytty shows no spaces (Windows), `space` is the same as `all`.
+        /// The agent panes of the `space` on screen, of `all` windows, or of the `window`. Next Agent and Previous Agent follow it. First Agent by Priority looks in all windows with `space` too.
         agents_scope: AgentsScope = AgentsScope::Space, "Agents of";
         /// `spaces` (Grouped): the order of the windows, spaces and tabs, with a heading row for each space. `priority` (Priority): needs you, failed, finished (in each of these the newest first), working, idle, unknown. Sort Agents by Priority (`toggle_agents_sort`) changes the order of one window, until this setting changes.
         agents_sort: AgentsSort = AgentsSort::Spaces, "Order of agents";
@@ -1162,6 +1200,8 @@ impl Config {
             images,
             keys,
             sidebar,
+            cluster,
+            web,
             profiles: _,
             keybindings: _,
             triggers: _,
@@ -1243,6 +1283,12 @@ impl Config {
         images.collect_options(&defaults.images, section("images", "Images"), &mut out);
         keys.collect_options(&defaults.keys, section("keys", "Keys"), &mut out);
         sidebar.collect_options(&defaults.sidebar, section("sidebar", "Sidebar"), &mut out);
+        cluster.collect_options(
+            &defaults.cluster,
+            section("cluster", "Shared Tabs"),
+            &mut out,
+        );
+        web.collect_options(&defaults.web, section("web", "Web Page"), &mut out);
         out
     }
 
@@ -1926,6 +1972,7 @@ impl Config {
             grapheme_clustering: terminal.grapheme_clustering,
             link_rules: self.link_rules(),
             notify_long_commands: self.long_command_threshold(),
+            notify_agent_finished: self.notifications.agent_finished,
             notify_only_unfocused: self.notifications.only_when_unfocused,
             clipboard_read: self.clipboard.osc52_read,
             clipboard_write: self.clipboard.osc52_write,

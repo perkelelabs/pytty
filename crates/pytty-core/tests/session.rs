@@ -17,7 +17,8 @@ use pytty_core::{
 
 const CELL_W: u32 = 8;
 const CELL_H: u32 = 16;
-const TIMEOUT: Duration = Duration::from_secs(10);
+/// Long: PowerShell can need more than 10 s to start on a busy CI machine.
+const TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Default)]
 struct Signal {
@@ -1012,6 +1013,64 @@ fn remembers_when_rows_were_written() {
     h.session.write(b"\n");
 }
 
+/// The window and the web page draw one terminal: each one gets every change, whoever comes
+/// first, and the window goes on alone.
+#[test]
+fn two_readers_get_every_change() {
+    let Some(mut h) = Harness::shell() else {
+        return;
+    };
+    let lines = |frame: &Frame| -> Vec<String> {
+        let text = |row: &pytty_core::frame_types::Row| {
+            row.cells
+                .iter()
+                .map(|c| c.text.as_str())
+                .collect::<String>()
+        };
+        frame
+            .rows
+            .iter()
+            .map(|r| text(r).trim_end().to_owned())
+            .collect()
+    };
+    let (mut other, mut reader) = (Frame::default(), pytty_core::FrameReader::default());
+    assert!(h.session.fill_watched(&mut other, &mut reader).unwrap());
+    assert!(other.full_redraw && lines(&other).iter().any(|l| l.starts_with('$')));
+    for (round, text) in ["one", "two", "three"].into_iter().enumerate() {
+        h.type_text(&format!("echo {text}\n"));
+        // The first reader takes the change out of the terminal. The next prompt is part of it:
+        // it must not come between the two readers.
+        h.wait_for("the output and the prompt", |h| {
+            let lines = h.lines();
+            let last = lines.iter().rfind(|l| !l.is_empty());
+            lines.iter().any(|l| l == text) && last.is_some_and(|l| l == "$")
+        });
+        if round == 1 {
+            // This one missed a round.
+            continue;
+        }
+        assert!(h.session.watched_needs_render());
+        assert!(h.session.fill_watched(&mut other, &mut reader).unwrap());
+        h.session.fill_frame(&mut h.frame).unwrap();
+        h.session.fill_watched(&mut other, &mut reader).unwrap();
+        assert_eq!(lines(&other), lines(&h.frame));
+        assert!(!other.full_redraw, "only the rows that changed");
+    }
+    // The other way round.
+    h.type_text("echo four\n");
+    let deadline = Instant::now() + TIMEOUT;
+    while !lines(&other).iter().any(|l| l == "four") {
+        assert!(Instant::now() < deadline);
+        h.session.fill_watched(&mut other, &mut reader).unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(h.session.needs_render(), "the window was not drawn");
+    h.wait_for("the output", |h| h.lines().iter().any(|l| l == "four"));
+    h.session.unwatch();
+    h.type_text("echo five\n");
+    h.wait_for("the output", |h| h.lines().iter().any(|l| l == "five"));
+}
+
 /// Each way to the alternate screen (DECSET 47, 1047 and 1049) takes the timestamp column
 /// away in the first frame drawn there, and the way back brings it back.
 #[cfg(unix)]
@@ -1615,6 +1674,28 @@ fn precise_scrolling_reports_wheel_events() {
     h.click(MouseAction::Motion, 4, 2);
     assert_eq!(h.session.scroll_lines(2.0).unwrap(), MouseOutcome::Reported);
     h.wait_for_text("^[[<65;5;3M^[[<65;5;3M");
+}
+
+/// A tap opens the keyboard of a phone, and the terminal gets fewer rows than the tap was at.
+#[cfg(unix)]
+#[test]
+fn scrolling_is_reported_after_the_terminal_got_smaller_than_the_pointer() {
+    let Some(mut h) = Harness::spawn(&[
+        "/bin/sh",
+        "-c",
+        "printf '\\033[?1000h\\033[?1006h'; echo ready; cat -v",
+    ]) else {
+        return;
+    };
+    h.wait_for("mouse reporting", |h| {
+        h.lines().iter().any(|l| l == "ready")
+    });
+    let size = h.session.size();
+    h.click(MouseAction::Motion, 4, size.rows - 1);
+    let rows = size.rows / 2;
+    h.session.resize(GridSize { rows, ..size }).unwrap();
+    assert_eq!(h.session.scroll_lines(1.0).unwrap(), MouseOutcome::Reported);
+    h.wait_for_text(&format!("^[[<65;5;{rows}M"));
 }
 
 #[cfg(unix)]

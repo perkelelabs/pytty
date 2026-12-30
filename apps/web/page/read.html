@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Conversation</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self'; font-src 'self'">
+<link rel="stylesheet" href="read.css">
+<style>
+:root { color-scheme: light dark; --accent: #3584e4; }
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+[hidden] { display: none !important; }
+html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: none; -webkit-text-size-adjust: 100%; }
+button { font: inherit; color: inherit; border: 0; background: none; padding: 0; }
+.icon { display: inline-block; width: 16px; height: 16px; flex: none; background: currentColor;
+  mask: var(--icon) center / contain no-repeat; -webkit-mask: var(--icon) center / contain no-repeat; }
+</style>
+</head>
+<body>
+<script type="module">
+// The view for the web view of an app (docs/web.md). The app gives the messages of
+// crates/pytty-read to `pyttyRead.message`, and gets `{ t, ... }` in its handler "read".
+import { setLocale, View } from "./read.js";
+
+const send = (t, message = {}) => window.webkit?.messageHandlers?.read?.postMessage(JSON.stringify({ t, ...message }));
+let view = null;
+window.pyttyRead = {
+  /** The look of a GTK app: its canvas shows through the page. Call it before `open`. */
+  look({ dark, accent, link, contrast }) {
+    const root = document.documentElement;
+    root.dataset.host = "gtk";
+    root.toggleAttribute("data-contrast", contrast);
+    root.style.colorScheme = dark ? "dark" : "light";
+    root.style.setProperty("--accent", accent);
+    root.style.setProperty("--host-link", link);
+  },
+  /** Begins the conversation of an agent with this name. */
+  open(name, locale) {
+    view?.close();
+    if (locale) setLocale(locale);
+    view = new View({
+      name, send, link: (url) => url,
+      path: (path) => send("open_path", { path }),
+      copy: (text) => send("copy", { text }),
+      terminal: () => send("terminal"),
+      write: () => send("write"),
+      // The GTK app has Stop in its own composer.
+      stop: document.documentElement.dataset.host === "gtk" ? null : () => send("stop"),
+    });
+    document.body.append(view.element);
+  },
+  /** Closes the active conversation so a pooled web view can be reused cleanly. */
+  close() { view?.close(); view = null; },
+  /** The size of the text in percent. */
+  textSize(percent) { document.body.style.webkitTextSizeAdjust = `${percent}%`; },
+  message: (message) => view?.message(message),
+  sent: (text) => view?.sent(text),
+};
+document.addEventListener("click", (event) => {
+  const link = event.target.closest("a");
+  if (!link) return;
+  event.preventDefault();
+  send("open_link", { url: link.href });
+});
+send("ready");
+</script>
+</body>
+</html>

@@ -317,6 +317,7 @@ impl Workspace {
         session.focus(false);
         session.set_diagnostics_pane(pane);
         gateway.open_pane(tmux_pane, session.output_sink());
+        self.agent_watcher_dirty = true;
         self.panes.insert(
             pane,
             Pane {
@@ -481,8 +482,7 @@ impl Workspace {
                 .is_some()
         });
         if self.window(window).is_some_and(|w| w.layout.is_empty()) {
-            self.windows.retain(|w| w.id != window);
-            self.push(WorkspaceEvent::WindowClosed(window));
+            self.close_empty_window(window);
         }
     }
 

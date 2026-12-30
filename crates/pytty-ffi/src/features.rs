@@ -6,7 +6,10 @@ use std::ffi::{CString, c_char, c_void};
 use pytty_core::shell_quote::QuotedPaste;
 use pytty_core::window_placement::PlaceReport;
 use pytty_core::workspace::{WindowFrame, WindowState};
-use pytty_core::{Action, ClipboardTarget, MouseShape, SearchCase, SearchQuery, TabId, WindowId};
+use pytty_core::{
+    Action, ClipboardTarget, FileToSend, LinkTarget, MouseShape, SearchCase, SearchQuery, TabId,
+    WindowId,
+};
 use pytty_core::{PathCompletion, PathItemKind, PathList};
 
 use crate::app::{PyTTYApp, app, pane};
@@ -57,6 +60,29 @@ pub unsafe extern "C" fn pytty_app_set_hover(
     app.ws
         .set_hover(pane, cell)
         .is_some_and(|hit| hit.target.is_some())
+}
+
+/// The address of the link at (`x`, `y`), for a menu. NULL without a link, and for a file.
+/// Owned (free with `pytty_string_free`).
+///
+/// # Safety
+/// `app` is a live `PyTTYApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pytty_app_link_at(
+    app: *mut PyTTYApp,
+    pane: u64,
+    x: f32,
+    y: f32,
+) -> *mut c_char {
+    let app = unsafe { self::app(app) };
+    let pane = self::pane(pane);
+    let cell = app.ws.session(pane).map(|s| s.cell_at(x, y));
+    let hit = cell.and_then(|cell| app.ws.set_hover(pane, Some(cell)));
+    app.ws.set_hover(pane, None);
+    match hit.and_then(|hit| hit.target) {
+        Some(LinkTarget::Url(url)) => crate::owned_string(&url),
+        _ => std::ptr::null_mut(),
+    }
 }
 
 /// A click with the link modifier held: opens the link at (`x`, `y`). The core starts the
@@ -469,6 +495,17 @@ pub unsafe extern "C" fn pytty_app_set_shows_spaces(app: *mut PyTTYApp, shows: b
     unsafe { self::app(app) }.ws.set_shows_spaces(shows);
 }
 
+/// The frontend shows the machines above the spaces (`pytty_app_machines`, ADR 0037). Call it
+/// one time at start, after `pytty_app_set_shows_spaces` and before a restore. It starts the
+/// connections to the `[[hosts]]`. Without it all spaces are spaces of this computer.
+///
+/// # Safety
+/// `app` is a live `PyTTYApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pytty_app_set_shows_machines(app: *mut PyTTYApp, shows: bool) {
+    unsafe { self::app(app) }.ws.set_shows_machines(shows);
+}
+
 /// The width of the sidebar of a window in points: the width that the user set
 /// (`pytty_app_set_sidebar_width`, also from a restore), else `[sidebar] width` (default 200).
 /// Read it when the sidebar shows.
@@ -739,6 +776,55 @@ pub unsafe extern "C" fn pytty_app_dropped_paths(
     let dropped = app.ws.dropped_paths(self::pane(pane), paths);
     unsafe { *confirm = dropped.confirm };
     crate::owned_string(&dropped.text)
+}
+
+/// Puts `count` files where the program in `pane` can read them, when the pane is on another
+/// machine (`Workspace::send_files`). `PYTTY_EVENT_KIND_FILES_READY` or
+/// `PYTTY_EVENT_KIND_FILES_FAILED` follows. False when there is nothing to send, because the
+/// pane is on this computer: use `pytty_app_dropped_paths`. Paths that are NULL or not UTF-8
+/// are skipped.
+///
+/// # Safety
+/// `app` is a live `PyTTYApp` (main thread); `paths` points to `count` strings (each NULL or
+/// NUL-terminated).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pytty_app_send_files(
+    app: *mut PyTTYApp,
+    pane: u64,
+    paths: *const *const c_char,
+    count: usize,
+) -> bool {
+    let app = unsafe { self::app(app) };
+    let files = (0..count)
+        .filter_map(|i| unsafe { read_str(*paths.add(i)) })
+        .map(|path| FileToSend::Path(path.into()))
+        .collect();
+    app.ws.send_files(self::pane(pane), files)
+}
+
+/// Saves `len` bytes, such as an image on the clipboard, as a file `name` on the machine of
+/// `pane`. The events of `pytty_app_send_files` follow.
+///
+/// # Safety
+/// `app` is a live `PyTTYApp` (main thread); `name` is a valid NUL-terminated string without a
+/// `/`; `data` points to `len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pytty_app_send_data(
+    app: *mut PyTTYApp,
+    pane: u64,
+    name: *const c_char,
+    data: *const u8,
+    len: usize,
+) {
+    let app = unsafe { self::app(app) };
+    let Some(name) = unsafe { read_str(name) }.filter(|_| !data.is_null()) else {
+        return;
+    };
+    let file = FileToSend::Data {
+        name: name.to_owned(),
+        data: unsafe { std::slice::from_raw_parts(data, len) }.to_vec(),
+    };
+    app.ws.send_files(self::pane(pane), vec![file]);
 }
 
 /// Paste Escaped (`PYTTY_EVENT_KIND_PASTE_ESCAPED_REQUESTED`): pastes `len` bytes of

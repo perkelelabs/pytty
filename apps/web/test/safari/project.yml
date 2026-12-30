@@ -1,0 +1,13 @@
+name: Safari
+options: { bundleIdPrefix: dev.pytty.web, deploymentTarget: { iOS: "18.0" } }
+targets:
+  SafariTests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [Tests]
+    settings:
+      base: { GENERATE_INFOPLIST_FILE: YES, SWIFT_VERSION: "5.0", CODE_SIGN_IDENTITY: "-" }
+schemes:
+  Safari:
+    build: { targets: { SafariTests: all } }
+    test: { targets: [SafariTests] }

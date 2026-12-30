@@ -6,13 +6,14 @@
 #   scripts/ci/linux.sh test                 workspace tests (not the render goldens) + desktop file
 #   scripts/ci/linux.sh clippy               clippy for pytty-linux (the lint workflow does the rest)
 #   scripts/ci/linux.sh goldens              render goldens (crates/pytty-render/tests/golden/linux)
-#   scripts/ci/linux.sh screenshots          every preset in apps/linux/screenshots -> build/linux
+#   scripts/ci/linux.sh screenshots [i/n]    every preset in apps/linux/screenshots -> build/linux
+#                                            (i/n: only shard i of n, for example 1/2)
 #   scripts/ci/linux.sh package rpm|deb|flatpak   install-tested package -> dist/
 #   scripts/ci/linux.sh finish               (CI) hands the cached directories back to the runner
 # On GitHub Actions `image` pulls the image from GHCR, tagged with its Dockerfile's hash (built
 # and pushed when that tag is missing), and binds scripts/linux.sh's volumes to directories
 # the workflow caches. Locally it builds the image, as scripts/linux.sh would (with
-# PYTTY_EXTRA_CA_CERTS too).
+# SSL_CERT_FILE too).
 set -euo pipefail
 # shellcheck source=scripts/ci/lib.sh
 source "$(dirname "$0")/lib.sh"
@@ -84,9 +85,18 @@ step_clippy() { "$linux" cargo clippy -p pytty-linux --all-targets -- -D warning
 step_goldens() { "$linux" cargo test -p pytty-render --test golden; }
 
 # Every preset, each in the environment its header comment names; all run even when one fails.
+# With `i/n` every nth preset, from the ith.
 step_screenshots() {
-  local steps name style failed=()
+  local steps name style failed=() shard=${1:-1/1} index=0
+  [[ $shard =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]] || usage
+  local part=${BASH_REMATCH[1]} parts=${BASH_REMATCH[2]}
+  ((part <= parts)) || usage
+  # The preset `web` shows the page. The container makes its folders as root: make the one that
+  # the presets write to first.
+  mkdir -p "$ROOT/build/linux"
+  "$linux" web
   for steps in "$ROOT"/apps/linux/screenshots/*.steps; do
+    ((index++ % parts == part - 1)) || continue
     name=$(basename "$steps" .steps)
     # again: the variables of a second run, for a preset that checks two desktops.
     local vars=(COMPOSITOR=weston) again=()
@@ -94,7 +104,10 @@ step_screenshots() {
     case $name in
       quick | quick-screens | download | new-tab-profile | hotkey-size-sway) vars=(COMPOSITOR=sway) ;;
       scale) vars=(COMPOSITOR=sway PYTTY_SCALE=1.25) ;;
-      x11 | lists | bad-command | command-args | profile-command | ended-quick | quick-x11 | timestamps-quick | find-quick | find-keys | editor | shortcuts | palette | hotkey-size-x11 | hotkey-profile-times | config-skip | config-fix | top-row-mouse | pane-menu | open-links | open-links-program | processes-close | activity | insert-path | insert-path-reason) vars=(COMPOSITOR=x11) ;;
+      x11 | lists | bad-command | command-args | profile-command | ended-quick | quick-x11 | timestamps-quick | find-quick | find-keys | editor | shortcuts | palette | hotkey-size-x11 | hotkey-profile-times | config-skip | config-fix | top-row-mouse | pane-menu | open-links | open-links-program | processes-close | activity | insert-path | insert-path-reason | web | run-file | tab-to-split) vars=(COMPOSITOR=x11) ;;
+      agents-settings | agents-sidebar | key-sequences | navigation-mode | shortcuts-overlay | sidebar-divider | sidebar-look | sidebar-sort | sidebar-width | spaces-order | spaces-restore | spaces-sidebar) vars=(COMPOSITOR=x11) ;;
+      # They need a tyttyy binary in the target volume, which CI does not have.
+      machines | machines-move) continue ;;
       window-size | window-state | ended-state | timestamps-restore | file-manager) vars=(COMPOSITOR=mutter) ;;
       quick-gnome | notifications | insert-path-gnome | ext-install) vars=(COMPOSITOR=gnome) ;;
       quick-scale) vars=(COMPOSITOR=gnome PYTTY_MONITORS=1600x1000) ;;

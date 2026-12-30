@@ -9,8 +9,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use pytty_core::{
-    Action, Config, Direction, GridSize, HostConfig, MachineLink, Notify, ProgramState, Session,
-    SessionConfig, SpawnOptions, TabMoveState, Unavailable, Workspace, WorkspaceEvent,
+    Action, Config, Direction, FileToSend, GridSize, HostConfig, MachineLink, Mods, MouseAction,
+    MouseButton, MouseEvent, Notify, OwnMachine, ProgramState, Session, SessionConfig,
+    SpawnOptions, TabMoveState, Unavailable, Workspace, WorkspaceEvent,
 };
 use pytty_pty::PtySize;
 use pytty_pty::tyttyy::{Role, TyttyyConnection};
@@ -181,6 +182,138 @@ fn workspace_hosts_config_and_predictive_echo() {
     let conn_v = TyttyyConnection::connect("remote-sim", vec![bin, "serve".into()]).unwrap();
     let pty_v = conn_v.attach(&sid, Role::Viewer, 0, false, true).unwrap();
     assert_eq!(pty_v.master.tyttyy_echo_state().unwrap().role, Role::Viewer);
+}
+
+/// A machine behind a network that takes `delay` each way.
+fn far_machine(bin: String, delay: Duration) -> u16 {
+    use std::io::{Read, Write};
+    fn carry(
+        mut from: impl Read + Send + 'static,
+        mut to: impl Write + Send + 'static,
+        delay: Duration,
+    ) {
+        let (tx, rx) = std::sync::mpsc::channel::<(Instant, Vec<u8>)>();
+        std::thread::spawn(move || {
+            let mut buf = [0; 16384];
+            while let Ok(n @ 1..) = from.read(&mut buf) {
+                if tx
+                    .send((Instant::now() + delay, buf[..n].to_vec()))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        std::thread::spawn(move || {
+            for (at, data) in rx {
+                std::thread::sleep(at.saturating_duration_since(Instant::now()));
+                if to.write_all(&data).and_then(|()| to.flush()).is_err() {
+                    break;
+                }
+            }
+        });
+    }
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for client in listener.incoming() {
+            let client = client.unwrap();
+            let mut server = std::process::Command::new(&bin)
+                .arg("serve")
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            carry(
+                client.try_clone().unwrap(),
+                server.stdin.take().unwrap(),
+                delay,
+            );
+            carry(server.stdout.take().unwrap(), client, delay);
+            std::thread::spawn(move || server.wait());
+        }
+    });
+    port
+}
+
+#[test]
+fn a_shell_on_a_slow_network_shows_what_is_typed_at_once() {
+    let Ok(bin) = find_tyttyy_bin() else {
+        eprintln!("skipping: tyttyy binary not present");
+        return;
+    };
+    let _state = TempState::new("slow");
+    let port = far_machine(bin, Duration::from_millis(600));
+    let mut cfg = Config::default();
+    cfg.restore.processes = false;
+    cfg.hosts.push(HostConfig {
+        name: "far".into(),
+        move_command: None,
+        transport: Some(vec!["tcp".into(), format!("127.0.0.1:{port}")]),
+        udp: false,
+        predictive_echo_ms: 50,
+    });
+    let (mut ws, _) = Workspace::new(cfg, Arc::new(|_: Notify| {}));
+    // readline turns the echo of the terminal off, as each shell for people does.
+    let shell = "PS1='$ ' exec bash --norc --noprofile -i";
+    let spawn = SpawnOptions {
+        host: Some("far".into()),
+        command: Some(vec!["/bin/sh".into(), "-c".into(), shell.into()]),
+        ..SpawnOptions::default()
+    };
+    let win = ws.open_window_with(None, &spawn).unwrap();
+    let session = ws.session(ws.focused_pane(win).unwrap()).unwrap();
+    let mut frame = pytty_frame::Frame::default();
+    let mut shown = || {
+        session.fill_frame(&mut frame).unwrap();
+        frame.preedit.as_ref().map(|p| (p.text.clone(), p.col))
+    };
+    let wait = Duration::from_secs(20);
+    wait_for_text(session, "$", wait);
+    shown();
+
+    // The first command tells that this prompt echoes.
+    assert!(session.send_typed_bytes(b"echo one"));
+    let started = Instant::now();
+    while !session.text(false).unwrap().contains("$ echo one") {
+        assert!(started.elapsed() < wait);
+        shown();
+        std::thread::sleep(Duration::from_millis(16));
+    }
+    shown();
+    assert!(session.send_typed_bytes(b"\r"));
+    wait_for_text(session, "one\n$", wait);
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(shown(), None);
+
+    let line = "cd dev/perkelelabs";
+    for key in line.bytes() {
+        assert!(session.send_typed_bytes(&[key]));
+    }
+    assert!(
+        !session.text(false).unwrap().contains(line),
+        "the machine is not that fast"
+    );
+    assert_eq!(shown(), Some((line.to_owned(), 2)));
+    // A deletion, too, before and after the machine answers.
+    assert!(session.send_typed_bytes(b"\x7f"));
+    assert_eq!(shown().unwrap().0, "cd dev/perkelelab");
+    wait_for_text(session, "$ cd dev/perkelelab", wait);
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(shown(), None, "the echo is there");
+    assert!(session.send_typed_bytes(b"\x7f"));
+    assert_eq!(shown(), Some((" ".to_owned(), 18)));
+
+    // A question for a secret.
+    assert!(session.send_typed_bytes(b"\x15read -sp 'Password: ' x\r"));
+    wait_for_text(session, "\nPassword:", wait);
+    shown();
+    assert!(session.send_typed_bytes(b"hunter2"));
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_millis(2500) {
+        assert_eq!(shown(), None);
+        std::thread::sleep(Duration::from_millis(16));
+    }
 }
 
 #[test]
@@ -926,6 +1059,8 @@ fn tyttyy_reconnect_restores_client_size_when_server_resized() {
     };
     let s1 = Session::spawn(cfg, Arc::new(|| {})).unwrap();
     wait_for_text(&s1, "RECONN_READY", Duration::from_secs(5));
+    // Its view gives it the size.
+    s1.resize(GridSize::new(110, 40)).unwrap();
     let (_host, sid) = s1.tyttyy_identity().expect("expected tyttyy identity");
 
     // Simulate another client shrinking the session on the server.
@@ -979,6 +1114,236 @@ fn tyttyy_reconnect_restores_client_size_when_server_resized() {
         );
         thread::sleep(Duration::from_millis(25));
     }
+}
+
+#[test]
+fn input_after_a_pause_takes_the_size_back_from_another_client() {
+    let Ok(bin) = find_tyttyy_bin() else {
+        eprintln!("skipping: tyttyy binary not present");
+        return;
+    };
+    let _state = TempState::new("input-size");
+    let serve = || TyttyyConnection::connect("local", vec![bin.clone(), "serve".into()]).unwrap();
+    let cfg = SessionConfig {
+        size: GridSize::new(110, 40),
+        command: vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            "printf '\\033[?1000h'; echo SIZE_READY; while read -r l; do echo \"GOT:$l:$(stty size)\"; done".into(),
+        ],
+        tyttyy: Some(serve()),
+        ..SessionConfig::default()
+    };
+    let desktop = Session::spawn(cfg, Arc::new(|| {})).unwrap();
+    wait_for_text(&desktop, "SIZE_READY", Duration::from_secs(5));
+    desktop.resize(GridSize::new(110, 40)).unwrap();
+    desktop.focus(true);
+    let (_host, sid) = desktop.tyttyy_identity().expect("expected tyttyy identity");
+
+    let phone = serve();
+    let pty = phone.attach(&sid, Role::Writer, 0, false, false).unwrap();
+    let take = |rows| {
+        let size = PtySize {
+            cols: 50,
+            rows,
+            cell_width: 0,
+            cell_height: 0,
+        };
+        pty.master.resize(size).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !phone
+            .sessions()
+            .unwrap()
+            .iter()
+            .any(|s| s.id == sid && s.size == size)
+        {
+            assert!(Instant::now() < deadline, "the phone did not get its size");
+            thread::sleep(Duration::from_millis(25));
+        }
+    };
+
+    take(20);
+    thread::sleep(Duration::from_millis(1100));
+    desktop.write(b"one\n");
+    wait_for_text(&desktop, "GOT:one:40 110", Duration::from_secs(5));
+
+    // A click for the program is input too, and is sent with the terminal locked.
+    take(22);
+    thread::sleep(Duration::from_millis(1100));
+    let click = MouseEvent {
+        action: MouseAction::Press,
+        button: Some(MouseButton::Left),
+        mods: Mods::empty(),
+        x: 1.0,
+        y: 1.0,
+    };
+    desktop.mouse(&click).unwrap();
+    desktop.write(b"click\n");
+    wait_for_text(&desktop, "click:40 110", Duration::from_secs(5));
+
+    // Input that goes on leaves the size.
+    take(21);
+    desktop.write(b"two\n");
+    wait_for_text(&desktop, "GOT:two:21 50", Duration::from_secs(5));
+    // Input after a pause takes it also without the focus, such as a scroll in a window behind.
+    desktop.focus(false);
+    thread::sleep(Duration::from_millis(1100));
+    desktop.write(b"three\n");
+    wait_for_text(&desktop, "GOT:three:40 110", Duration::from_secs(5));
+}
+
+/// A program that writes what it gets to a file, and asks for the cursor, the kind of the
+/// terminal and the background color each time that there is a file `ask`.
+struct Asker(PathBuf);
+
+impl Asker {
+    fn command(&self) -> Vec<String> {
+        let script = format!(
+            "cd {}; stty raw -echo; exec 3<&0; cat <&3 >got & printf 'ready\\033[?1004h'; n=0
+             while :; do rm ask 2>/dev/null && n=$((n+1)) &&
+                 printf '\\033[6n\\033[c\\033]11;?\\033\\\\asked%d ' $n; sleep 0.02; done",
+            self.0.display()
+        );
+        vec!["/bin/sh".into(), "-c".into(), script]
+    }
+
+    fn got(&self) -> String {
+        std::fs::read_to_string(self.0.join("got")).unwrap()
+    }
+
+    /// What the program gets after question `n`, once `sessions` have seen it and answered.
+    fn ask(&self, n: usize, sessions: &[&Session]) -> String {
+        std::fs::write(self.0.join("got"), "").unwrap();
+        std::fs::write(self.0.join("ask"), "").unwrap();
+        for session in sessions {
+            wait_for_text(session, &format!("asked{n}"), Duration::from_secs(5));
+        }
+        thread::sleep(Duration::from_millis(400));
+        self.got().replace('\0', "")
+    }
+}
+
+/// How many cursor reports, kinds of terminal and colors are in `got`, and the first color.
+fn answers(got: &str) -> ([usize; 3], Option<&str>) {
+    let count = |text: &str| got.matches(text).count();
+    let cursors = (got.split("\x1b["))
+        .filter(|part| {
+            let digits = part.split('R').next().unwrap_or_default();
+            part.contains('R') && digits.bytes().all(|b| b.is_ascii_digit() || b == b';')
+        })
+        .count();
+    let color = got.split("]11;rgb:").nth(1).map(|rest| &rest[..14]);
+    ([cursors, count("\x1b[?"), count("]11;rgb:")], color)
+}
+
+struct Client {
+    session: Session,
+    pid: PathBuf,
+}
+
+impl Client {
+    /// Its connection breaks, and the program runs on.
+    fn leave(self) {
+        let pid = std::fs::read_to_string(&self.pid).unwrap();
+        unsafe { libc::kill(pid.trim().parse().unwrap(), libc::SIGKILL) };
+        thread::sleep(Duration::from_millis(500));
+    }
+}
+
+impl std::ops::Deref for Client {
+    type Target = Session;
+
+    fn deref(&self) -> &Session {
+        &self.session
+    }
+}
+
+fn asked_session(front: &str, asker: &Asker, id: Option<&str>, background: u8) -> Client {
+    let pid = asker.0.join(format!("pid-{background}"));
+    let serve = format!("echo $$ >{}; exec {front} serve", pid.display());
+    let transport = vec!["/bin/sh".into(), "-c".into(), serve];
+    let conn = TyttyyConnection::connect("local", transport).unwrap();
+    let mut config = SessionConfig {
+        size: GridSize::new(80, 24),
+        command: asker.command(),
+        tyttyy: Some(conn),
+        tyttyy_session: id.map(str::to_owned),
+        ..SessionConfig::default()
+    };
+    (config.theme.background.r, config.theme.background.g) = (background, 0);
+    config.theme.background.b = 0;
+    let session = Session::spawn(config, Arc::new(|| {})).unwrap();
+    wait_for_text(&session, "ready", Duration::from_secs(5));
+    if id.is_none() {
+        // A size makes a client the active one: the later ones get that only from their input.
+        session.resize(GridSize::new(80, 24)).unwrap();
+    }
+    Client { session, pid }
+}
+
+#[test]
+fn a_program_with_two_clients_gets_one_answer() {
+    let Ok(bin) = find_tyttyy_bin() else {
+        eprintln!("skipping: tyttyy binary not present");
+        return;
+    };
+    let state = TempState::new("answer");
+    let asker = Asker(state.dir.clone());
+    let one = asked_session(&bin, &asker, None, 0x11);
+    let (_, id) = one.tyttyy_identity().unwrap();
+    let two = asked_session(&bin, &asker, Some(&id), 0x22);
+    const ONE: ([usize; 3], Option<&str>) = ([1; 3], Some("1111/0000/0000"));
+    const TWO: ([usize; 3], Option<&str>) = ([1; 3], Some("2222/0000/0000"));
+
+    one.write(b"typed");
+    assert_eq!(answers(&asker.ask(1, &[&one, &two])), ONE);
+    two.write(b"typed");
+    assert_eq!(answers(&asker.ask(2, &[&one, &two])), TWO);
+    // The view that the user goes to reports the focus and answers from then on.
+    std::fs::write(state.dir.join("got"), "").unwrap();
+    one.focus(true);
+    two.focus(false);
+    thread::sleep(Duration::from_millis(300));
+    // The other one can say first that it lost the focus, but not after this.
+    assert!(asker.got().ends_with("\x1b[I"), "{:?}", asker.got());
+    assert_eq!(answers(&asker.ask(3, &[&one, &two])), ONE);
+    // The active one goes away, and comes back while the user is at the other.
+    one.leave();
+    assert_eq!(answers(&asker.ask(4, &[&two])), TWO);
+    let one = asked_session(&bin, &asker, Some(&id), 0x11);
+    two.write(b"typed");
+    assert_eq!(answers(&asker.ask(5, &[&one, &two])), TWO);
+}
+
+/// Sessions of a holder before 1.4 get all answers, as before. A client of an old server
+/// works too.
+#[test]
+fn answers_with_an_old_tyttyy() {
+    let (Ok(bin), Ok(old)) = (find_tyttyy_bin(), std::env::var("PYTTY_TYTTYY_OLD")) else {
+        eprintln!("skipping: PYTTY_TYTTYY_OLD is not set");
+        return;
+    };
+    let state = TempState::new("answer-old");
+    let asker = Asker(state.dir.clone());
+    let one = asked_session(&old, &asker, None, 0x11);
+    let (_, id) = one.tyttyy_identity().unwrap();
+    assert_eq!(answers(&asker.ask(1, &[&one])).0, [1; 3]);
+    let two = asked_session(&bin, &asker, Some(&id), 0x22);
+    assert_eq!(answers(&asker.ask(2, &[&one, &two])).0, [2; 3]);
+    one.leave();
+    assert_eq!(answers(&asker.ask(3, &[&two])).0, [1; 3]);
+    two.leave();
+    drop(state);
+
+    let state = TempState::new("answer-new");
+    let asker = Asker(state.dir.clone());
+    let two = asked_session(&bin, &asker, None, 0x22);
+    let (_, id) = two.tyttyy_identity().unwrap();
+    let one = asked_session(&old, &asker, Some(&id), 0x11);
+    let (all, _) = answers(&asker.ask(1, &[&one, &two]));
+    assert!(all.iter().all(|n| (1..=2).contains(n)), "{all:?}");
+    one.leave();
+    assert_eq!(answers(&asker.ask(2, &[&two])).0, [1; 3]);
 }
 
 /// A stand-in for ssh: `tyttyy serve` while the file `up` exists, and a broken connection
@@ -1098,6 +1463,46 @@ fn restored_remote_panes_wait_for_the_network() {
     wait_for_text(session, "kept", Duration::from_secs(10));
 }
 
+#[test]
+fn an_ended_remote_pane_does_not_come_back_as_a_local_shell() {
+    let Ok(bin) = find_tyttyy_bin() else {
+        eprintln!("skipping: tyttyy binary not present");
+        return;
+    };
+    let state = TempState::new("ended-far");
+    let network = Network::new(&state);
+    network.connect();
+    let mut config = network.config(&bin);
+    config.restore.processes = true;
+    config.terminal.close_on_exit = false;
+    let saved = state.dir.join("workspace");
+    std::fs::create_dir_all(&saved).unwrap();
+    let was = {
+        let (mut ws, _) = Workspace::new(config.clone(), Arc::new(|_: Notify| {}));
+        let win = ws.open_window_with(None, &cat_on("far")).unwrap();
+        let session = ws.session(ws.focused_pane(win).unwrap()).unwrap();
+        let was = session.tyttyy_identity().unwrap();
+        assert!(session.send_typed_bytes(b"\x04"));
+        let start = Instant::now();
+        while session.exit_status().is_none() {
+            assert!(start.elapsed() < Duration::from_secs(5), "cat runs on");
+            thread::sleep(Duration::from_millis(20));
+        }
+        ws.save_session(&saved, false).unwrap();
+        was
+    };
+
+    let (mut ws, _) = Workspace::new(config, Arc::new(|_: Notify| {}));
+    let windows = ws.restore_session(&saved).unwrap();
+    let session = ws.session(ws.focused_pane(windows[0]).unwrap()).unwrap();
+    assert_eq!(session.tyttyy_identity(), Some(was));
+    let start = Instant::now();
+    while session.exit_status().is_none() {
+        assert!(start.elapsed() < Duration::from_secs(10), "it did not end");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// The machine of the program of `pane`; `None` is this computer.
 fn machine_of(ws: &Workspace, pane: pytty_core::PaneId) -> Option<String> {
     let identity = ws.session(pane).unwrap().tyttyy_running_identity();
@@ -1139,6 +1544,42 @@ fn wait_for_link(ws: &mut Workspace, window: pytty_core::WindowId, link: Machine
         thread::sleep(Duration::from_millis(20));
         ws.poll_events();
     }
+}
+
+/// An app that cannot start programs has a virtual machine in place of this computer.
+#[test]
+fn a_machine_of_the_config_takes_the_place_of_this_computer() {
+    let Ok(bin) = find_tyttyy_bin() else {
+        eprintln!("skipping: tyttyy binary not present");
+        return;
+    };
+    let state = TempState::new("own");
+    let network = Network::new(&state);
+    network.connect();
+    let config = network.config(&bin);
+    let (mut ws, _) = Workspace::new(config, Arc::new(|_: Notify| {}));
+    ws.set_shows_spaces(true);
+    ws.set_own_machine(Some(OwnMachine {
+        host: "far".to_owned(),
+        name: "phone".to_owned(),
+    }));
+    ws.set_shows_machines(true);
+    let rows = |ws: &Workspace, window| -> Vec<(Option<String>, String, bool)> {
+        let rows = ws.machines(window).into_iter();
+        rows.map(|row| (row.machine, row.name, row.active))
+            .collect()
+    };
+    let far = Some("far".to_owned());
+    // Also without a window: the user picks a machine first.
+    let none = pytty_core::WindowId::from_raw(0);
+    let phone = |active| vec![(far.clone(), "phone".to_owned(), active)];
+    assert_eq!(rows(&ws, none), phone(false));
+    let spawn = SpawnOptions {
+        host: far.clone(),
+        ..SpawnOptions::default()
+    };
+    let window = ws.open_window_with(None, &spawn).unwrap();
+    assert_eq!(rows(&ws, window), phone(true));
 }
 
 #[test]
@@ -1469,7 +1910,7 @@ fn a_restore_brings_the_spaces_of_each_machine_back() {
     assert_eq!(spaces_of(&ws, windows[0]), expected);
 }
 
-/// By hand, against a real machine: `PYTTY_TEST_TRANSPORT="peti connect main"`. It ends the
+/// By hand, against a real machine: `PYTTY_TEST_TRANSPORT="koppi connect main"`. It ends the
 /// transport in the middle, as a lost network does.
 #[test]
 fn a_real_machine_continues_after_its_transport_ends() {
@@ -1517,4 +1958,479 @@ fn a_real_machine_continues_after_its_transport_ends() {
         assert!(session.send_typed_bytes(b"exit\r"));
     }
     thread::sleep(Duration::from_secs(1));
+}
+
+/// The text to paste, or the reason why there is none.
+fn wait_for_files(ws: &mut Workspace) -> Result<String, String> {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < deadline {
+        for event in ws.poll_events() {
+            match event {
+                WorkspaceEvent::FilesReady { text, confirm, .. } => {
+                    assert!(!confirm, "{text}");
+                    return Ok(text);
+                }
+                WorkspaceEvent::FilesFailed { error, .. } => return Err(error),
+                _ => {}
+            }
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    panic!("no answer to send_files");
+}
+
+#[test]
+fn an_image_and_files_go_to_the_machine_of_the_pane() {
+    let Ok(bin) = find_tyttyy_bin() else {
+        eprintln!("skipping: tyttyy binary not present");
+        return;
+    };
+    let state = TempState::new("files");
+    let there = state.dir.join("there");
+    let mut config = Config::default();
+    config.restore.processes = false;
+    config.hosts.push(HostConfig {
+        name: "far".into(),
+        move_command: None,
+        transport: Some(vec![
+            "/usr/bin/env".into(),
+            format!("XDG_STATE_HOME={}", there.display()),
+            bin,
+            "serve".into(),
+        ]),
+        udp: false,
+        predictive_echo_ms: 50,
+    });
+    let (mut ws, _) = Workspace::new(config, Arc::new(|_: Notify| {}));
+    let win = ws.open_window_with(None, &cat_on("far")).unwrap();
+    let pane = ws.focused_pane(win).unwrap();
+
+    // Each byte value, more than one block, and a size that needs padding.
+    let image: Vec<u8> = (0..700_001u32).map(|i| (i * 7 + i / 256) as u8).collect();
+    let file = |name: &str, data: &[u8]| FileToSend::Data {
+        name: name.into(),
+        data: data.to_vec(),
+    };
+    assert!(ws.send_files(pane, vec![file("image.png", &image)]));
+    let text = wait_for_files(&mut ws).unwrap();
+    let path = PathBuf::from(text.trim_end().trim_matches('\''));
+    assert!(path.starts_with(there.join("pytty/pasted")), "{text}");
+    assert!(std::fs::read(&path).unwrap() == image, "other bytes");
+    use std::os::unix::fs::PermissionsExt as _;
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o077, 0, "others can read it");
+
+    let here = state.dir.join("-a file @2.txt");
+    std::fs::write(&here, "").unwrap();
+    assert!(ws.send_files(
+        pane,
+        vec![FileToSend::Path(here.clone()), file("b.txt", b"b")]
+    ));
+    let text = wait_for_files(&mut ws).unwrap();
+    assert!(
+        text.contains("/-a file @2.txt") && text.contains("/b.txt"),
+        "{text}"
+    );
+    assert!(!text.contains(here.to_str().unwrap()), "{text}");
+
+    assert!(ws.send_files(pane, vec![file("two\nlines.txt", b"c")]));
+    let text = wait_for_files(&mut ws).unwrap();
+    let path = PathBuf::from(text.trim_end().trim_matches('\''));
+    assert!(path.ends_with("two_lines.txt"), "{text}");
+    assert_eq!(std::fs::read(&path).unwrap(), b"c");
+
+    assert!(ws.send_files(pane, vec![FileToSend::Path(state.dir.clone())]));
+    assert!(
+        wait_for_files(&mut ws)
+            .unwrap_err()
+            .contains("is not a file")
+    );
+
+    let sessions = ws.tyttyy_connection("far").unwrap().sessions().unwrap();
+    assert_eq!(
+        sessions.len(),
+        1,
+        "a receiver stays in the list: {sessions:?}"
+    );
+}
+
+#[test]
+fn a_pane_of_this_computer_reads_paths_as_they_are() {
+    let mut config = Config::default();
+    config.restore.processes = false;
+    let (mut ws, _) = Workspace::new(config, Arc::new(|_: Notify| {}));
+    let win = ws.open_window(None).unwrap();
+    let pane = ws.focused_pane(win).unwrap();
+    assert!(!ws.send_files(pane, vec![FileToSend::Path("/etc/hosts".into())]));
+}
+
+/// Polls until `done`, as a frontend does.
+fn poll_until(ws: &mut Workspace, what: &str, mut done: impl FnMut(&Workspace) -> bool) {
+    let start = Instant::now();
+    while !done(ws) {
+        assert!(start.elapsed() < Duration::from_secs(10), "no {what}");
+        thread::sleep(Duration::from_millis(20));
+        ws.poll_events();
+    }
+}
+
+/// Polls long enough for a wrong tab to show.
+fn poll_for_a_while(ws: &mut Workspace) {
+    for _ in 0..50 {
+        thread::sleep(Duration::from_millis(20));
+        ws.poll_events();
+    }
+}
+
+fn tab_count(ws: &Workspace, window: pytty_core::WindowId) -> usize {
+    let spaces = ws.spaces(window).unwrap().spaces;
+    spaces.iter().map(|space| space.tabs.len()).sum()
+}
+
+/// A terminal of another client, as the web version starts it.
+fn start_elsewhere(conn: &Arc<TyttyyConnection>) -> String {
+    let command = ["/bin/sh".into(), "-c".into(), "echo ELSEWHERE; cat".into()];
+    let size = PtySize::new(80, 24);
+    let started = conn.spawn_and_attach(None, &command, None, &[], size, &[]);
+    started.unwrap().0
+}
+
+fn following(mut config: Config) -> Config {
+    config.restore.show_new_sessions = true;
+    // Not `enable_local_tyttyy`: "far" is the `tyttyy` of this computer too.
+    config.restore.processes = true;
+    config.window.confirm_close = false;
+    config.window.undo_close_seconds = 0;
+    config.terminal.command = vec!["/bin/sh".into(), "-c".into(), "cat".into()];
+    config
+}
+
+#[test]
+fn a_terminal_that_starts_elsewhere_gets_a_tab() {
+    let Ok(bin) = find_tyttyy_bin() else {
+        eprintln!("skipping: tyttyy binary not present");
+        return;
+    };
+    let state = TempState::new("follow");
+    let network = Network::new(&state);
+    network.connect();
+    let web = TyttyyConnection::connect("local", vec![bin.clone(), "serve".into()]).unwrap();
+    let before = start_elsewhere(&web);
+
+    for machines in [true, false] {
+        let (mut ws, _) = Workspace::new(following(network.config(&bin)), Arc::new(|_: Notify| {}));
+        ws.set_shows_spaces(true);
+        ws.set_shows_machines(machines);
+        let win = ws.open_window(None).unwrap();
+        let focused = ws.focused_pane(win).unwrap();
+        // What ran before the start.
+        poll_until(&mut ws, "tab of the old session", |ws| {
+            tab_count(ws, win) == 2
+        });
+        // What starts while pytty runs.
+        let id = start_elsewhere(&web);
+        poll_until(&mut ws, "tab of the new session", |ws| {
+            tab_count(ws, win) == 3
+        });
+        poll_for_a_while(&mut ws);
+        assert_eq!(tab_count(&ws, win), 3, "a session has two tabs");
+        assert_eq!(ws.focused_pane(win), Some(focused), "the view changed");
+
+        let spaces = ws.spaces(win).unwrap().spaces;
+        assert_eq!(spaces.len(), 2, "both are in the space of the machine");
+        assert_eq!(spaces[1].machine.as_deref(), machines.then_some("far"));
+        let pane = spaces[1].tabs[1].focused;
+        let session = ws.session(pane).unwrap();
+        assert_eq!(session.tyttyy_identity(), Some(("far".into(), id.clone())));
+        assert_eq!(session.tyttyy_role(), Some(Role::Writer));
+        wait_for_text(session, "ELSEWHERE", Duration::from_secs(5));
+        assert!(session.send_typed_bytes(b"typed-here\r"));
+        wait_for_text(session, "typed-here", Duration::from_secs(5));
+
+        // It ends for both, and does not come back.
+        ws.close_pane(pane);
+        poll_until(&mut ws, "end of the session", |_| {
+            let list = web.sessions().unwrap();
+            !list
+                .iter()
+                .any(|s| s.id == id && s.state == pytty_pty::tyttyy::SessionLifecycle::Running)
+        });
+        poll_for_a_while(&mut ws);
+        assert_eq!(tab_count(&ws, win), 2);
+        // A quit leaves the terminals of the others running.
+        ws.save_session(&state.dir.join("saved"), false).unwrap();
+        drop(ws);
+        thread::sleep(Duration::from_millis(300));
+        let list = web.sessions().unwrap();
+        let old = list.iter().find(|s| s.id == before).unwrap();
+        assert_eq!(old.state, pytty_pty::tyttyy::SessionLifecycle::Running);
+    }
+}
+
+#[test]
+fn own_and_closed_terminals_get_no_second_tab() {
+    let Ok(bin) = find_tyttyy_bin() else {
+        eprintln!("skipping: tyttyy binary not present");
+        return;
+    };
+    let state = TempState::new("follow-own");
+    let network = Network::new(&state);
+    network.connect();
+    let mut config = following(network.config(&bin));
+    config.window.undo_close_seconds = 60;
+    let mut ws = workspace_with_machines(config);
+    let win = ws.open_window(None).unwrap();
+    wait_for_link(&mut ws, win, MachineLink::Connected);
+    assert!(ws.select_machine(win, Some("far")).unwrap());
+    let pane = ws.focused_pane(win).unwrap();
+    assert!(ws.perform(Action::NewTab, pane).unwrap());
+    poll_for_a_while(&mut ws);
+    assert_eq!(tab_count(&ws, win), 3);
+
+    // Closed with Undo Close: the program still runs, also when the host tells it again.
+    let pane = ws.focused_pane(win).unwrap();
+    assert!(ws.perform(Action::CloseTab, pane).unwrap());
+    network.lose();
+    network.connect();
+    poll_for_a_while(&mut ws);
+    wait_for_link(&mut ws, win, MachineLink::Connected);
+    poll_for_a_while(&mut ws);
+    assert_eq!(tab_count(&ws, win), 2);
+    let pane = ws.focused_pane(win).unwrap();
+    assert!(ws.perform(Action::UndoClose, pane).unwrap());
+    assert_eq!(tab_count(&ws, win), 3);
+}
+
+#[test]
+fn a_terminal_that_starts_while_the_network_is_away_gets_a_tab_later() {
+    let Ok(bin) = find_tyttyy_bin() else {
+        eprintln!("skipping: tyttyy binary not present");
+        return;
+    };
+    let state = TempState::new("follow-lost");
+    let network = Network::new(&state);
+    network.connect();
+    let mut ws = workspace_with_machines(following(network.config(&bin)));
+    let win = ws.open_window(None).unwrap();
+    wait_for_link(&mut ws, win, MachineLink::Connected);
+    network.lose();
+    poll_for_a_while(&mut ws);
+    let web = TyttyyConnection::connect("local", vec![bin, "serve".into()]).unwrap();
+    start_elsewhere(&web);
+    poll_for_a_while(&mut ws);
+    assert_eq!(tab_count(&ws, win), 1);
+    network.connect();
+    poll_until(&mut ws, "tab after the reconnect", |ws| {
+        tab_count(ws, win) == 2
+    });
+}
+
+#[test]
+fn a_terminal_that_starts_elsewhere_gets_no_tab_by_default() {
+    let Ok(bin) = find_tyttyy_bin() else {
+        eprintln!("skipping: tyttyy binary not present");
+        return;
+    };
+    let state = TempState::new("follow-off");
+    let network = Network::new(&state);
+    network.connect();
+    let mut config = following(network.config(&bin));
+    config.restore.show_new_sessions = false;
+    let mut ws = workspace_with_machines(config);
+    let win = ws.open_window(None).unwrap();
+    wait_for_link(&mut ws, win, MachineLink::Connected);
+    let web = TyttyyConnection::connect("local", vec![bin, "serve".into()]).unwrap();
+    start_elsewhere(&web);
+    poll_for_a_while(&mut ws);
+    assert_eq!(tab_count(&ws, win), 1);
+}
+
+/// Quitting then ends the programs, so pytty must not hold the terminals of others.
+#[test]
+fn a_terminal_that_starts_elsewhere_gets_no_tab_when_quitting_ends_programs() {
+    let Ok(bin) = find_tyttyy_bin() else {
+        eprintln!("skipping: tyttyy binary not present");
+        return;
+    };
+    let state = TempState::new("follow-ends");
+    let network = Network::new(&state);
+    network.connect();
+    let mut config = following(network.config(&bin));
+    config.restore.processes = false;
+    let mut ws = workspace_with_machines(config);
+    let win = ws.open_window(None).unwrap();
+    wait_for_link(&mut ws, win, MachineLink::Connected);
+    let web = TyttyyConnection::connect("local", vec![bin, "serve".into()]).unwrap();
+    let id = start_elsewhere(&web);
+    poll_for_a_while(&mut ws);
+    assert_eq!(tab_count(&ws, win), 1);
+    drop(ws);
+    thread::sleep(Duration::from_millis(300));
+    let list = web.sessions().unwrap();
+    let session = list.iter().find(|s| s.id == id).unwrap();
+    assert_eq!(session.state, pytty_pty::tyttyy::SessionLifecycle::Running);
+}
+
+#[test]
+fn the_session_that_receives_a_file_gets_no_tab() {
+    let Ok(bin) = find_tyttyy_bin() else {
+        eprintln!("skipping: tyttyy binary not present");
+        return;
+    };
+    let state = TempState::new("follow-file");
+    let network = Network::new(&state);
+    network.connect();
+    let mut ws = workspace_with_machines(following(network.config(&bin)));
+    let win = ws.open_window(None).unwrap();
+    wait_for_link(&mut ws, win, MachineLink::Connected);
+    let web = TyttyyConnection::connect("local", vec![bin, "serve".into()]).unwrap();
+    let command = ["/bin/sh", "-c", "cat", "pytty-receive", "a.png"].map(str::to_owned);
+    let size = PtySize::new(80, 24);
+    web.spawn_and_attach(None, &command, None, &[], size, &[])
+        .unwrap();
+    poll_for_a_while(&mut ws);
+    assert_eq!(tab_count(&ws, win), 1);
+
+    assert!(web.sessions().unwrap()[0].receives_file());
+}
+
+#[test]
+fn focus_and_resize_on_tyttyy_session_do_not_deadlock() {
+    let Ok(bin) = find_tyttyy_bin() else {
+        eprintln!("skipping: tyttyy binary not present");
+        return;
+    };
+    let _state = TempState::new("focus-resize");
+    let conn = TyttyyConnection::connect("local", vec![bin, "serve".into()]).unwrap();
+    let cfg = SessionConfig {
+        command: vec!["/bin/cat".into()],
+        cwd: Some(PathBuf::from("/")),
+        size: GridSize::new(80, 24),
+        tyttyy: Some(conn),
+        ..SessionConfig::default()
+    };
+    let session = Arc::new(Session::spawn(cfg, Arc::new(|| {})).unwrap());
+    let grid = session.size();
+
+    let s = Arc::clone(&session);
+    let (tx, rx) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        s.resize(grid).unwrap();
+        s.focus(true);
+        s.release_size();
+        s.focus(true);
+        s.resize(grid).unwrap();
+        s.focus(true);
+        let _ = tx.send(());
+    });
+    rx.recv_timeout(Duration::from_secs(5))
+        .expect("Session::focus/resize deadlocked on tyttyy session");
+}
+
+/// A client that shows a session with no size of its own (a preview on a phone, a pytty with no
+/// window) draws it in the size that it has. The program must not get the default size.
+#[test]
+fn a_client_with_no_size_does_not_resize_the_session() {
+    let Ok(bin) = find_tyttyy_bin() else {
+        eprintln!("skipping: tyttyy binary not present");
+        return;
+    };
+    let _state = TempState::new("view-size");
+    let owner = size_teller(&bin);
+    let viewer = SessionConfig {
+        tyttyy: Some(
+            TyttyyConnection::connect("local", vec![bin.clone(), "serve".into()]).unwrap(),
+        ),
+        tyttyy_session: owner.tyttyy_identity().map(|(_, id)| id),
+        timestamps: true,
+        ..SessionConfig::default()
+    };
+    let viewer = Session::spawn(viewer, Arc::new(|| {})).unwrap();
+    wait_for_text(&viewer, "size 40 140", Duration::from_secs(5));
+    viewer.fill_frame(&mut Default::default()).unwrap();
+    assert_eq!((viewer.size().cols, viewer.size().rows), (140, 40));
+    // Through the viewer, so that the owner does not take its size back.
+    viewer.write(b"\n");
+    thread::sleep(Duration::from_millis(500));
+    let text = viewer.text(true).unwrap_or_default();
+    assert_eq!(text.matches("size 40 140").count(), 2, "{text}");
+
+    // A view that gives it a size does change it, until it only shows the terminal again: then
+    // the size of the owner stays.
+    viewer.resize(GridSize::new(90, 20)).unwrap();
+    viewer.fill_frame(&mut Default::default()).unwrap();
+    viewer.write(b"\n");
+    wait_for_text(&viewer, "size 20 ", Duration::from_secs(5));
+    viewer.release_size();
+    owner.reclaim_size();
+    owner.write(b"\n");
+    wait_for_count(&owner, "size 40 140", 3);
+    viewer.scroll(pytty_core::Scroll::Bottom);
+    viewer.fill_frame(&mut Default::default()).unwrap();
+    viewer.write(b"\n");
+    wait_for_count(&owner, "size 40 140", 4);
+    // Nor does it send its old size when its connection comes back.
+    viewer.tyttyy_reconnect().unwrap();
+    thread::sleep(Duration::from_millis(300));
+    viewer.write(b"\n");
+    wait_for_count(&owner, "size 40 140", 5);
+}
+
+/// The same when the machine answers only after the terminal is there: until then the client
+/// does not know the size of the session.
+#[test]
+fn a_client_that_attaches_late_does_not_resize_the_session() {
+    let Ok(bin) = find_tyttyy_bin() else {
+        eprintln!("skipping: tyttyy binary not present");
+        return;
+    };
+    let _state = TempState::new("late-size");
+    let owner = size_teller(&bin);
+    let later = vec![
+        "/bin/sh".into(),
+        "-c".into(),
+        format!("sleep 0.5; exec {bin} serve"),
+    ];
+    let late = SessionConfig {
+        tyttyy: Some(TyttyyConnection::connect_later("box", later).unwrap()),
+        tyttyy_session: owner.tyttyy_identity().map(|(_, id)| id),
+        ..SessionConfig::default()
+    };
+    let late = Session::spawn(late, Arc::new(|| {})).unwrap();
+    wait_for_text(&late, "size 40 140", Duration::from_secs(10));
+    late.fill_frame(&mut Default::default()).unwrap();
+    assert_eq!((late.size().cols, late.size().rows), (140, 40));
+    late.write(b"\n");
+    wait_for_count(&owner, "size 40 140", 2);
+}
+
+/// A session of 140 x 40 whose program tells its size after each Enter, and did once.
+fn size_teller(bin: &str) -> Session {
+    let script = "echo ready; while read -r x; do echo \"size $(stty size)\"; done";
+    let config = SessionConfig {
+        command: vec!["/bin/sh".into(), "-c".into(), script.into()],
+        tyttyy: Some(TyttyyConnection::connect("local", vec![bin.into(), "serve".into()]).unwrap()),
+        ..SessionConfig::default()
+    };
+    let session = Session::spawn(config, Arc::new(|| {})).unwrap();
+    wait_for_text(&session, "ready", Duration::from_secs(5));
+    session.resize(GridSize::new(140, 40)).unwrap();
+    session.write(b"\n");
+    wait_for_text(&session, "size 40 140", Duration::from_secs(5));
+    session
+}
+
+fn wait_for_count(session: &Session, needle: &str, count: usize) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let text = session.text(true).unwrap_or_default();
+        if text.matches(needle).count() == count {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "not {count} of {needle:?}:\n{text}"
+        );
+        thread::sleep(Duration::from_millis(25));
+    }
 }

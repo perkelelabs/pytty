@@ -7,14 +7,14 @@ use crate::face::WGHT;
 
 /// Pixels per point before display scaling. macOS treats a point as one logical pixel;
 /// Windows and Linux use 96 dpi.
-pub const PX_PER_PT: f32 = if cfg!(target_os = "macos") {
+pub const PX_PER_PT: f32 = if cfg!(target_vendor = "apple") {
     1.0
 } else {
     96.0 / 72.0
 };
 
 /// Families tried before the generic monospace family when the config names none.
-pub const DEFAULT_FAMILIES: &[&str] = if cfg!(target_os = "macos") {
+pub const DEFAULT_FAMILIES: &[&str] = if cfg!(target_vendor = "apple") {
     &["SF Mono", "Menlo"]
 } else if cfg!(windows) {
     &["Cascadia Mono", "Consolas"]
@@ -69,7 +69,7 @@ impl Default for FontConfig {
     fn default() -> Self {
         Self {
             families: Vec::new(),
-            size: if cfg!(target_os = "macos") {
+            size: if cfg!(target_vendor = "apple") {
                 13.0
             } else {
                 11.0
@@ -144,7 +144,7 @@ impl FontConfig {
 /// macOS draws text with font smoothing unless `AppleFontSmoothing` is 0, looked up like
 /// AppKit does: the app's own defaults first (`defaults write <app> AppleFontSmoothing -int 0`
 /// turns it off for one app), then the global ones.
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 fn system_font_smoothing() -> bool {
     use objc2_core_foundation::{
         CFPreferencesGetAppIntegerValue, CFString, kCFPreferencesCurrentApplication,
@@ -161,7 +161,7 @@ fn system_font_smoothing() -> bool {
     set == 0 || value != 0
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(target_vendor = "apple"))]
 fn system_font_smoothing() -> bool {
     false
 }
