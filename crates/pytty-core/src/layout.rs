@@ -1378,7 +1378,8 @@ impl Tab {
     }
 
     /// Close `pane`. When it had the focus, the focus moves to the pane next to it in its
-    /// sibling, which gets the space. The zoom stays, unless `pane` was the zoom root.
+    /// sibling, which gets the space. The zoom stays: on what is left of the zoom root, or
+    /// on the pane that gets the focus when `pane` was zoomed alone.
     pub fn close(&mut self, pane: PaneId) -> Option<Closed> {
         let zoom = self.zoom_after_close(pane);
         if self.root.close(pane, &mut self.focused)? == Closed::Tab {
@@ -1388,6 +1389,14 @@ impl Tab {
         Some(Closed::Pane {
             focus: self.focused,
         })
+    }
+
+    /// End the zoom when `pane` is zoomed alone: before a close of a pane that moves to
+    /// another place, so that the zoom does not go to the next pane.
+    fn end_zoom_of(&mut self, pane: PaneId) {
+        if self.zoom == Some(ZoomRoot::Pane(pane)) {
+            self.zoom = None;
+        }
     }
 
     /// Move the focus into the zoom root when it is outside it.
@@ -1400,11 +1409,11 @@ impl Tab {
     }
 
     /// The zoom root after a close of `pane`: when its split goes away, the child that
-    /// stays.
+    /// stays. When it is `pane`, the pane that gets the focus.
     fn zoom_after_close(&self, pane: PaneId) -> Option<ZoomRoot> {
         let zoom = self.zoom?;
         if zoom == ZoomRoot::Pane(pane) {
-            return None;
+            return self.root.focus_after_close(pane).map(ZoomRoot::Pane);
         }
         if let Some(Node::Split { first, second, .. }) = self.root.zoom_node(zoom) {
             if **first == Node::Pane(pane) {
@@ -2550,10 +2559,14 @@ impl WindowLayout {
     }
 
     /// Take `pane` out of the layout to put it elsewhere ([`WindowLayout::insert_pane`]):
-    /// as closing it, but its session lives on. Returns whether it was there.
+    /// as closing it, but its session lives on, and the zoom ends when it was zoomed alone.
+    /// Returns whether it was there.
     pub fn take_pane(&mut self, pane: PaneId) -> bool {
         if !self.contains(pane) {
             return false;
+        }
+        if let Some(at) = self.tab_of(pane) {
+            self.tab_at_mut(at).end_zoom_of(pane);
         }
         self.close_pane(pane);
         true
@@ -2776,7 +2789,9 @@ impl WindowLayout {
         if let Some(old) = self.pinned.take() {
             self.tab_at_mut(at).dock(&old);
         }
-        match self.tab_at_mut(at).close(pane) {
+        let tab = self.tab_at_mut(at);
+        tab.end_zoom_of(pane);
+        match tab.close(pane) {
             Some(Closed::Pane { .. }) => {}
             Some(Closed::Tab) if self.tab_count() > 1 => {
                 self.take_tab(at);
@@ -3918,7 +3933,7 @@ mod tests {
     }
 
     #[test]
-    fn a_close_keeps_the_zoom_unless_it_closes_the_zoom_root() {
+    fn a_close_keeps_the_zoom_on_what_is_left_of_the_zoom_root() {
         // A pane outside the zoom root.
         let (mut tab, [a, _, c], group) = two_over_one();
         let d = PaneId::new();
@@ -3959,6 +3974,59 @@ mod tests {
         tab.close(a);
         assert_eq!(tab.zoom_root(), Some(ZoomRoot::Pane(b)));
         assert_eq!(tab.focused(), b);
+    }
+
+    #[test]
+    fn a_close_of_the_pane_zoomed_alone_zooms_the_pane_that_gets_the_focus() {
+        // `a | (b / c)`, b zoomed.
+        let [a, b, c] = std::array::from_fn(|_| PaneId::new());
+        let mut tab = tab_of(beside(pane(a), stacked(pane(b), pane(c))), b);
+        tab.toggle_zoom();
+        assert_eq!(tab.close(b), Some(Closed::Pane { focus: c }));
+        assert_eq!(tab.zoom_root(), Some(ZoomRoot::Pane(c)));
+        assert_eq!(tab.collapsed_axis(a), Some(Axis::Horizontal));
+
+        // One pane is left: the zoom ends.
+        assert_eq!(tab.close(c), Some(Closed::Pane { focus: a }));
+        assert!(!tab.is_zoomed());
+    }
+
+    #[test]
+    fn a_zoomed_pane_that_moves_away_ends_the_zoom() {
+        let zoomed_b = || {
+            let [a, b, c] = std::array::from_fn(|_| PaneId::new());
+            let mut layout = WindowLayout::new(a);
+            *layout.active_tab_mut() = tab_of(beside(pane(a), stacked(pane(b), pane(c))), b);
+            layout.active_tab_mut().toggle_zoom();
+            (layout, [a, b, c])
+        };
+
+        // In the same tab.
+        let (mut layout, [a, b, _]) = zoomed_b();
+        assert!(layout.take_pane(b));
+        assert!(layout.insert_pane(b, a, Direction::Left));
+        assert!(!layout.active_tab().is_zoomed());
+        assert_eq!(layout.focused(), b);
+
+        // To another tab.
+        let (mut layout, [_, b, c]) = zoomed_b();
+        let d = PaneId::new();
+        layout.add_tab(d);
+        assert!(layout.take_pane(b));
+        assert!(layout.insert_pane(b, d, Direction::Right));
+        assert!(!layout.tabs()[0].is_zoomed());
+        assert_eq!(layout.tabs()[0].focused(), c);
+
+        // Into every tab.
+        let (mut layout, [_, b, _]) = zoomed_b();
+        assert!(layout.pin(b, None));
+        assert!(!layout.active_tab().is_zoomed());
+        assert_eq!(layout.focused(), b);
+
+        // A move of a hidden pane keeps the zoom.
+        let (mut layout, [a, b, _]) = zoomed_b();
+        assert!(layout.take_pane(a));
+        assert_eq!(layout.active_tab().zoom_root(), Some(ZoomRoot::Pane(b)));
     }
 
     #[test]
@@ -4089,10 +4157,10 @@ mod tests {
         assert_eq!(tab.collapsed_axis(c), Some(Axis::Vertical));
 
         // The pane zoomed alone: it is zoomed again.
-        let (mut tab, [a, ..], _) = two_over_one();
+        let (mut tab, [a, b, _], _) = two_over_one();
         tab.toggle_zoom_pane(a);
         let (_, anchor, zoom) = tab.close_with_anchor(a).unwrap();
-        assert!(!tab.is_zoomed());
+        assert_eq!(tab.zoom_root(), Some(ZoomRoot::Pane(b)));
         tab.restore_pane(a, &anchor.unwrap(), zoom);
         assert_eq!(tab.zoom_root(), Some(ZoomRoot::Pane(a)));
         assert_eq!(tab.focused(), a);

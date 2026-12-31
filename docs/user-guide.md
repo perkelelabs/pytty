@@ -1322,9 +1322,12 @@ While a tab is zoomed:
   a thin strip shows all panes again.
 - You can move the focus between the zoomed panes, and drag the dividers between them. The
   zoom stays.
-- When you close a pane, the zoom stays. All panes show again when you close the pane that
-  is zoomed alone, or when after the close the zoom contains all the panes of the tab. For
-  example, zoom the group of panes 1 and 2 in a tab with three panes, then close pane 3.
+- When you close a pane, the zoom stays. When you close the pane that is zoomed alone, the
+  zoom and the focus move to the pane that gets the focus after a close (below). All panes
+  show again when after the close the zoom contains all the panes of the tab. For example,
+  zoom the group of panes 1 and 2 in a tab with three panes, then close pane 3.
+- When you move the pane that is zoomed alone to another place, or show it in every tab,
+  all panes show again.
 - Zoom Pane has a check mark only when the focused pane is zoomed alone.
 
 When you close the focused pane, the focus moves to a pane next to it, in the part of the
