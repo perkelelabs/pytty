@@ -723,6 +723,62 @@ fn bidirectional_live_migration_ptyd_to_tyttyy_and_back() {
     assert!(sess_back.send_typed_bytes(b"exit\n"));
 }
 
+/// The first launch with `tyttyy` moves the programs of `pytty-ptyd` to it. The launch after
+/// that knows only what `tyttyy` has.
+#[test]
+fn title_directory_modes_and_screen_outlive_the_launch_after_a_migration() {
+    let Ok(_bin) = find_tyttyy_bin() else {
+        eprintln!("skipping: tyttyy binary not present");
+        return;
+    };
+    let Some(ptyd_bin) = Workspace::find_process_daemon() else {
+        eprintln!("skipping: pytty-ptyd binary not present");
+        return;
+    };
+    let state = TempState::new("mig-relaunch");
+    let ptyd_dir = state.dir.join("ptyd");
+    std::fs::create_dir_all(&ptyd_dir).unwrap();
+    // SAFETY: `TempState` holds the lock of the tests that use the environment.
+    unsafe { std::env::set_var("XDG_STATE_HOME", &state.dir) };
+
+    let mut cfg = Config::default();
+    cfg.restore.enabled = true;
+    cfg.restore.processes = true;
+
+    // A full-screen program that sets its title, directory and modes one time.
+    let script = r#"trap 'printf "\033[H\033[2JREPAINTED"' WINCH
+        printf '\033]2;My title\007\033]7;file:///usr/share\007\033[?1049h\033[?2004hFIRST'
+        while :; do sleep 0.1; done"#;
+    let (mut ws, _) = Workspace::new(cfg.clone(), Arc::new(|_: Notify| {}));
+    ws.enable_process_daemon_in(ptyd_bin.clone(), ptyd_dir.clone());
+    let spawn = SpawnOptions {
+        command: Some(vec!["/bin/bash".into(), "-c".into(), script.into()]),
+        ..SpawnOptions::default()
+    };
+    let win = ws.open_window_with(None, &spawn).unwrap();
+    let pane = ws.focused_pane(win).unwrap();
+    wait_for_text(ws.session(pane).unwrap(), "FIRST", Duration::from_secs(5));
+    ws.save_on_quit().unwrap();
+    drop(ws);
+
+    for launch in ["migration", "launch after it"] {
+        let (mut ws, _) = Workspace::new(cfg.clone(), Arc::new(|_: Notify| {}));
+        ws.enable_process_daemon_in(ptyd_bin.clone(), ptyd_dir.clone());
+        ws.enable_local_tyttyy();
+        let opened = ws.restore_on_launch().unwrap();
+        let pane = ws.focused_pane(opened[0]).unwrap();
+        let session = ws.session(pane).unwrap();
+        assert!(session.tyttyy_running_identity().is_some(), "{launch}");
+        wait_for_text(session, "REPAINTED", Duration::from_secs(5));
+        assert_eq!(session.title(), "My title", "{launch}");
+        let cwd = session.cwd().map(|cwd| cwd.path);
+        assert_eq!(cwd, Some(PathBuf::from("/usr/share")), "{launch}");
+        assert!(ws.diagnostics(false).panes[0].alt_screen, "{launch}");
+        ws.save_on_quit().unwrap();
+    }
+    unsafe { std::env::remove_var("XDG_STATE_HOME") };
+}
+
 #[test]
 fn tyttyy_exposes_pids_and_preserves_restore_override() {
     let Ok(bin) = find_tyttyy_bin() else {

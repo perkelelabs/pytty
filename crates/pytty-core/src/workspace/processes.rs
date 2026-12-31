@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 
 use pytty_pty::{Daemon, SessionId, Upgrade};
 use pytty_vt::GridSize;
+#[cfg(unix)]
+use pytty_vt::Vt;
 
 #[cfg(unix)]
 use super::Notify;
@@ -80,6 +82,28 @@ pub(super) struct Processes {
     /// After a machine did not answer: until then a new tab for one that is not connected
     /// does not wait.
     machine_retry_after: Option<Instant>,
+}
+
+/// What the terminal of a new `tyttyy` session starts with: the modes, title and directory
+/// that the program set in `pytty-ptyd`, because it does not set them again, and then its
+/// output that no app has read. The screen is not in it ([`Session::ask_repaint`]).
+#[cfg(unix)]
+fn adopt_seed(handed: &pytty_pty::HandedOff) -> Vec<u8> {
+    let snapshot = handed.snapshot.as_deref();
+    let mut seed = match snapshot.and_then(|snapshot| Vt::resume(snapshot).ok()) {
+        Some(vt) => {
+            let mut seed = vt.modes().to_sequences();
+            for (osc, text) in [(2, vt.title()), (7, vt.pwd())] {
+                if !text.is_empty() {
+                    seed.extend_from_slice(format!("\x1b]{osc};{text}\x1b\\").as_bytes());
+                }
+            }
+            seed
+        }
+        None => handed.modes.clone().unwrap_or_default(),
+    };
+    seed.extend_from_slice(&handed.output);
+    seed
 }
 
 impl Processes {
@@ -751,7 +775,7 @@ impl Workspace {
             cwd: None,
             command: Vec::new(),
             tags,
-            seed: handed.output,
+            seed: adopt_seed(&handed),
         };
         match pytty_pty::tyttyy::adopt_into_tyttyy(&adopt_cmd, &req, handed.master) {
             Ok(sid) => {
@@ -884,7 +908,7 @@ impl Workspace {
                 cwd: None,
                 command: Vec::new(),
                 tags: vec![("pytty_pane".to_owned(), pane.get().to_string())],
-                seed: handed.output,
+                seed: adopt_seed(&handed),
             };
             let new_sid =
                 match pytty_pty::tyttyy::adopt_into_tyttyy(&adopt_cmd, &req, handed.master) {
@@ -922,6 +946,7 @@ impl Workspace {
                     if let Some(title) = reported_title {
                         sess.set_reported_title(Some(title));
                     }
+                    sess.ask_repaint();
                     let focused = self.focused_pane(window) == Some(pane);
                     sess.focus(focused);
                     sess.set_diagnostics_pane(pane);

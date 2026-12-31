@@ -111,7 +111,9 @@ Flatpak and `pytty-headless` bring it in `libexec`. Each session is then a proce
 the new file.
 The rest of this section is about `pytty-ptyd`, for an app that finds no `tyttyy`. Programs
 that run in `pytty-ptyd` when an app with `tyttyy` starts move to `tyttyy` and run on
-(`Workspace::migrate_sessions` does it for a running app).
+(`Workspace::migrate_sessions` does it for a running app). `tyttyy` gets the title, the
+directory and the modes of each terminal, and the program is asked to repaint. The scrollback
+from before the move is gone at the launch after it.
 
 - **Who owns what.** `pytty-ptyd` opens every PTY and is the parent of the program in it.
   The app is its client: it asks for a terminal over a Unix socket and gets the PTY master

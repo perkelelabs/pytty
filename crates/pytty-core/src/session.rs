@@ -1379,16 +1379,31 @@ impl Session {
             );
         }
         let session = Self::on_pty(config, wakeup, vt, attached.pty)?;
-        if repaint && let Program::Pty { master, .. } = &session.program {
-            // Nothing to show of what was on screen: a size change and back makes
-            // full-screen programs repaint (SIGWINCH).
+        if repaint {
+            session.nudge_size(size);
+        }
+        Ok(session)
+    }
+
+    /// Ask the program of a `tyttyy` session to repaint: `tyttyy` does not have the screen
+    /// of a program that moved to it, and the next launch shows what `tyttyy` has.
+    pub(crate) fn ask_repaint(&self) {
+        if let Program::Pty { master, .. } = &self.program
+            && let Some(size) = master.tyttyy_size()
+        {
+            self.nudge_size(size);
+        }
+    }
+
+    /// A size change and back to `size` makes full-screen programs repaint (SIGWINCH).
+    fn nudge_size(&self, size: PtySize) {
+        if let Program::Pty { master, .. } = &self.program {
             let nudged = PtySize {
                 rows: if size.rows > 1 { size.rows - 1 } else { 2 },
                 ..size
             };
             let _ = master.resize(nudged).and_then(|()| master.resize(size));
         }
-        Ok(session)
     }
 
     /// A session around a terminal with its program running.
