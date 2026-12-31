@@ -2317,7 +2317,8 @@ impl Workspace {
             if focused {
                 self.withdraw_notifications(pane);
                 self.record_window_focus(pane);
-                self.see_result_in_focus(pane);
+                let time = self.agents_batch_time();
+                self.see_result_in_focus(pane, time);
             }
         }
     }
@@ -4665,8 +4666,9 @@ impl Workspace {
                 self.events.push(WorkspaceEvent::Pane { pane, event });
             }
         }
+        let time = self.agents_batch_time();
         for pane in seen {
-            self.see_result_in_focus(pane);
+            self.see_result_in_focus(pane, time);
         }
         title_changed.dedup();
         if title_changed
@@ -4711,7 +4713,7 @@ impl Workspace {
         for window in windows {
             self.refresh_tab_order(window);
         }
-        self.update_agent_panes();
+        self.update_agent_panes(time);
         self.navigation_rows_check();
         if self.events.iter().any(activity::changes_list) {
             self.activity_revision += 1;

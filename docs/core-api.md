@@ -943,7 +943,8 @@ ws.agent_panes_revision() -> u64   // changes when the list can change
   order of the tab bar, the panes of a tab in layout order, and the pinned panes of a
   window after its tabs. `priority` orders by state first, and in each state the pane
   whose work began or ended last is first. A result that the user saw keeps the time of its
-  end. `session.toml` keeps the times (`agent_since`, with `agent_state`), so the order is the
+  end. The time goes when the agent of the pane ends.
+  `session.toml` keeps the times (`agent_since`, with `agent_state`), so the order is the
   same after a restart; panes with no known time come last, in the order of `spaces`. A
   `Done` pane whose result was just seen via `first_agent`, or whose program finished while
   the pane had the focus, keeps its `Done` sort key in the `priority` list (staying below
