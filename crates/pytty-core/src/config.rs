@@ -547,7 +547,7 @@ section! {
     /// `[clipboard]`.
     pub struct ClipboardConfig {
         /// Copy selected text as soon as it is selected (Linux always fills the primary selection too).
-        copy_on_select: bool = false, "Copy on select";
+        copy_on_select: bool = true, "Copy on select";
         /// Ask before a multi-line paste that the program would run at once. zsh, fish and most editors take a paste as text, so pytty does not ask there.
         confirm_paste: bool = true, "Confirm risky paste";
         /// Programs reading the clipboard through OSC 52.

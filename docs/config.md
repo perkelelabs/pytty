@@ -210,7 +210,7 @@ On Linux the desktop limits some options; the settings window says so on each ro
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `copy_on_select` | bool | `false` | Copy selected text as soon as it is selected (Linux always fills the primary selection too). |
+| `copy_on_select` | bool | `true` | Copy selected text as soon as it is selected (Linux always fills the primary selection too). |
 | `confirm_paste` | bool | `true` | Ask before a multi-line paste that the program would run at once. zsh, fish and most editors take a paste as text, so pytty does not ask there. |
 | `osc52_read` | `ask`, `deny`, `allow` | `"ask"` | Programs reading the clipboard through OSC 52. |
 | `osc52_write` | bool | `true` | Let programs write the clipboard through OSC 52 (e.g. copying in remote vim or tmux). |
