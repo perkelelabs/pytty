@@ -5064,6 +5064,13 @@ impl Workspace {
             if spawn.host.as_deref().unwrap_or("local") != from {
                 return None;
             }
+            if from != "local" {
+                // The shell there reports it; the files and processes of this computer do not
+                // tell anything about it. A program does not start in a directory that is gone,
+                // but `shell_integration::prepare_remote` lets a shell do so.
+                let shell = spawn.command.is_none() && self.config.shell_integration.enabled;
+                return sess.cwd().filter(|_| shell).map(|cwd| cwd.path);
+            }
             sess.working_directory()
         });
         if is_remote_tyttyy && self.platform == Platform::Windows {
@@ -5202,7 +5209,41 @@ impl Workspace {
             config.tyttyy.as_ref().map(|conn| conn.host()),
         ) {
             self.config.prepare_shell_integration(&mut config);
+            return Self::start_prepared(config, wakeup, start);
         }
+        let plain = config.clone();
+        if !self.config.prepare_remote_shell_integration(&mut config) {
+            return Self::start_prepared(config, wakeup, start);
+        }
+        Self::start_remote(config, plain, wakeup, start)
+    }
+
+    /// Start `prepared` on another machine. A machine with Windows has no `/bin/sh` for
+    /// `shell_integration::prepare_remote`: when the machine answers that this does not start,
+    /// `plain` starts there, without the integration. Not after another error: the session can
+    /// be there then.
+    fn start_remote(
+        prepared: crate::session::SessionConfig,
+        mut plain: crate::session::SessionConfig,
+        wakeup: crate::session::Wakeup,
+        start: PaneStart<'_>,
+    ) -> Result<Session> {
+        match Self::start_prepared(prepared, wakeup.clone(), start) {
+            Err(Error::Spawn(err)) if pytty_pty::tyttyy::NotStarted::is_in(&err) => {
+                log::info!("no shell integration on the other machine: {err}");
+                // It can be gone, and only the script goes on without it.
+                plain.cwd = None;
+                Self::start_prepared(plain, wakeup, start)
+            }
+            result => result,
+        }
+    }
+
+    fn start_prepared(
+        config: crate::session::SessionConfig,
+        wakeup: crate::session::Wakeup,
+        start: PaneStart<'_>,
+    ) -> Result<Session> {
         match start {
             PaneStart::Fresh | PaneStart::AttachLater | PaneStart::AttachTyttyy(_, None) => {
                 Session::spawn(config, wakeup)
@@ -5881,8 +5922,9 @@ fn format_running_programs(platform: Platform, programs: &[String], busy_count: 
     }
 }
 
-/// Whether a new shell gets the shell integration: its scripts are files of this computer. On
-/// another machine their paths lead nowhere, and zsh would not even read the user's `.zshrc`.
+/// Whether a new shell gets the shell integration from the files of this computer. On another
+/// machine their paths lead nowhere, and zsh would not even read the user's `.zshrc`: there it
+/// comes with the session (`shell_integration::prepare_remote`).
 /// `host` is that of the `tyttyy` session; on Windows each is on another machine.
 fn integrates_shell(platform: Platform, host: Option<&str>) -> bool {
     host.is_none_or(|host| host == "local" && platform != Platform::Windows)
