@@ -879,7 +879,9 @@ impl ReadView {
             let session = ws.session(pane)?;
             let content_gen = session.content_generation();
             let state = ws.agent_pane(pane).map(|a| a.state);
-            let blocked = state == Some(AgentPaneState::Blocked);
+            // The page has a card for what the agent asks of its koppi.
+            let blocked = state == Some(AgentPaneState::Blocked)
+                && !super::access::is_only_block(&session.status());
             let working = state == Some(AgentPaneState::Working);
             let columns = session.size().cols;
             if self.last_content_gen.get() == Some(content_gen)

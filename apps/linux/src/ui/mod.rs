@@ -1,5 +1,6 @@
 //! GTK 4 + libadwaita user interface (Linux only).
 
+mod access;
 mod app;
 mod color_schemes;
 mod composer;

@@ -3,7 +3,7 @@
 // its order, as pytty gives them (windows.js); keeps the workspaces of the terminal windows
 // while pytty restarts (Restarting); and puts the hotkey window
 // where pytty's preferences say ([hotkey] position, screen, height, width, all_workspaces),
-// with animation_ms = 0 shown and hidden with no animation. GNOME places every new window
+// shown and hidden with no animation. GNOME places every new window
 // itself, and an application cannot move its own window on Wayland.
 //
 // pytty serves the object /com/perkelelabs/PyTTY/ShellExtension on its bus name com.perkelelabs.PyTTY
@@ -12,17 +12,14 @@
 // reports where each terminal window is. It accepts a window only when its GTK application
 // id, window object path and unique bus name are the ones of that pytty. It never starts
 // pytty and has no settings of its own.
-import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
-import Meta from 'gi://Meta';
-import Shell from 'gi://Shell';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as Config from 'resource:///org/gnome/shell/misc/config.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
-import {hotkeyFrame, visorDecision, visorOffscreenY, visorRemainingMs} from './frame.js';
+import {hotkeyFrame} from './frame.js';
 import {Windows, maximizedAny, plain, unmaximize, willMaximize} from './windows.js';
 
 const BUS_NAME = 'com.perkelelabs.PyTTY';
@@ -31,7 +28,7 @@ const INTERFACE = 'com.perkelelabs.PyTTY.ShellExtension';
 // The `Version` of the D-Bus contract that this extension understands.
 const CONTRACT = 3;
 // The version of this extension, which pytty compares with its own copy.
-const VERSION = 6;
+const VERSION = 7;
 
 // The longest time that a hotkey window stays invisible while it goes to its screen; pytty's
 // answer to a new size usually takes about 0.1 s.
@@ -43,9 +40,8 @@ const STATE_TRIES = 3;
 
 /** One connection to pytty: from enable() to disable(), for each owner of the bus name. */
 class Link {
-    constructor(log, visor) {
+    constructor(log) {
         this._log = log;
-        this._visor = visor;
         this._owner = null;
         this._cancellable = null;
         this._subscription = 0;
@@ -229,7 +225,6 @@ class Link {
     _hotkeyChanged(placement) {
         if (!this._owner)
             return;
-        this._visor?.configure(placement);
         this.hotkey.setPlacement(placement);
         this.examinePending();
         const window = this.hotkey.window;
@@ -308,7 +303,6 @@ class Link {
             pending.mapped = true;
         this.hotkey.mapped(actor);
         this.windows.mapped(actor);
-        this._visor?.onMapped(actor);
     }
 }
 
@@ -581,25 +575,23 @@ class Hotkey {
 
     /**
      * A size change of GNOME (a maximize, or its undo) uses up the skipped effect. Before the
-     * map, skip again for the open animation of a hidden window, or of `animation_ms` 0.
-     * While a shown window is hidden, skip again for the next size change: an undo of a
-     * maximize that Mutter takes only after the map is two of them (the state, then the move
-     * to the target monitor).
+     * map, skip again for the open animation so the window always shows at once. While a
+     * shown window is hidden, skip again for the next size change: an undo of a maximize that
+     * Mutter takes only after the map is two of them (the state, then the move to the target
+     * monitor).
      */
     effect(actor) {
-        if (actor.meta_window === this.window && (this._hidden ||
-            (!this._shown && this._placement?.animation_ms === 0)))
+        if (actor.meta_window === this.window && (this._hidden || !this._shown))
             Main.wm.skipNextEffect(actor);
     }
 
     /**
-     * With `animation_ms` 0 the window shows and hides at once: GNOME skips its next
-     * animation of the window (the open animation after adopt, the close animation after
-     * `unmanaging`). With more than 0, GNOME's own animations play.
+     * The hotkey window always shows and hides at once on GNOME: skip GNOME's next animation
+     * of the window (the open animation after adopt, the close animation after `unmanaging`).
      */
     _skipEffect() {
         const actor = this.window?.get_compositor_private();
-        if (actor && this._placement?.animation_ms === 0)
+        if (actor)
             Main.wm.skipNextEffect(actor);
     }
 
@@ -703,289 +695,14 @@ class Hotkey {
     }
 }
 
-/**
- * Quake visor for the main PyTTY window(s): pressing the shortcut (default `section`, §)
- * drops PyTTY down from the top edge of the monitor, and pressing it again slides it quickly
- * back up and hides (minimizes) it. No separate visor window is created.
- */
-class Visor {
-    constructor(log) {
-        this._log = log;
-        this._link = null;
-        this._enabled = true;
-        this._shortcut = 'section';
-        this._showMs = 150;
-        this._hideMs = 100;
-        this._action = Meta.KeyBindingAction.NONE;
-        this._phase = 'idle';
-        this._animWindow = null;
-        this._pendingDrop = false;
-        this._pendingTimeout = 0;
-        this._signalId = global.display.connect('accelerator-activated',
-            (_display, action, _device, timestamp) => this._guard(() => {
-                if (this._action !== Meta.KeyBindingAction.NONE && action === this._action)
-                    this.toggle(timestamp);
-            }));
-        this._grab();
-    }
-
-    setLink(link) {
-        this._link = link;
-    }
-
-    _guard(handler) {
-        try {
-            handler();
-        } catch (e) {
-            this._log(e);
-        }
-    }
-
-    configure(placement) {
-        if (!placement)
-            return;
-        const enabled = 'visor_enabled' in placement ? Boolean(placement.visor_enabled) : this._enabled;
-        const shortcut = 'visor_shortcut' in placement ? String(placement.visor_shortcut ?? '') : this._shortcut;
-        const showMs = 'visor_show_ms' in placement ? Number(placement.visor_show_ms) : this._showMs;
-        const hideMs = 'visor_hide_ms' in placement ? Number(placement.visor_hide_ms) : this._hideMs;
-        const regrab = enabled !== this._enabled || shortcut !== this._shortcut;
-        this._enabled = enabled;
-        this._shortcut = shortcut;
-        if (Number.isFinite(showMs) && showMs >= 0)
-            this._showMs = showMs;
-        if (Number.isFinite(hideMs) && hideMs >= 0)
-            this._hideMs = hideMs;
-        if (regrab)
-            this._grab();
-    }
-
-    _ungrab() {
-        if (this._action === Meta.KeyBindingAction.NONE)
-            return;
-        global.display.ungrab_accelerator(this._action);
-        Main.wm.allowKeybinding(Meta.external_binding_name_for_action(this._action),
-            Shell.ActionMode.NONE);
-        this._action = Meta.KeyBindingAction.NONE;
-    }
-
-    _grab() {
-        this._ungrab();
-        if (!this._enabled || !this._shortcut)
-            return;
-        const action = global.display.grab_accelerator(this._shortcut,
-            Meta.KeyBindingFlags.IGNORE_AUTOREPEAT);
-        if (action === Meta.KeyBindingAction.NONE) {
-            console.warn(`PyTTY Visor: cannot grab accelerator ${this._shortcut}`);
-            return;
-        }
-        Main.wm.allowKeybinding(Meta.external_binding_name_for_action(action),
-            Shell.ActionMode.NORMAL);
-        this._action = action;
-    }
-
-    _isCandidate(window) {
-        if (!window)
-            return false;
-        return window.get_gtk_application_id() === BUS_NAME &&
-            window.get_window_type() === Meta.WindowType.NORMAL &&
-            !window.is_skip_taskbar() &&
-            window !== this._link?.hotkey?.window;
-    }
-
-    _candidateWindows() {
-        return global.get_window_actors()
-            .map(actor => actor.meta_window)
-            .filter(window => this._isCandidate(window));
-    }
-
-    _clearPending() {
-        this._pendingDrop = false;
-        if (this._pendingTimeout) {
-            GLib.source_remove(this._pendingTimeout);
-            this._pendingTimeout = 0;
-        }
-    }
-
-    toggle(timestamp) {
-        const activeWs = global.workspace_manager.get_active_workspace();
-        const focusedId = global.display.focus_window?.get_id() ?? null;
-        const candidates = this._candidateWindows();
-        const decision = visorDecision({
-            windows: candidates.map(window => ({
-                id: window.get_id(),
-                minimized: window.minimized,
-                onActiveWorkspace: window.located_on_workspace(activeWs),
-                userTime: window.get_user_time(),
-            })),
-            focusedId,
-            phase: this._phase,
-        });
-        if (decision.action === 'launch') {
-            this._clearPending();
-            this._pendingDrop = true;
-            this._pendingTimeout = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 5000, () => {
-                this._pendingTimeout = 0;
-                this._pendingDrop = false;
-                return GLib.SOURCE_REMOVE;
-            });
-            const app = Shell.AppSystem.get_default().lookup_app(`${BUS_NAME}.desktop`);
-            if (app)
-                app.activate();
-            return;
-        }
-        const window = candidates.find(w => w.get_id() === decision.id);
-        if (!window)
-            return;
-        if (decision.action === 'hide')
-            this._slideUp(window);
-        else
-            this._slideDown(window, timestamp, activeWs);
-    }
-
-    _slideDown(window, timestamp, activeWs) {
-        const actor = window.get_compositor_private();
-        if (activeWs && !window.located_on_workspace(activeWs))
-            window.change_workspace(activeWs);
-        const curMon = global.display.get_current_monitor();
-        if (curMon >= 0 && window.get_monitor() !== curMon) {
-            if (actor)
-                Main.wm.skipNextEffect(actor);
-            window.move_to_monitor(curMon);
-        }
-        if (window.minimized) {
-            if (actor)
-                Main.wm.skipNextEffect(actor);
-            window.unminimize();
-        }
-        window.raise();
-        Main.activateWindow(window, timestamp);
-        if (!actor || this._showMs <= 0) {
-            if (actor) {
-                actor.remove_all_transitions();
-                actor.translation_y = 0;
-            }
-            this._phase = 'idle';
-            this._animWindow = null;
-            return;
-        }
-        const monitor = window.get_monitor();
-        const offY = visorOffscreenY(plain(window.get_frame_rect()),
-            plain(global.display.get_monitor_geometry(monitor)));
-        const startY = (this._phase === 'hiding' || this._phase === 'showing') &&
-            this._animWindow === window ? actor.translation_y : offY;
-        const duration = visorRemainingMs(startY, 0, Math.abs(offY), this._showMs);
-        actor.remove_all_transitions();
-        if (duration <= 0) {
-            actor.translation_y = 0;
-            this._phase = 'idle';
-            this._animWindow = null;
-            return;
-        }
-        actor.translation_y = startY;
-        this._phase = 'showing';
-        this._animWindow = window;
-        actor.ease({
-            translation_y: 0,
-            duration,
-            mode: Clutter.AnimationMode.EASE_OUT_CUBIC,
-            onStopped: finished => {
-                if (finished && this._animWindow === window) {
-                    actor.translation_y = 0;
-                    this._phase = 'idle';
-                    this._animWindow = null;
-                }
-            },
-        });
-    }
-
-    _slideUp(window) {
-        const actor = window.get_compositor_private();
-        if (!actor || this._hideMs <= 0) {
-            if (actor) {
-                Main.wm.skipNextEffect(actor);
-                actor.remove_all_transitions();
-                actor.translation_y = 0;
-            }
-            window.minimize();
-            this._phase = 'idle';
-            this._animWindow = null;
-            return;
-        }
-        const monitor = window.get_monitor();
-        const offY = visorOffscreenY(plain(window.get_frame_rect()),
-            plain(global.display.get_monitor_geometry(monitor)));
-        const startY = (this._phase === 'showing' || this._phase === 'hiding') &&
-            this._animWindow === window ? actor.translation_y : 0;
-        const duration = visorRemainingMs(startY, offY, Math.abs(offY), this._hideMs);
-        actor.remove_all_transitions();
-        if (duration <= 0) {
-            Main.wm.skipNextEffect(actor);
-            window.minimize();
-            actor.translation_y = 0;
-            this._phase = 'idle';
-            this._animWindow = null;
-            return;
-        }
-        actor.translation_y = startY;
-        this._phase = 'hiding';
-        this._animWindow = window;
-        actor.ease({
-            translation_y: offY,
-            duration,
-            mode: Clutter.AnimationMode.EASE_IN_QUAD,
-            onStopped: finished => {
-                if (finished && this._animWindow === window) {
-                    Main.wm.skipNextEffect(actor);
-                    window.minimize();
-                    actor.translation_y = 0;
-                    this._phase = 'idle';
-                    this._animWindow = null;
-                }
-            },
-        });
-    }
-
-    onMapped(actor) {
-        if (!this._pendingDrop)
-            return;
-        const window = actor.meta_window;
-        if (!this._isCandidate(window))
-            return;
-        this._clearPending();
-        this._slideDown(window, global.get_current_time(),
-            global.workspace_manager.get_active_workspace());
-    }
-
-    destroy() {
-        this._clearPending();
-        this._ungrab();
-        if (this._signalId) {
-            global.display.disconnect(this._signalId);
-            this._signalId = 0;
-        }
-        const actor = this._animWindow?.get_compositor_private();
-        if (actor) {
-            actor.remove_all_transitions();
-            actor.translation_y = 0;
-        }
-        this._animWindow = null;
-        this._phase = 'idle';
-        this._link = null;
-    }
-}
-
 export default class PyTTYTerminalExtensions extends Extension {
     enable() {
         const log = e => console.error(`${this.uuid}:`, e);
-        this._visor = new Visor(log);
-        this._link = new Link(log, this._visor);
-        this._visor.setLink(this._link);
+        this._link = new Link(log);
     }
 
     disable() {
         this._link?.destroy();
         this._link = null;
-        this._visor?.destroy();
-        this._visor = null;
     }
 }

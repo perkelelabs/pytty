@@ -64,7 +64,8 @@ pub enum Action {
     /// Go back to the pane that had the focus before, in any tab or window.
     FocusLastPane,
     /// Go to the first pane of the agents list in the `priority` order, whatever order the
-    /// list shows, also in another window.
+    /// list shows, also in another window. Repeated presses cycle through agent panes in
+    /// priority order.
     FirstAgent,
     /// Go to the next pane of the agents list, also in another window.
     NextAgent,
@@ -569,6 +570,7 @@ impl Action {
             Action::FocusPane(_)
                 | Action::FocusNextPane
                 | Action::FocusPreviousPane
+                | Action::FirstAgent
                 | Action::ResizePane(_)
                 | Action::MoveTab(_)
                 | Action::MoveSpace(_)
@@ -1680,10 +1682,21 @@ impl KeyBindings {
         first: KeyChord,
         event: &KeyEvent,
     ) -> Option<&Binding> {
+        self.lookup_sequence_end_entry(first, event)
+            .map(|(_, binding)| binding)
+    }
+
+    /// The matched second chord and binding of the key sequence that starts with `first` and
+    /// ends with the key of `event`, if there is one.
+    pub(crate) fn lookup_sequence_end_entry(
+        &self,
+        first: KeyChord,
+        event: &KeyEvent,
+    ) -> Option<(KeyChord, &Binding)> {
         Self::event_chords(event).find_map(|second| {
             self.active_sequences()
                 .find(|(chords, _)| *chords == (first, second))
-                .map(|(_, binding)| binding)
+                .map(|(_, binding)| (second, binding))
         })
     }
 
@@ -2224,6 +2237,7 @@ mod tests {
                 "focus_pane:down",
                 "focus_next_pane",
                 "focus_previous_pane",
+                "first_agent",
                 "resize_pane:left",
                 "resize_pane:right",
                 "resize_pane:up",

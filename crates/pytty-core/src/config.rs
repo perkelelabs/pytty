@@ -94,7 +94,6 @@ pub struct Config {
     pub dark_colors: ColorLayer,
     /// Colours over `colors` while the appearance is light.
     pub light_colors: ColorLayer,
-    pub visor: VisorConfig,
     pub hotkey: HotkeyConfig,
     pub notifications: NotificationsConfig,
     pub clipboard: ClipboardConfig,
@@ -373,7 +372,7 @@ section! {
         cursor_text: Option<String> = None, "Cursor text", OptionKind::Color;
         /// Selected text; unset keeps the text colour.
         selection_foreground: Option<String> = None, "Selection text", OptionKind::Color;
-        /// Selection background; default `#b3d7ff`.
+        /// Selection background; default `#1f3a5c` (dark) or `#b3d7ff` (light).
         selection_background: Option<String> = None, "Selection", OptionKind::Color;
         /// The 16 ANSI colours (0-7 normal, 8-15 bright); fewer entries set a prefix.
         palette: Vec<String> = Vec::new(), "ANSI colours", OptionKind::ColorList;
@@ -447,25 +446,9 @@ choice! {
 choice! {
     /// Which screen the hotkey window appears on.
     pub enum HotkeyScreen {
-        Pointer => "pointer", "Screen with the Pointer";
-        Focused => "focused", "Screen with the Focused Window";
+        Pointer => "pointer", "Screen with Pointer";
+        Focused => "focused", "Screen with Focused Window";
         Primary => "primary", "Primary Screen";
-    }
-}
-
-section! {
-    /// `[visor]`: slide the main PyTTY window down from the top and hide it again with a global
-    /// shortcut (no separate visor window).
-    pub struct VisorConfig {
-        /// Enable the Quake visor toggle on the main PyTTY window.
-        enabled: bool = true, "Enabled";
-        /// Global shortcut that drops PyTTY down from the top and hides it on the second press;
-        /// empty disables.
-        shortcut: String = "section".to_owned(), "Shortcut", OptionKind::Shortcut;
-        /// Slide-down animation duration in milliseconds; 0 disables animation.
-        show_ms: u32 = 150, "Slide-down (ms)", int(0, 1000);
-        /// Slide-up animation duration in milliseconds; 0 disables animation.
-        hide_ms: u32 = 100, "Slide-up (ms)", int(0, 1000);
     }
 }
 
@@ -811,7 +794,7 @@ section! {
         width: u32 = crate::workspace::SIDEBAR_WIDTH, "Width", int(crate::workspace::SIDEBAR_WIDTH_MIN as i64, crate::workspace::SIDEBAR_WIDTH_MAX as i64);
         /// The agent panes of the `space` on screen, of `all` windows, or of the `window`. Next Agent and Previous Agent follow it. First Agent by Priority looks in all windows with `space` too.
         agents_scope: AgentsScope = AgentsScope::Space, "Agents of";
-        /// `spaces` (Grouped): the order of the windows, spaces and tabs, with a heading row for each space. `priority` (Priority): needs you, failed, finished (in each of these the newest first), working, idle, unknown. Sort Agents by Priority (`toggle_agents_sort`) changes the order of one window, until this setting changes.
+        /// `spaces` (Grouped): the order of the windows, spaces and tabs, with a heading row for each space. `priority` (Priority): needs you, failed, finished, working, idle, unknown, and in each of these the newest work first (to look at a result does not count). Sort Agents by Priority (`toggle_agents_sort`) changes the order of one window, until this setting changes.
         agents_sort: AgentsSort = AgentsSort::Spaces, "Order of agents";
         /// Foreground program names that make a pane an agent pane. A pane whose program reports its state (OSC 7501) or a status (OSC 21337) is an agent pane also without its name here. Names match exactly (on Windows, case and a final `.exe` are optional), and on macOS the name of the file that runs or the name that started the program (the `claude` of the installer runs a file `2.1.345`; the Homebrew cask of `agy` runs `antigravity`). Linux keeps only the first 15 characters of a program name, so a longer name never matches there. Empty: only the reports make agent panes.
         agent_programs: Vec<String> = default_agent_programs(), "Agent programs";
@@ -1187,7 +1170,6 @@ impl Config {
             colors,
             dark_colors,
             light_colors,
-            visor,
             hotkey,
             notifications,
             clipboard,
@@ -1237,7 +1219,6 @@ impl Config {
             section("light_colors", "Light Colors"),
             &mut out,
         );
-        visor.collect_options(&defaults.visor, section("visor", "Quake Visor"), &mut out);
         hotkey.collect_options(
             &defaults.hotkey,
             section("hotkey", "Hotkey Window"),
@@ -1859,13 +1840,6 @@ impl Config {
                     ),
                 ));
             }
-        }
-        let shortcut = &self.visor.shortcut;
-        if !shortcut.is_empty() && shortcut.parse::<KeyChord>().is_err() {
-            out.push(self.diagnostic(
-                &["visor", "shortcut"],
-                format!("invalid shortcut `{shortcut}`"),
-            ));
         }
         let shortcut = &self.hotkey.shortcut;
         if !shortcut.is_empty() && shortcut.parse::<KeyChord>().is_err() {

@@ -94,7 +94,7 @@ pub const SETTINGS_PAGES: &[SettingsPageDef] = &[
         id: "hotkey",
         title: "Hotkey Window",
         kind: SettingsPageKind::Sections,
-        sections: &["visor", "hotkey"],
+        sections: &["hotkey"],
         entries: &[],
     },
     SettingsPageDef {

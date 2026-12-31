@@ -114,6 +114,11 @@ impl Harness {
     /// state of the pane alone is not enough: it can be there before the event.
     fn next_report(&mut self, pane: PaneId, state: ProgramState) {
         self.ws.session(pane).unwrap().write(b"\n");
+        self.wait_for_report(pane, state);
+    }
+
+    /// As [`Harness::next_report`], for a report that comes by itself.
+    fn wait_for_report(&mut self, pane: PaneId, state: ProgramState) {
         let deadline = Instant::now() + TIMEOUT;
         let reports = |event: &WorkspaceEvent| {
             matches!(event, WorkspaceEvent::Pane { pane: of, event: Event::StatusChanged(status) }
@@ -257,7 +262,6 @@ fn the_priority_order_puts_the_newest_result_first() {
     }
     let [a, b, c] = panes[..] else { unreachable!() };
     h.wait_until("three reports", |ws| ws.agent_panes(window).len() == 3);
-    assert_eq!(h.rows(window), [a, b, c], "working: the order of the tabs");
 
     for pane in [b, c, a] {
         h.next_report(pane, ProgramState::Done);
@@ -295,7 +299,8 @@ fn the_sort_of_a_window_orders_its_list_and_next_agent() {
 }
 
 /// First Agent goes to the top of the priority order, also when the list shows the `spaces`
-/// order and the pane is in another window. On the first pane it does nothing.
+/// order and the pane is in another window. When only one pane needs attention and it already
+/// has focus, First Agent stays on it instead of jumping to a `Working` pane.
 #[test]
 fn first_agent_goes_to_the_top_of_the_priority_order() {
     for sort in [AgentsSort::Spaces, AgentsSort::Priority] {
@@ -382,23 +387,64 @@ fn first_agent_keeps_its_row_at_the_top_until_new_work_or_another_pane() {
     h.ws.poll_events();
     assert_eq!(h.rows(window)[..2], [c, working], "another pane");
 
-    // New work: the pane goes to its place among the panes that work.
+    // New work: the pane goes to its place among the panes that work, as the newest one.
     assert!(h.ws.perform(Action::FirstAgent, quiet).unwrap());
     h.ws.poll_events();
     assert_eq!(h.rows(window)[..2], [c, working], "the last result");
     h.next_report(c, ProgramState::Working);
-    let rows = h.rows(window);
-    let place = |pane| rows.iter().position(|&row| row == pane);
-    let tabs = h.tab_panes(window);
-    let tab = |pane| tabs.iter().position(|&tab| tab == pane);
-    assert_eq!(place(working) < place(c), tab(working) < tab(c), "new work");
-    assert_eq!(
-        rows[..2]
-            .iter()
-            .filter(|p| [working, c].contains(p))
-            .count(),
-        2
-    );
+    assert_eq!(h.rows(window)[..2], [c, working], "new work");
+}
+
+/// Panes that work, and panes whose result was seen, are in the order of time, and the order
+/// comes back with the session.
+#[test]
+fn the_priority_order_of_seen_results_is_by_time_and_comes_back() {
+    let change = |config: &mut Config| {
+        config.sidebar.agents_sort = AgentsSort::Priority;
+        config.sidebar.agent_programs.push("sh".into());
+        config.restore.commands = false;
+    };
+    let mut h = Harness::new(change);
+    let window = h.ws.open_window(None).unwrap();
+    h.ws.set_window_focused(window, false);
+    let first = h.ws.focused_pane(window).unwrap();
+    let osc = |state: &str| format!("printf '\\033]7501;state={state}\\033\\\\'; read x; ");
+    let script = ["read x; ".into(), osc("working"), osc("done"), osc("idle")].concat();
+    let command = ["/bin/sh", "-c", &script];
+    let panes = [0; 3].map(|_| h.tab_with(first, &command));
+    let [a, b, c] = panes;
+    h.wait_until("the programs", |ws| {
+        let named = |pane| ws.agent_pane(pane).is_some_and(|agent| agent.name == "sh");
+        [a, b, c].into_iter().all(named)
+    });
+    for pane in [b, c, a] {
+        h.next_report(pane, ProgramState::Working);
+    }
+    assert_eq!(h.rows(window)[..3], [a, c, b], "the newest work first");
+    for pane in [c, a, b] {
+        h.next_report(pane, ProgramState::Done);
+    }
+    // To see a result does not change its place: `a` is the last one that the user sees.
+    for pane in [b, c, a] {
+        h.next_report(pane, ProgramState::Idle);
+    }
+    assert_eq!(h.rows(window)[..3], [b, a, c], "the newest result first");
+
+    let dir = std::env::temp_dir().join(format!("pytty-agents-time-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    h.ws.save_session(&dir, false).unwrap();
+    let place = |h: &Harness, window, pane| {
+        let tabs = h.tab_panes(window);
+        tabs.iter().position(|&tab| tab == pane).unwrap()
+    };
+    let before = [b, a, c].map(|pane| place(&h, window, pane));
+    let mut next = Harness::new(change);
+    let window = next.ws.restore_session(&dir).unwrap()[0];
+    next.wait_until("the programs", |ws| ws.agent_panes(window).len() == 4);
+    let rows = next.rows(window);
+    let after = [0, 1, 2].map(|row| place(&next, window, rows[row]));
+    assert_eq!(after, before, "after a restart");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// An agent that finishes in the pane that the user is in goes to the first row, also when
@@ -413,9 +459,11 @@ fn a_result_in_the_focused_pane_goes_to_the_top_until_the_user_leaves() {
     let quiet = h.ws.focused_pane(window).unwrap();
     h.ws.set_window_focused(window, true);
     let working = h.tab_printing(quiet, "7501;state=working");
+    h.wait_for_report(working, ProgramState::Working);
     let osc = |state: &str| format!("printf '\\033]7501;state={state}\\033\\\\'; read x; ");
     let script = [osc("working"), osc("done"), osc("working"), osc("done")].concat();
     let pane = h.tab_with(working, &["/bin/sh", "-c", &script]);
+    h.wait_for_report(pane, ProgramState::Working);
     h.wait_until("the programs and their reports", |ws| {
         [working, pane].iter().all(|&pane| {
             ws.agent_pane(pane)
@@ -423,7 +471,7 @@ fn a_result_in_the_focused_pane_goes_to_the_top_until_the_user_leaves() {
         })
     });
     assert_eq!(h.ws.focused_pane(window), Some(pane));
-    assert_eq!(h.rows(window)[..2], [working, pane]);
+    assert_eq!(h.rows(window)[..2], [pane, working]);
 
     // It finishes in view: the result is seen at once, and the row is the first one.
     h.ws.session(pane).unwrap().write(b"\n");
@@ -432,9 +480,9 @@ fn a_result_in_the_focused_pane_goes_to_the_top_until_the_user_leaves() {
     });
     assert_eq!(h.rows(window)[..2], [pane, working], "finished in view");
 
-    // New work: its own place again.
+    // New work: its own place again, as the newest one that works.
     h.next_report(pane, ProgramState::Working);
-    assert_eq!(h.rows(window)[..2], [working, pane], "new work");
+    assert_eq!(h.rows(window)[..2], [pane, working], "new work");
 
     // It finishes behind another application, and the user comes back to it.
     h.ws.set_window_focused(window, false);
@@ -1663,4 +1711,400 @@ fn config_edit_and_viewing_done_report_restore_prompt_marks() {
     );
     assert_eq!(prompt_mark_overlays(&second_frame), [(0, Some(true))]);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Repeated `FirstAgent` presses cycle through attention panes (`Blocked`, `Error`, `Done`)
+/// in priority order and wrap around remaining attention panes, even when the sidebar uses
+/// Grouped order (`Spaces`) and `This space` scope (`Space`).
+#[test]
+fn first_agent_cycles_through_attention_panes_and_wraps_around() {
+    let mut h = Harness::new(|config| {
+        config.sidebar.agents_sort = AgentsSort::Spaces;
+        config.sidebar.agents_scope = AgentsScope::Space;
+    });
+    h.ws.set_shows_spaces(true);
+    let window = h.ws.open_window(None).unwrap();
+    h.ws.set_window_focused(window, true);
+    let shell = h.ws.focused_pane(window).unwrap();
+    let working = h.tab_printing(shell, "7501;state=working");
+    assert!(h.ws.perform(Action::NewSpace, working).unwrap());
+    let space2_shell = h.ws.focused_pane(window).unwrap();
+    let err = h.tab_printing(space2_shell, "7501;state=error");
+    let blocked1 = h.tab_printing(err, "7501;state=blocked:kind=question");
+    let second_win = h.ws.open_window(None).unwrap();
+    let blocked2 = h.tab_printing(
+        h.ws.focused_pane(second_win).unwrap(),
+        "7501;state=blocked:kind=permission",
+    );
+    h.wait_until("four reports", |ws| {
+        [working, err, blocked1, blocked2]
+            .iter()
+            .all(|&pane| ws.agent_pane(pane).is_some())
+    });
+    // Start in space 1 on a non-agent pane; `blocked2` is newer than `blocked1` or in win 2,
+    // both `Blocked` come before `Error`, and `working` is excluded from triage.
+    assert!(h.ws.focus_pane(shell));
+    h.ws.set_window_focused(second_win, false);
+    h.ws.set_window_focused(window, true);
+    h.ws.poll_events();
+
+    let mut visited = Vec::new();
+    let mut cur = shell;
+    for _ in 0..3 {
+        assert!(h.ws.perform(Action::FirstAgent, cur).unwrap());
+        let events = h.ws.poll_events();
+        if let Some(target_win) = events.iter().rev().find_map(|e| match e {
+            WorkspaceEvent::ActivateWindow(w) => Some(*w),
+            _ => None,
+        }) {
+            let other_win = if target_win == window {
+                second_win
+            } else {
+                window
+            };
+            h.ws.set_window_focused(other_win, false);
+            h.ws.set_window_focused(target_win, true);
+            cur = h.ws.focused_pane(target_win).unwrap();
+        } else {
+            cur = h.ws.focused_pane(window).unwrap();
+        }
+        visited.push(cur);
+    }
+    // First two visits are the two Blocked panes; third is Error; Working is never visited.
+    assert!(visited[..2].contains(&blocked1), "{visited:?}");
+    assert!(visited[..2].contains(&blocked2), "{visited:?}");
+    assert_eq!(visited[2], err, "{visited:?}");
+    assert!(!visited.contains(&working));
+
+    // Fourth press wraps around back to the first Blocked pane.
+    assert!(h.ws.perform(Action::FirstAgent, cur).unwrap());
+    let events = h.ws.poll_events();
+    let wrapped_to = if let Some(target_win) = events.iter().rev().find_map(|e| match e {
+        WorkspaceEvent::ActivateWindow(w) => Some(*w),
+        _ => None,
+    }) {
+        h.ws.focused_pane(target_win).unwrap()
+    } else {
+        h.ws.focused_pane(window).unwrap()
+    };
+    assert_eq!(wrapped_to, visited[0]);
+}
+
+/// Visiting `Done` panes during a cycle marks them seen (`Done` -> `Idle`). Once the last
+/// `Done` pane clears, the triage cycle stops (no-op) instead of falling back to `Working`.
+/// Only after the cycle resets does a fresh cycle include `Working`/`Idle`/`Unknown` panes.
+#[test]
+fn first_agent_triage_stops_when_last_done_clears_and_fallback_requires_reset() {
+    let mut h = Harness::new(|config| {
+        config.sidebar.agents_sort = AgentsSort::Priority;
+        config.sidebar.agent_programs.push("sh".into());
+    });
+    let window = h.ws.open_window(None).unwrap();
+    h.ws.set_window_focused(window, false);
+    let shell = h.ws.focused_pane(window).unwrap();
+    let working = h.tab_printing(shell, "7501;state=working");
+    let osc = |state: &str| format!("printf '\\033]7501;state={state}\\033\\\\'; read x; ");
+    let script = [osc("working"), osc("done")].concat();
+    let d1 = h.tab_with(working, &["/bin/sh", "-c", &script]);
+    let d2 = h.tab_with(d1, &["/bin/sh", "-c", &script]);
+    h.wait_until("agent panes ready", |ws| {
+        [working, d1, d2].iter().all(|&p| {
+            ws.agent_pane(p)
+                .is_some_and(|a| a.name == "sh" && a.state == AgentPaneState::Working)
+        })
+    });
+    // `d2` becomes Done after `d1`, so priority order is [d2, d1, working].
+    h.next_report(d1, ProgramState::Done);
+    h.next_report(d2, ProgramState::Done);
+    assert!(h.ws.focus_pane(shell));
+    h.ws.set_window_focused(window, true);
+    h.ws.poll_events();
+
+    // First press -> d2 (marked seen -> Idle).
+    assert!(h.ws.perform(Action::FirstAgent, shell).unwrap());
+    assert_eq!(h.ws.focused_pane(window), Some(d2));
+    h.wait_until("d2 seen", |ws| {
+        ws.pane_state(d2) == Some(AgentPaneState::Idle)
+    });
+
+    // Second press -> d1 (marked seen -> Idle).
+    assert!(h.ws.perform(Action::FirstAgent, d2).unwrap());
+    assert_eq!(h.ws.focused_pane(window), Some(d1));
+    h.wait_until("d1 seen", |ws| {
+        ws.pane_state(d1) == Some(AgentPaneState::Idle)
+    });
+
+    // Third press -> all attention panes cleared; triage cycle stops (no-op, does not jump to working).
+    assert_eq!(
+        h.ws.action_info(Action::FirstAgent, d1).unavailable,
+        Some(Unavailable::NoAgentPane)
+    );
+    assert!(!h.ws.perform(Action::FirstAgent, d1).unwrap());
+    assert_eq!(h.ws.focused_pane(window), Some(d1));
+
+    // Modifier key or key release does NOT reset the cycle.
+    let shift = KeyEvent::press(KeyCode::ShiftLeft, Mods::SHIFT);
+    let _ = h.ws.key(d1, &shift).unwrap();
+    let _ = h.ws.key(
+        d1,
+        &KeyEvent {
+            action: pytty_core::KeyAction::Release,
+            ..shift
+        },
+    );
+    assert!(!h.ws.perform(Action::FirstAgent, d1).unwrap());
+
+    // Typing a regular key resets the cycle; now a fresh cycle falls back to all agent panes.
+    let _ =
+        h.ws.key(d1, &KeyEvent::text(KeyCode::KeyA, Mods::empty(), "a"));
+    assert!(h.ws.action_info(Action::FirstAgent, d1).enabled);
+    assert!(h.ws.perform(Action::FirstAgent, d1).unwrap());
+    assert_eq!(h.ws.focused_pane(window), Some(working));
+    // Continues through Idle panes and wraps back to working.
+    assert!(h.ws.perform(Action::FirstAgent, working).unwrap());
+    let next = h.ws.focused_pane(window).unwrap();
+    assert!(next == d2 || next == shell, "got {next:?}");
+    // Another action resets the cycle back to the top (`working`).
+    assert!(h.ws.perform(Action::IncreaseFontSize, next).unwrap());
+    assert!(h.ws.perform(Action::FirstAgent, next).unwrap());
+    assert_eq!(h.ws.focused_pane(window), Some(working));
+}
+
+/// A pane that becomes `Blocked` mid-cycle (even after all previous `Done` panes cleared)
+/// automatically becomes the next target, and closing a visited pane does not break the cycle.
+#[test]
+fn first_agent_picks_up_new_blocked_pane_mid_cycle_and_prunes_closed_panes() {
+    let mut h = Harness::new(|config| config.sidebar.agents_sort = AgentsSort::Priority);
+    let window = h.ws.open_window(None).unwrap();
+    h.ws.set_window_focused(window, false);
+    let shell = h.ws.focused_pane(window).unwrap();
+    let done = h.tab_printing(shell, "7501;state=done");
+    let osc = |state: &str| format!("printf '\\033]7501;state={state}\\033\\\\'; read x; ");
+    let script = [osc("working"), osc("blocked:kind=question")].concat();
+    let becomes_blocked = h.tab_with(done, &["/bin/sh", "-c", &script]);
+    h.wait_until("two reports", |ws| {
+        ws.pane_state(done) == Some(AgentPaneState::Done)
+            && ws.pane_state(becomes_blocked) == Some(AgentPaneState::Working)
+    });
+    assert!(h.ws.focus_pane(shell));
+    h.ws.set_window_focused(window, true);
+    h.ws.poll_events();
+
+    // Visit the sole Done pane; cycle stops once it clears.
+    assert!(h.ws.perform(Action::FirstAgent, shell).unwrap());
+    assert_eq!(h.ws.focused_pane(window), Some(done));
+    h.ws.poll_events();
+    assert!(!h.ws.perform(Action::FirstAgent, done).unwrap());
+
+    // Now the other pane becomes Blocked mid-cycle: next FirstAgent immediately jumps to it.
+    h.next_report(becomes_blocked, ProgramState::Blocked);
+    assert!(h.ws.perform(Action::FirstAgent, done).unwrap());
+    assert_eq!(h.ws.focused_pane(window), Some(becomes_blocked));
+
+    // Closing the previously visited pane and polling does not break anything.
+    h.ws.close_pane(done);
+    h.ws.poll_events();
+    assert!(!h.ws.perform(Action::FirstAgent, becomes_blocked).unwrap());
+}
+
+/// Reset hooks: mouse press, paste, window blur, and focus_pane reset the cycle to the top.
+#[test]
+fn first_agent_cycle_resets_on_external_interruptions() {
+    let mut h = Harness::new(|config| config.sidebar.agents_sort = AgentsSort::Priority);
+    let window = h.ws.open_window(None).unwrap();
+    h.ws.set_window_focused(window, true);
+    let shell = h.ws.focused_pane(window).unwrap();
+    let b1 = h.tab_printing(shell, "7501;state=blocked");
+    let b2 = h.tab_printing(b1, "7501;state=blocked");
+    let b3 = h.tab_printing(b2, "7501;state=blocked");
+    h.wait_until("three blocked panes", |ws| {
+        [b1, b2, b3]
+            .iter()
+            .all(|&p| ws.pane_state(p) == Some(AgentPaneState::Blocked))
+    });
+    let order = h.rows(window);
+    assert_eq!(order.len(), 3);
+    let (first, second, third) = (order[0], order[1], order[2]);
+
+    // Mouse press resets cycle (without reset, next after second would be third).
+    assert!(h.ws.focus_pane(shell));
+    assert!(h.ws.perform(Action::FirstAgent, shell).unwrap());
+    assert_eq!(h.ws.focused_pane(window), Some(first));
+    assert!(h.ws.perform(Action::FirstAgent, first).unwrap());
+    assert_eq!(h.ws.focused_pane(window), Some(second));
+    h.ws.mouse(
+        second,
+        &pytty_core::MouseEvent {
+            action: pytty_core::MouseAction::Press,
+            button: Some(pytty_core::MouseButton::Left),
+            mods: Mods::empty(),
+            x: 5.0,
+            y: 5.0,
+        },
+    )
+    .unwrap();
+    assert!(h.ws.perform(Action::FirstAgent, second).unwrap());
+    assert_eq!(
+        h.ws.focused_pane(window),
+        Some(first),
+        "mouse press reset cycle"
+    );
+
+    // Without reset, continuing from first after starting on second visits third.
+    assert!(h.ws.perform(Action::FirstAgent, first).unwrap());
+    assert_eq!(h.ws.focused_pane(window), Some(third));
+
+    // Paste resets cycle back to first.
+    h.ws.paste(third, "hi").unwrap();
+    assert!(h.ws.perform(Action::FirstAgent, third).unwrap());
+    assert_eq!(h.ws.focused_pane(window), Some(first), "paste reset cycle");
+
+    // Window blur resets cycle back to first.
+    assert!(h.ws.focus_pane(shell));
+    assert!(h.ws.perform(Action::FirstAgent, shell).unwrap());
+    assert_eq!(h.ws.focused_pane(window), Some(first));
+    assert!(h.ws.perform(Action::FirstAgent, first).unwrap());
+    assert_eq!(h.ws.focused_pane(window), Some(second));
+    h.ws.set_window_focused(window, false);
+    h.ws.set_window_focused(window, true);
+    assert!(h.ws.perform(Action::FirstAgent, second).unwrap());
+    assert_eq!(h.ws.focused_pane(window), Some(first), "blur reset cycle");
+}
+
+/// Cycling with `FirstAgent` keeps the priority list order stable: `Blocked`, `Error`, and
+/// `Working` rows do not jump to row 0, and a `Done` row whose result is seen stays in its
+/// original `Done` slot (below `Blocked`/`Error`, above older `Done` and `Working`).
+#[test]
+fn first_agent_cycle_keeps_priority_order_stable() {
+    let mut h = Harness::new(|config| {
+        config.sidebar.agents_sort = AgentsSort::Priority;
+        config.sidebar.agent_programs.push("sh".into());
+    });
+    let window = h.ws.open_window(None).unwrap();
+    let quiet = h.ws.focused_pane(window).unwrap();
+    h.ws.set_window_focused(window, false);
+
+    let working = h.tab_printing(quiet, "7501;state=working");
+    let osc = |state: &str| format!("printf '\\033]7501;state={state}\\033\\\\'; read x; ");
+    let done_script = [osc("working"), osc("done"), osc("working")].concat();
+    let d1 = h.tab_with(working, &["/bin/sh", "-c", &done_script]);
+    let d2 = h.tab_with(d1, &["/bin/sh", "-c", &done_script]);
+    let b1 = h.tab_printing(d2, "7501;state=blocked");
+    let b2 = h.tab_printing(b1, "7501;state=blocked");
+    h.wait_until("initial reports", |ws| {
+        [working, d1, d2].iter().all(|&p| {
+            ws.agent_pane(p)
+                .is_some_and(|a| a.name == "sh" && a.state == AgentPaneState::Working)
+        }) && [b1, b2]
+            .iter()
+            .all(|&p| ws.pane_state(p) == Some(AgentPaneState::Blocked))
+    });
+    h.next_report(d1, ProgramState::Done);
+    h.next_report(d2, ProgramState::Done);
+    assert!(h.ws.focus_pane(quiet));
+    h.ws.set_window_focused(window, true);
+    h.ws.poll_events();
+
+    let initial: Vec<_> = h.rows(window)[..5].to_vec();
+    let [first_b, second_b] = [initial[0], initial[1]];
+    assert!(
+        [b1, b2].contains(&first_b) && [b1, b2].contains(&second_b) && first_b != second_b,
+        "two blocked panes come first: {initial:?}"
+    );
+    assert_eq!(initial[2..5], [d2, d1, working]);
+
+    // Cycling between the two Blocked panes moves focus without swapping rows.
+    assert!(h.ws.perform(Action::FirstAgent, quiet).unwrap());
+    assert_eq!(h.ws.focused_pane(window), Some(first_b));
+    assert_eq!(
+        h.rows(window)[..5],
+        initial,
+        "focusing first blocked keeps order"
+    );
+
+    assert!(h.ws.perform(Action::FirstAgent, first_b).unwrap());
+    assert_eq!(h.ws.focused_pane(window), Some(second_b));
+    assert_eq!(
+        h.rows(window)[..5],
+        initial,
+        "focusing second blocked keeps order"
+    );
+
+    // Next press visits d2 (Done -> Idle): it holds its Done slot below Blocked and above d1.
+    assert!(h.ws.perform(Action::FirstAgent, second_b).unwrap());
+    assert_eq!(h.ws.focused_pane(window), Some(d2));
+    h.wait_until("d2 result seen", |ws| {
+        ws.pane_state(d2) == Some(AgentPaneState::Idle)
+    });
+    assert_eq!(
+        h.rows(window)[..5],
+        initial,
+        "seen Done pane holds its Done slot without jumping above Blocked"
+    );
+
+    // Next press visits d1 (Done -> Idle): d2 is released to Idle (below working), d1 holds.
+    assert!(h.ws.perform(Action::FirstAgent, d2).unwrap());
+    assert_eq!(h.ws.focused_pane(window), Some(d1));
+    h.wait_until("d1 result seen", |ws| {
+        ws.pane_state(d1) == Some(AgentPaneState::Idle)
+    });
+    assert_eq!(
+        h.rows(window)[..4],
+        [first_b, second_b, d1, working],
+        "d2 dropped to Idle while d1 holds below Blocked"
+    );
+
+    // Wrapping back to first_b releases d1 too without reordering the Blocked rows.
+    assert!(h.ws.perform(Action::FirstAgent, d1).unwrap());
+    assert_eq!(h.ws.focused_pane(window), Some(first_b));
+    assert_eq!(
+        h.rows(window)[..3],
+        [first_b, second_b, working],
+        "wrapping back to Blocked releases d1 and keeps Blocked order"
+    );
+}
+
+/// Fallback cycling when no pane needs attention keeps the priority list order stable, and a
+/// pane that finishes in focus stays below any `Blocked` pane instead of jumping to row 0.
+#[test]
+fn fallback_cycle_keeps_order_and_in_focus_done_stays_below_blocked() {
+    let mut h = Harness::new(|config| {
+        config.sidebar.agents_sort = AgentsSort::Priority;
+        config.sidebar.agent_programs.push("sh".into());
+    });
+    let window = h.ws.open_window(None).unwrap();
+    let quiet = h.ws.focused_pane(window).unwrap();
+    h.ws.set_window_focused(window, true);
+    let w1 = h.tab_printing(quiet, "7501;state=working");
+    h.wait_for_report(w1, ProgramState::Working);
+    let osc = |state: &str| format!("printf '\\033]7501;state={state}\\033\\\\'; read x; ");
+    let script = [osc("working"), osc("done")].concat();
+    let w2 = h.tab_with(w1, &["/bin/sh", "-c", &script]);
+    h.wait_for_report(w2, ProgramState::Working);
+    assert_eq!(h.rows(window)[..2], [w2, w1], "the newest work first");
+
+    // Fallback cycling between Working panes does not shuffle rows.
+    assert!(h.ws.focus_pane(quiet));
+    assert!(h.ws.perform(Action::FirstAgent, quiet).unwrap());
+    assert_eq!(h.ws.focused_pane(window), Some(w2));
+    assert_eq!(h.rows(window)[..2], [w2, w1], "first working keeps order");
+    assert!(h.ws.perform(Action::FirstAgent, w2).unwrap());
+    assert_eq!(h.ws.focused_pane(window), Some(w1));
+    assert_eq!(h.rows(window)[..2], [w2, w1], "second working keeps order");
+
+    // Add a Blocked pane, return focus to w2, and let w2 finish in view.
+    let blocked = h.tab_printing(w2, "7501;state=blocked");
+    h.wait_until("blocked pane", |ws| {
+        ws.pane_state(blocked) == Some(AgentPaneState::Blocked)
+    });
+    assert!(h.ws.focus_pane(w2));
+    h.ws.session(w2).unwrap().write(b"\n");
+    h.wait_until("w2 finished in view", |ws| {
+        ws.pane_state(w2) == Some(AgentPaneState::Idle)
+    });
+    assert_eq!(
+        h.rows(window)[..3],
+        [blocked, w2, w1],
+        "in-focus finished pane stays below Blocked and above Working"
+    );
 }
