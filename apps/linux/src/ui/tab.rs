@@ -39,6 +39,8 @@ mod imp {
         pub rects: RefCell<Option<LayoutRects>>,
         /// The window's find panel and the pane it searches (`set_find_panel`).
         pub find: RefCell<Option<(PaneId, gtk::Widget)>>,
+        /// The split tree of the last sync, with the split ratios.
+        pub nodes: RefCell<Vec<LayoutNode>>,
         pub title_bars: Cell<Option<bool>>,
         pub last_multi: Cell<bool>,
         /// Last applied tab indicator mark and attention state.
@@ -391,12 +393,10 @@ impl TabContent {
             }
         }
 
-        let mut dividers_changed = false;
         imp.dividers.borrow_mut().retain(|d| {
             let keep = splits.iter().any(|(id, _)| *id == d.split());
             if !keep {
                 d.detach();
-                dividers_changed = true;
             }
             keep
         });
@@ -413,7 +413,6 @@ impl TabContent {
                         .copied()
                 });
                 imp.dividers.borrow_mut().push(divider);
-                dividers_changed = true;
             }
         }
         // The find panel stays above new dividers.
@@ -421,6 +420,10 @@ impl TabContent {
             panel.insert_before(self, None::<&gtk::Widget>);
         }
 
+        let nodes_changed = *imp.nodes.borrow() != own;
+        if nodes_changed {
+            imp.nodes.replace(own.to_vec());
+        }
         let focus_changed = imp.focused.replace(Some(tab.focused)) != Some(tab.focused);
         let title_bars_changed =
             imp.title_bars.replace(Some(tab.title_bars)) != Some(tab.title_bars);
@@ -440,7 +443,7 @@ impl TabContent {
             }
         }
         if changed
-            || dividers_changed
+            || nodes_changed
             || focus_changed
             || title_bars_changed
             || multi_changed
