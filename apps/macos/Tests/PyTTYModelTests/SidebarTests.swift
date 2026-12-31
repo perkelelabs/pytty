@@ -93,6 +93,8 @@ import Testing
     #expect(sidebarTierDividerIndex(isPriority: true, attention: [false]) == nil)
     // Heading rows (`nil`) never trigger a divider.
     #expect(sidebarTierDividerIndex(isPriority: true, attention: [true, nil, false]) == nil)
+    // A held Idle row between Blocked and Done keeps one divider after the last attention row.
+    #expect(sidebarTierDividerIndex(isPriority: true, attention: [true, false, true, false]) == 3)
 }
 
 @Test func compactRowWidthsYieldAndEllipsizeInNarrowSidebar() {

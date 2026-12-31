@@ -402,8 +402,12 @@ fn agent_places(p: &SidebarParams<'_>, width: f32, row: f32) -> (Vec<AgentPlace>
 /// Whether the line between the agents that need the user and the others goes above each row
 /// of the priority order, from whether each row needs the user.
 pub fn tiers(attention: &[bool]) -> Vec<bool> {
-    let above = |i: usize| i > 0 && attention[i - 1] && !attention[i];
-    (0..attention.len()).map(above).collect()
+    let divider = attention
+        .iter()
+        .rposition(|&a| a)
+        .map(|i| i + 1)
+        .filter(|&i| i < attention.len());
+    (0..attention.len()).map(|i| divider == Some(i)).collect()
 }
 
 /// The columns of a row: the state symbol (two cells of the font), the text, and a word of
@@ -632,6 +636,10 @@ mod tests {
         assert_eq!(
             tiers(&[true, true, false, false]),
             [false, false, true, false]
+        );
+        assert_eq!(
+            tiers(&[true, false, true, false]),
+            [false, false, false, true]
         );
         assert_eq!(tiers(&[false, false]), [false, false]);
         assert!(tiers(&[]).is_empty());

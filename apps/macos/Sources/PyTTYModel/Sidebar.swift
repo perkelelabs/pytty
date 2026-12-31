@@ -133,12 +133,9 @@ public struct SidebarAnnouncer<Selection: Equatable> {
 /// order, and never adjacent to a heading row (`nil`).
 public func sidebarTierDividerIndex(isPriority: Bool, attention: [Bool?]) -> Int? {
     guard isPriority, attention.count >= 2 else { return nil }
-    for i in 1..<attention.count {
-        if attention[i - 1] == true, attention[i] == false {
-            return i
-        }
-    }
-    return nil
+    guard let last = attention.lastIndex(of: true) else { return nil }
+    let next = last + 1
+    return next < attention.count && attention[next] == false ? next : nil
 }
 
 /// Splits `available` points between a leading label (`leadingNatural`) and a trailing label

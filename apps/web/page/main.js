@@ -286,13 +286,24 @@ function drawSidebar() {
     : el("button", { title: "New Space", ariaLabel: "New Space", tabIndex: -1, onclick: () => { run("new_space"); focusInput(); } }, "+")),
     el("div.list.spaces", { "data-list": "spaces" }, spaces), el("div.rule"));
   const priority = S.sort === "priority";
+  let tierAt = -1;
+  if (priority) {
+    let lastUrgent = -1;
+    for (let i = S.agents.length - 1; i >= 0; i--) {
+      if (S.agents[i].heading === undefined && S.agents[i].urgent) { lastUrgent = i; break; }
+    }
+    if (lastUrgent >= 0 && lastUrgent + 1 < S.agents.length
+        && S.agents[lastUrgent + 1].heading === undefined && !S.agents[lastUrgent + 1].urgent) {
+      tierAt = lastUrgent + 1;
+    }
+  }
   const agents = [];
   S.agents.forEach((agent, index) => {
     if (agent.heading !== undefined) {
       agents.push(el("div.row.none", { onclick: () => agent.space && send("space", { space: agent.space }) }, agent.heading));
       return;
     }
-    if (priority && index > 0 && S.agents[index - 1].urgent && !agent.urgent) agents.push(el("div.tier"));
+    if (index === tierAt) agents.push(el("div.tier"));
     const state = S.look.states[agent.state].title;
     let texts;
     if (!priority) {

@@ -557,6 +557,13 @@ impl PyTTYApplication {
             ".pytty-composer-placeholder { margin: 10px 22px; opacity: 0.55; }\n",
             ".pytty-composer-footer { padding: 2px 10px 8px 10px; }\n",
             ".pytty-composer-hint { font-size: 0.85em; }\n",
+            // What an agent in a koppi asks for (ui/access.rs).
+            ".pytty-access { background-color: var(--popover-bg-color); color: var(--popover-fg-color); ",
+            "border-radius: 12px; margin: 12px; padding: 12px; ",
+            "box-shadow: 0 0 0 1px var(--accent-color), 0 3px 12px rgb(0 0 0 / 0.3); }\n",
+            ".pytty-access-command { background-color: color-mix(in srgb, currentColor 7%, transparent); ",
+            "border-radius: 6px; }\n",
+            ".pytty-access-command label { padding: 8px 10px; }\n",
             // Native conversation view (ui/read_view.rs). The root draws the only canvas: the page
             // is transparent. Sizes are in pt, because WebKitGTK scales the page with the text scale.
             ".pytty-read-root { background-color: var(--view-bg-color); color: var(--view-fg-color); }\n",
@@ -695,6 +702,7 @@ impl PyTTYApplication {
             }
         }
         super::palette::refresh_activity();
+        super::access::sync();
         // A new directory or repository name changes the name of a space with no layout
         // event, and the worker of the agents list finds a program with no event.
         for win in self.pytty_windows() {
@@ -1534,7 +1542,7 @@ impl PyTTYApplication {
 
     /// A desktop notification about `pane`. The core removes it when the pane comes into
     /// view or closes, and at quit (ADR 0002). A click on it shows the pane.
-    fn pane_notification(&self, pane: PaneId, title: &str, body: &str) {
+    pub fn pane_notification(&self, pane: PaneId, title: &str, body: &str) {
         let Some(id) = with_ws(|ws| ws.register_notification(pane)) else {
             return;
         };
@@ -1789,7 +1797,7 @@ impl PyTTYApplication {
             .copyright("© 2026 Perkele Labs")
             .version(pytty_version::VERSION)
             .license_type(gtk::License::Gpl20)
-            .comments("Pyjama TTY - a fast terminal with tabs, splits and a Quake visor.")
+            .comments("Pyjama TTY - a fast terminal with tabs, splits and a hotkey window.")
             .build();
         about.present(self.main_window().as_ref());
     }

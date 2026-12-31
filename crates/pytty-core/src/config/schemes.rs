@@ -761,8 +761,12 @@ mod tests {
         assert_eq!(theme.foreground, Rgb::new(0xdc, 0xdc, 0xdc));
         assert_eq!(theme.cursor, Some(Rgb::WHITE));
         assert_eq!(theme.cursor_text, Some(Rgb::BLACK));
-        assert_eq!(theme.selection_background, Some(Rgb::new(0xb3, 0xd7, 0xff)));
-        assert_eq!(theme.selection_foreground, Some(Rgb::BLACK));
+        assert_eq!(theme.selection_background, Some(Rgb::new(0x1f, 0x3a, 0x5c)));
+        assert_eq!(theme.selection_foreground, Some(Rgb::WHITE));
+        assert_eq!(theme.palette[1], Rgb::new(0xe8, 0x5d, 0x4a));
+        assert_eq!(theme.palette[4], Rgb::new(0x6e, 0xa4, 0xff));
+        assert!(theme.palette[4].contrast(theme.background) >= 4.5);
+        assert!(theme.palette[4].contrast(theme.selection_background.unwrap()) >= 4.5);
     }
 
     #[test]
@@ -776,10 +780,15 @@ mod tests {
         assert_eq!(theme.cursor_text, Some(Rgb::WHITE));
         assert_eq!(theme.selection_background, Some(Rgb::new(0xb3, 0xd7, 0xff)));
         assert_eq!(theme.selection_foreground, Some(Rgb::BLACK));
+        assert_eq!(theme.palette[1], Rgb::new(0xb4, 0x3c, 0x2a));
+        assert_eq!(theme.palette[4], Rgb::new(0x27, 0x44, 0xc7));
+        let mut expected_palette = Theme::default().palette[..16].to_vec();
+        expected_palette[1] = Rgb::new(0xb4, 0x3c, 0x2a);
+        expected_palette[4] = Rgb::new(0x27, 0x44, 0xc7);
         assert_eq!(
             theme.palette[..16],
-            Theme::default().palette[..16],
-            "PyTTY Dark and PyTTY Light share iTerm2's default ANSI palette"
+            expected_palette[..],
+            "PyTTY Light keeps iTerm2's default ANSI palette"
         );
     }
 

@@ -244,6 +244,7 @@ impl Workspace {
         spawn: &SpawnOptions,
     ) -> Result<Option<OpenedTab>> {
         self.end_key_sequence();
+        self.end_first_agent_cycle();
         if space.is_none() && self.perform_tmux(crate::Action::NewTab, pane) {
             return Ok(None);
         }
@@ -380,6 +381,7 @@ impl Workspace {
     /// Show `space` in its window (a click on its row). [`Workspace::activate_pane`] with
     /// [`Workspace::space_pane`] also brings the window to the front.
     pub fn select_space(&mut self, space: SpaceId) -> bool {
+        self.end_first_agent_cycle();
         let Some(window) = self.window_of_space(space) else {
             return false;
         };

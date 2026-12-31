@@ -9,7 +9,8 @@
 //!
 //! On the first two it slides in and out from its edge over `animation_ms` ([`Slide`]); with
 //! 0 it shows and hides at once. On GNOME the GNOME Shell extension (`gnome_extension`)
-//! places the window, and with 0 it turns GNOME's own animation off for it.
+//! places the window and always skips GNOME's open and close animations so show and hide are
+//! always instant.
 //! [`Desktop::note`] gives the preferences one sentence for each option that has no effect
 //! here, and one for the row "Restored windows". The window has no title bar on each
 //! desktop: it is a panel, not a document window.
@@ -82,10 +83,11 @@ impl Desktop {
     /// `[hotkey]` are short, so that the value of a drop-down row stays in view beside them.
     pub fn note(self, key: &str, extension: bool) -> Option<&'static str> {
         use Desktop::*;
-        // The extension places the windows. It does not slide the hotkey window: GNOME
-        // animates it, and with Off (0) the extension turns GNOME's animation off for it.
+        // The extension places the windows and always skips GNOME's open and close
+        // animations for the hotkey window, so animation_ms has no effect on GNOME.
         if extension && self.uses_extension() {
-            return (key == "hotkey.animation_ms").then_some("GNOME animates it unless it is Off.");
+            return (key == "hotkey.animation_ms")
+                .then_some("No effect on GNOME: always instant show and hide.");
         }
         Some(match (self, key) {
             (Gnome, "hotkey.position") => "GNOME chooses the place; this sets the shape.",
@@ -1248,8 +1250,8 @@ mod tests {
             noted(Desktop::LayerShell),
             ["hotkey.screen", "hotkey.all_workspaces"]
         );
-        // With the GNOME Shell extension every option works on GNOME; the animation is
-        // GNOME's, unless it is Off. The extension changes nothing elsewhere.
+        // With the GNOME Shell extension every option works on GNOME except animation_ms:
+        // show and hide are always instant. The extension changes nothing elsewhere.
         let with_extension: Vec<&str> = keys
             .into_iter()
             .filter(|key| Desktop::Gnome.note(key, true).is_some())
@@ -1257,7 +1259,7 @@ mod tests {
         assert_eq!(with_extension, ["hotkey.animation_ms"]);
         assert_eq!(
             Desktop::Gnome.note("hotkey.animation_ms", true),
-            Some("GNOME animates it unless it is Off.")
+            Some("No effect on GNOME: always instant show and hide.")
         );
         assert_eq!(
             Desktop::LayerShell.note("hotkey.screen", true),
