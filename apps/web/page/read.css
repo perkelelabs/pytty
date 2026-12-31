@@ -27,7 +27,10 @@
 .read .waiting { display: flex; flex-direction: column; align-items: flex-end; }
 .read .waiting .me { opacity: .65; }
 .read .waiting .send-now { min-height: 32px; padding: 0 14px; border-radius: 16px; font-size: 13.5px; font-weight: 600;
-  background: color-mix(in srgb, var(--accent, #3584e4) 20%, transparent); color: var(--read-link); margin: -6px 0 8px; }
+  background: color-mix(in srgb, var(--accent, #3584e4) 20%, transparent); color: var(--read-link); margin: -6px 0 8px;
+  display: inline-flex; align-items: center; gap: 8px; transition: transform .1s, opacity .1s; }
+.read .waiting .send-now:active { transform: scale(.95); opacity: .7; }
+.read .waiting .send-now:disabled { opacity: .8; }
 .read .thinking { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; margin: 6px 0 4px; padding: 8px 13px;
   border-radius: 16px 16px 16px 4px; background: var(--read-box); color: var(--read-soft); font-size: 14px; line-height: 1.3;
   font-variant-numeric: tabular-nums; }

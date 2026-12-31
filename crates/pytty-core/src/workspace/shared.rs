@@ -225,12 +225,14 @@ impl Workspace {
         };
         let found = &self.shared.found;
         let mut peers = config.peers.clone();
-        peers.extend(found.peers.iter().cloned());
         peers.retain(|peer| !peer.trim().is_empty());
+        let mut others = found.peers.clone();
+        others.retain(|peer| !peer.trim().is_empty());
         let settings = Settings {
             name: own_name(&self.config, found.name.as_deref()),
             owner: config.owner.trim().to_owned(),
             peers,
+            found: others,
             address: found.address.clone(),
             movers: (self.config.hosts.iter())
                 .filter(|host| host.move_command.as_ref().is_some_and(|c| !c.is_empty()))

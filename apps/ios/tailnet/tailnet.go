@@ -252,12 +252,22 @@ func tailnet_set_name(name *C.text) {
 
 //export tailnet_wake
 func tailnet_wake(sleptLong C.int) {
+	var old []func()
 	if sleptLong != 0 {
-		// The other side gave them up. Nothing else tells that before a long timeout.
-		endConns()
+		// The other side gave them up, or waits long before it sends again. Nothing else tells that
+		// before a long timeout. Those that start from now on stay.
+		old = openEnds()
 	}
 	proxy.reopen()
-	rebind()
+	with(func(context.Context) error {
+		// First: the core connects again at once, and iOS can have ended the socket below. A lost
+		// first packet costs a second.
+		rebindNow()
+		for _, end := range old {
+			end()
+		}
+		return nil
+	})
 }
 
 //export tailnet_network
@@ -268,12 +278,16 @@ func tailnet_network(name *C.text) {
 
 func rebind() {
 	with(func(context.Context) error {
-		server.Sys().NetMon.Get().InjectEvent()
-		magic := server.Sys().MagicSock.Get()
-		magic.Rebind()
-		magic.ReSTUN("wake")
+		rebindNow()
 		return nil
 	})
+}
+
+func rebindNow() {
+	server.Sys().NetMon.Get().InjectEvent()
+	magic := server.Sys().MagicSock.Get()
+	magic.Rebind()
+	magic.ReSTUN("wake")
 }
 
 //export tailnet_dial
@@ -334,11 +348,19 @@ func joined(ctx context.Context) error {
 // openConns has a pointer to the function that ends each connection of bridge.
 var openConns sync.Map
 
-func endConns() {
+// openEnds gives the functions that end the connections that are open now.
+func openEnds() (ends []func()) {
 	openConns.Range(func(end, _ any) bool {
-		(*end.(*func()))()
+		ends = append(ends, *end.(*func()))
 		return true
 	})
+	return ends
+}
+
+func endConns() {
+	for _, end := range openEnds() {
+		end()
+	}
 }
 
 // bridge gives the C side a socket for conn. The end of one side ends the other.

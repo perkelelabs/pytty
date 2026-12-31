@@ -409,6 +409,21 @@ fn a_file_to_the_machine() {
     );
 }
 
+#[test]
+fn a_command_on_the_machine() {
+    let Some(machine) = Machine::start() else {
+        return;
+    };
+    let conn = machine.connect();
+    let script = "printf 'a\\tb  c\\n'; echo why >&2; exit 3";
+    let (status, output) = conn.run(&["sh", "-c", script]).unwrap();
+    assert_eq!((status, &*output), (3, "a\tb  c\nwhy"));
+    let long = conn.run(&["seq", "20000"]).unwrap().1;
+    assert_eq!(long.lines().last(), Some("20000"));
+    assert_eq!(conn.run(&["no-such-program"]).unwrap().0, 127);
+    assert!(conn.sessions().unwrap().is_empty(), "nothing stays there");
+}
+
 /// The longest wait for the echo of a line while downloads fill a network of 2 MB/s.
 #[test]
 fn typing_goes_on_during_downloads() {
