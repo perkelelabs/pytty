@@ -5070,11 +5070,8 @@ impl Workspace {
                 // The shell there reports it; the files and processes of this computer do not
                 // tell anything about it. A program does not start in a directory that is gone,
                 // but `shell_integration::prepare_remote` lets a shell do so.
-                // On Windows the command of the config does not go there (below).
-                let shell = self.platform == Platform::Windows
-                    || crate::shell_integration::integrates_remote_command(&config.command);
-                let keeps_cwd =
-                    spawn.command.is_none() && self.config.shell_integration.enabled && shell;
+                let keeps_cwd = self.config.shell_integration.enabled
+                    && keeps_remote_cwd(self.platform, spawn, &config.command);
                 return sess.cwd().filter(|_| keeps_cwd).map(|cwd| cwd.path);
             }
             sess.working_directory()
@@ -5936,6 +5933,16 @@ fn integrates_shell(platform: Platform, host: Option<&str>) -> bool {
     host.is_none_or(|host| host == "local" && platform != Platform::Windows)
 }
 
+/// Whether a new pane on another machine starts in the directory of the current pane: only a
+/// shell that `shell_integration::prepare_remote` starts goes on when that directory is gone.
+/// `command` is that of the config. From Windows it does not go to the other machine, and the
+/// login shell starts there.
+fn keeps_remote_cwd(platform: Platform, spawn: &SpawnOptions, command: &[String]) -> bool {
+    spawn.command.is_none()
+        && (platform == Platform::Windows
+            || crate::shell_integration::integrates_remote_command(command))
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -6019,6 +6026,31 @@ mod tests {
         }
         assert!(integrates_shell(Platform::Windows, None));
         assert!(!integrates_shell(Platform::Windows, Some("server")));
+    }
+
+    #[test]
+    fn only_a_shell_with_integration_keeps_the_directory_on_another_machine() {
+        let keeps = |platform, spawn: &SpawnOptions, command: &[&str]| {
+            let command: Vec<String> = command.iter().map(|&arg| arg.to_owned()).collect();
+            keeps_remote_cwd(platform, spawn, &command)
+        };
+        let shell = SpawnOptions::default();
+        let program = SpawnOptions {
+            command: Some(vec!["zsh".into()]),
+            ..SpawnOptions::default()
+        };
+        for platform in [Platform::MacOs, Platform::Linux] {
+            for command in [&[][..], &["zsh"], &["/usr/bin/bash", "-l"]] {
+                assert!(keeps(platform, &shell, command), "{command:?}");
+            }
+            for command in [&["fish"][..], &["htop"], &["bash", "-c", "make"]] {
+                assert!(!keeps(platform, &shell, command), "{command:?}");
+            }
+            assert!(!keeps(platform, &program, &[]), "a command of the user");
+        }
+        // The command of the config stays on this computer.
+        assert!(keeps(Platform::Windows, &shell, &["pwsh", "-NoLogo"]));
+        assert!(!keeps(Platform::Windows, &program, &[]));
     }
 
     #[test]
