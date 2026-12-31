@@ -636,6 +636,8 @@ machine knows its login shell. There `/bin/sh` runs `shell_integration/remote.sh
 (`shell_integration::prepare_remote`): the scripts come in the environment, are written once to
 `~/.local/state/pytty/shell-integration/<hash>`, and zsh or bash 4.4+ starts with them. Another
 shell, or a state directory that cannot be written, gives the shell without the integration.
+A machine with Windows has no `/bin/sh`: it answers that the program does not start, and pytty
+starts the shell of that machine without the integration.
 
 The scripts emit `OSC 133;A` before and `133;B` after the prompt (zero-width, added after
 themes such as powerlevel10k and starship build theirs), `133;P;k=r` before a right prompt

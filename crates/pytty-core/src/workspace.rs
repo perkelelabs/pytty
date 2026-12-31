@@ -5209,9 +5209,41 @@ impl Workspace {
             config.tyttyy.as_ref().map(|conn| conn.host()),
         ) {
             self.config.prepare_shell_integration(&mut config);
-        } else {
-            self.config.prepare_remote_shell_integration(&mut config);
+            return Self::start_prepared(config, wakeup, start);
         }
+        let plain = config.clone();
+        if !self.config.prepare_remote_shell_integration(&mut config) {
+            return Self::start_prepared(config, wakeup, start);
+        }
+        Self::start_remote(config, plain, wakeup, start)
+    }
+
+    /// Start `prepared` on another machine. A machine with Windows has no `/bin/sh` for
+    /// `shell_integration::prepare_remote`: when the machine answers that this does not start,
+    /// `plain` starts there, without the integration. Not after another error: the session can
+    /// be there then.
+    fn start_remote(
+        prepared: crate::session::SessionConfig,
+        mut plain: crate::session::SessionConfig,
+        wakeup: crate::session::Wakeup,
+        start: PaneStart<'_>,
+    ) -> Result<Session> {
+        match Self::start_prepared(prepared, wakeup.clone(), start) {
+            Err(Error::Spawn(err)) if pytty_pty::tyttyy::NotStarted::is_in(&err) => {
+                log::info!("no shell integration on the other machine: {err}");
+                // It can be gone, and only the script goes on without it.
+                plain.cwd = None;
+                Self::start_prepared(plain, wakeup, start)
+            }
+            result => result,
+        }
+    }
+
+    fn start_prepared(
+        config: crate::session::SessionConfig,
+        wakeup: crate::session::Wakeup,
+        start: PaneStart<'_>,
+    ) -> Result<Session> {
         match start {
             PaneStart::Fresh | PaneStart::AttachLater | PaneStart::AttachTyttyy(_, None) => {
                 Session::spawn(config, wakeup)

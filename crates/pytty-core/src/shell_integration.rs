@@ -290,10 +290,8 @@ fn known_features(features: &[String]) -> String {
 
 impl crate::config::Config {
     /// [`prepare_remote`] for a new session, when `[shell_integration] enabled`.
-    pub(crate) fn prepare_remote_shell_integration(&self, session: &mut SessionConfig) {
-        if self.shell_integration.enabled {
-            prepare_remote(&self.shell_integration.features, session);
-        }
+    pub(crate) fn prepare_remote_shell_integration(&self, session: &mut SessionConfig) -> bool {
+        self.shell_integration.enabled && prepare_remote(&self.shell_integration.features, session)
     }
 
     /// Rewrite a new session's command and environment for automatic shell integration,
