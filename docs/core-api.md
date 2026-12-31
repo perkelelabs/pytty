@@ -631,6 +631,14 @@ session_config)` right before each session starts; with `[shell_integration] ena
 | nushell | `nu --execute 'source ...'` after the user's config; turns on nushell's own OSC 133/7/2 and adds the host |
 | PowerShell | `-NoExit -Command ". '...'"` after the profile; wraps `prompt` and `PSConsoleHostReadLine` |
 
+A session on another machine (`tyttyy` with a host) has none of these files, and only that
+machine knows its login shell. There `/bin/sh` runs `shell_integration/remote.sh`
+(`shell_integration::prepare_remote`): the scripts come in the environment, are written once to
+`~/.local/state/pytty/shell-integration/<hash>`, and zsh or bash 4.4+ starts with them. Another
+shell, or a state directory that cannot be written, gives the shell without the integration.
+A machine with Windows has no `/bin/sh`: it answers that the program does not start, and pytty
+starts the shell of that machine without the integration.
+
 The scripts emit `OSC 133;A` before and `133;B` after the prompt (zero-width, added after
 themes such as powerlevel10k and starship build theirs), `133;P;k=r` before a right prompt
 (zsh `RPROMPT`, nushell `PROMPT_COMMAND_RIGHT`, fish before 4; fish 4 strips it), so command
@@ -639,7 +647,8 @@ as fish 4 does, so a prompt redrawn on Enter, such as powerlevel10k's transient 
 not hide the command line),
 `133;D;<exit>` when it ends (only after a `C`, so an empty Enter reports nothing), OSC 7
 `file://host/path`, OSC 1337 `CurrentDir` and `RemoteHost=user@host` at every prompt, and
-OSC 2 titles (the directory at the prompt, the command while it runs), each per
+OSC 2 titles (the directory at the prompt, the command while it runs, in zsh the command of
+the resumed job for `fg` and `%1`), each per
 `[shell_integration] features` (`marks`, `cwd`, `host`, `title`). They are compiled in and
 written once per process to `<state dir>/shell-integration/<content hash>/` (private to the
 user). Programs and shells given a script or `-c` (and so `tmux -CC`) are never touched.
@@ -867,8 +876,8 @@ ws.servers_revision() -> u64             // changes when the rows can change
 - `ServerPick::Session { host, id }` goes to the pane that shows the session, else opens it in a
   new tab, and takes the writer role when another client has it. `ServerPick::NewSession(host)`
   starts the login shell there. `ServerPick::Nothing` is a row that only tells something.
-- On Windows a session of a server gets no command, directory or shell integration of the local
-  config: they are for this machine. `ssh` runs with `BatchMode=yes`, because the app has no
+- On Windows a session of a server gets no command or directory of the local config: they are
+  for this machine. `ssh` runs with `BatchMode=yes`, because the app has no
   terminal for its questions; the end of its error output is the reason of a failure.
 - `close_windows` of the last window is a quit while it shows a session of a server that quitting
   keeps (`[restore] processes`).
@@ -932,9 +941,10 @@ ws.agent_panes_revision() -> u64   // changes when the list can change
   `"all"`. With the order `spaces` (default) it is
   window by window, the spaces of a window in their order, the tabs of a space in the
   order of the tab bar, the panes of a tab in layout order, and the pinned panes of a
-  window after its tabs. `priority` orders by state first. In `Blocked`, `Error` and
-  `Done` the pane that came to the state last is first; the other states keep the order
-  of `spaces`. The ages are not saved: after a restart the panes start in tab order. A
+  window after its tabs. `priority` orders by state first, and in each state the pane
+  whose work began or ended last is first. A result that the user saw keeps the time of its
+  end. `session.toml` keeps the times (`agent_since`, with `agent_state`), so the order is the
+  same after a restart; panes with no known time come last, in the order of `spaces`. A
   `Done` pane whose result was just seen via `first_agent`, or whose program finished while
   the pane had the focus, keeps its `Done` sort key in the `priority` list (staying below
   `Blocked` and `Error` and above `Working`) until its program starts new work, enters

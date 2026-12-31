@@ -489,8 +489,10 @@ not changed. With it:
 
 It never changes how your prompt looks (powerlevel10k, starship and similar keep working).
 Programs you run directly and shells started with a script or `-c` are left alone, and so
-is macOS's built-in bash 3.2 (install a newer bash, or use zsh). Shells on
-[other machines](#machines) do not get it: its files are on this computer. Turn it off with
+is macOS's built-in bash 3.2 (install a newer bash, or use zsh). On
+[other machines](#machines) zsh and bash get it too: pytty sends its scripts when a session
+starts and writes them there to `~/.local/state/pytty/shell-integration`. Other shells there
+start without it. Turn it off with
 `shell_integration.enabled = false`, or pick parts with `shell_integration.features`.
 
 ## Links and semantic history
@@ -774,8 +776,9 @@ Idle, or Unknown when the program reports no state. The symbols are `×` (Needs 
 blue-grey) and `·` (Unknown, dim), and the first line of a row that needs you (Needs you,
 Failed, Finished) is bold. **Order of agents** (`agents_sort`) puts the list in the order of
 the windows, spaces and tabs (Grouped, `spaces`, the default) or puts the panes that need
-you first (Priority, `priority`): Needs you, then Failed, then Finished, and in each of these
-the newest first. A finished pane leaves the top when you look at it. But when you go to a
+you first (Priority, `priority`): Needs you, then Failed, Finished, Working and Idle, and in each
+of these the one whose work began or ended last. A finished pane leaves the top when you look
+at it: then its place among the idle ones is by the time when it finished. But when you go to a
 finished pane with First Agent by Priority, or when the agent finishes while you are in its
 pane, it keeps its Finished position (below Needs you and Failed, above Working) until you
 send something and the agent starts to work, or until you go to another pane. Cycling
