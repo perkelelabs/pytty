@@ -168,7 +168,7 @@ check_manage_profiles() {
   drive ui press 0                       # General > Default profile: Manage Profiles…
   settings_run general
   grep -q '^profiles: home, work' "$tmp/last-options.txt" || fail "B11: Manage Profiles… of General did not select the Profiles tab: $(head -3 "$tmp/last-options.txt")"
-  drive ui press 8                       # Hotkey Window > Profile: Manage Profiles… (after the 2 recorders and 3 steppers)
+  drive ui press 3                       # Hotkey Window > Profile: Manage Profiles… (after the recorder and the stepper)
   settings_run hotkey
   grep -q '^profiles: home, work' "$tmp/last-options.txt" || fail "B11: Manage Profiles… of Hotkey Window did not select the Profiles tab: $(head -3 "$tmp/last-options.txt")"
   "$here/smoke.sh" - <<STEPS
