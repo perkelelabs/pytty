@@ -413,6 +413,7 @@ export class View {
 
   statusNews({ work, limits, question, tail, waits, stream }) {
     this.work = work;
+    this.waits = waits;
     if (limits.length) this.limits = limits;
     clearTimeout(this.streamHoldTimer);
     this.streamHoldTimer = null;
@@ -439,6 +440,9 @@ export class View {
     this.drawStream();
     this.drawThinking();
   }
+
+  /** The agent shows something that takes the next Enter as its answer. */
+  get isAsking() { return !!this.waits || this.live.childElementCount > 0; }
 
   showsLog() { return this.state === "log" || this.state === "empty"; }
 

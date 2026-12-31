@@ -56,6 +56,8 @@ window.pyttyRead = {
   message: (message) => view?.message(message),
   sent: (text) => view?.sent(text),
   hurry: () => view?.hurry(),
+  /** A command from a menu of the app, which would answer an open question: the app sends it if not. */
+  command: (text) => send(view?.isAsking ? "asks" : "command", { text }),
 };
 document.addEventListener("click", (event) => {
   const link = event.target.closest("a");

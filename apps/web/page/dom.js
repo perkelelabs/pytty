@@ -35,9 +35,9 @@ export function closeMenu() {
 
 /**
  * A menu at a place of the window. An item is `"-"` (a line), `{ label }` (a heading) or
- * `{ title, keys, on, checked, run }`.
+ * `{ title, keys, on, checked, run }`. With `up` the menu ends at `y`.
  */
-export function menu(items, x, y, right = false) {
+export function menu(items, x, y, right = false, up = false) {
   closeMenu();
   const box = el("div.menu", { role: "menu" });
   for (const item of items) {
@@ -58,6 +58,7 @@ export function menu(items, x, y, right = false) {
   document.body.append(box);
   const size = box.getBoundingClientRect();
   if (right) x -= size.width;
+  if (up) y -= size.height;
   box.style.left = `${Math.max(8, Math.min(x, innerWidth - size.width - 8))}px`;
   box.style.top = `${Math.max(8, Math.min(y, innerHeight - size.height - 8))}px`;
   openMenu = box;
