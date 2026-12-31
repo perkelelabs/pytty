@@ -1442,7 +1442,7 @@ extension Core {
     }
 
     /// The sidebar's vertical divider share in parts of 1000 (100–900), or nil for the default
-    /// place below the last space row plus 5 empty rows.
+    /// place (`SidebarSplitLayout.defaultShare`).
     func sidebarSplit(_ window: UInt64) -> UInt32? {
         let share = pytty_app_sidebar_split(handle, window)
         return share == 0 ? nil : share

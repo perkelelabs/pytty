@@ -251,9 +251,8 @@ config. The Swift side mirrors it and does platform work only:
   agents lists, a 1 pt horizontal line and a 7 pt `SidebarDividerGrip` (the line plus 6 pt
   below it into the `agents` heading margin, resize-up-down pointer, 4 pt drag threshold, no
   keyboard focus, no accessibility element) adjust `pytty_app_sidebar_split` (100–900/1000 of
-  the height; 0 puts the divider 5 empty space rows below the last space row, shrinking in a
-  short window while keeping each list's heading and 2 rows, `SidebarSplitLayout` in
-  `PyTTYModel`). Double-clicking the grip resets the share to 0. When the sidebar opens or
+  the height; 0 puts the divider at 300, for any number of spaces, and each list keeps its heading and
+  2 rows, `SidebarSplitLayout` in `PyTTYModel`). Double-clicking the grip resets the share to 0. When the sidebar opens or
   closes, the panes of each tab of the window get narrower or wider, and their programs get a
   resize.
 - **Show Spaces, New Space and New Tab buttons**: one `NSTitlebarAccessoryViewController` at the

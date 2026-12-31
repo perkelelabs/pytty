@@ -76,8 +76,11 @@ button { border: 0; background: none; padding: 0; }
 #sidebar-grip { position: absolute; top: 0; bottom: 0; width: 7px; margin-left: -4px; cursor: col-resize; z-index: 3; }
 .list { min-height: 0; overflow-y: auto; scrollbar-width: none; }
 .list::-webkit-scrollbar { display: none; }
-.list.spaces { flex: 0 1 auto; max-height: 55%; padding-bottom: 40px; }
-.list.agents { flex: 1 1 0; border-top: 0; }
+/* The spaces and the agents divide the room by the share of the divider, and keep a heading and two rows. */
+.part { display: flex; flex-direction: column; min-height: calc(8px + 3 * 1.27em); }
+.part > .list { flex: 1 1 0; }
+.rule.split { position: relative; cursor: row-resize; touch-action: none; }
+.rule.split::after { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 7px; z-index: 1; }
 .list.machines { flex: none; max-height: 30%; padding-bottom: 6px; }
 .rule { height: 1px; flex: none; background: color-mix(in srgb, currentColor 20%, transparent); }
 .heading { display: flex; justify-content: space-between; padding: 6px 6px 2px; font-weight: 700; color: var(--term-dim); flex: none; }
@@ -238,7 +241,8 @@ dialog.wide[open] { display: flex; flex-direction: column; }
 .hand #sidebar .row, .hand #sidebar .agents .row { padding: 11px 12px; }
 .hand #sidebar .heading { padding: 12px 12px 4px; }
 .hand #sidebar .heading button { min-height: 32px; margin-top: -6px; }
-.hand #sidebar .list.spaces { max-height: 40%; padding-bottom: 8px; }
+.hand #sidebar .list.spaces { padding-bottom: 8px; }
+.hand #sidebar .rule.split { pointer-events: none; }
 .hand #sidebar-grip { display: none; }
 #shade { position: var(--fixed, fixed); inset: 0 0 auto; height: var(--screen); z-index: 25; background: rgb(0 0 0 / .5); }
 .hand #area { touch-action: none; }

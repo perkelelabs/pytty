@@ -489,8 +489,8 @@ sidebar, so the rectangles of panes, dividers and title bars have its width in t
   the row of the focused pane has the selection colour. With no agent it shows "no agents".
 - A click on an agent calls `activate_pane`; on a heading row it does the same with the pane
   of its space. The label at the right of the heading `agents` (`AgentsSort::label`) runs
-  `toggle_agents_sort`. A drag of the divider calls `set_sidebar_split`; until then it is five
-  rows below the last space.
+  `toggle_agents_sort`. A drag of the divider calls `set_sidebar_split`. Until then, the
+  spaces have the share `SIDEBAR_SPLIT_DEFAULT` of the core.
 - A click on a row calls `select_machine` or `select_space`, on + the action `new_space`. The
   click counts at the release, because a drag of a space row moves the space
   (`move_space_to`). A drag of the edge calls `set_sidebar_width`. Escape ends a drag.
