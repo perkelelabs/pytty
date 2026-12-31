@@ -603,6 +603,24 @@ typedef enum {
 } PyTTYAxis;
 
 /**
+ * The kind of a space's project favicon (`PyTTYSpaceSnapshot::icon_kind`).
+ */
+typedef enum {
+  /**
+   * No favicon for this space.
+   */
+  PYTTY_PROJECT_ICON_KIND_NONE,
+  /**
+   * An SVG file (`icon_bytes`..`icon_len` are UTF-8 SVG bytes).
+   */
+  PYTTY_PROJECT_ICON_KIND_SVG,
+  /**
+   * Unpremultiplied RGBA pixels (`icon_width` x `icon_height`, `icon_len == width * height * 4`).
+   */
+  PYTTY_PROJECT_ICON_KIND_PIXELS,
+} PyTTYProjectIconKind;
+
+/**
  * The connection to a machine (`PyTTYMachineRow`).
  */
 typedef enum {
@@ -645,6 +663,21 @@ typedef enum {
    */
   PYTTY_PROGRAM_STATE_UNKNOWN,
 } PyTTYProgramState;
+
+/**
+ * The icon of an agent program (`AgentIcon`).
+ */
+typedef enum {
+  PYTTY_AGENT_ICON_ANTIGRAVITY,
+  PYTTY_AGENT_ICON_CLAUDE,
+  PYTTY_AGENT_ICON_CODEX,
+  PYTTY_AGENT_ICON_COPILOT,
+  PYTTY_AGENT_ICON_CURSOR,
+  PYTTY_AGENT_ICON_GEMINI,
+  PYTTY_AGENT_ICON_OPEN_CODE,
+  PYTTY_AGENT_ICON_PI,
+  PYTTY_AGENT_ICON_OTHER,
+} PyTTYAgentIcon;
 
 /**
  * The kind of a row of the agents list (`PyTTYAgentPaneRow::kind`).
@@ -1686,6 +1719,15 @@ typedef struct {
   size_t active_tab;
   const PyTTYTabSnapshot *tabs;
   size_t tab_count;
+  /**
+   * The favicon of the project of the space, if all its tabs are in one git repository that
+   * has one. Valid until `pytty_spaces_free`.
+   */
+  PyTTYProjectIconKind icon_kind;
+  uint32_t icon_width;
+  uint32_t icon_height;
+  const uint8_t *icon_bytes;
+  size_t icon_len;
 } PyTTYSpaceSnapshot;
 
 /**
@@ -1798,6 +1840,10 @@ typedef struct {
    * An agent row or a heading row.
    */
   PyTTYAgentRowKind kind;
+  /**
+   * The icon of the agent program (`PYTTY_AGENT_ICON_OTHER` for a heading row).
+   */
+  PyTTYAgentIcon icon;
 } PyTTYAgentPaneRow;
 
 typedef void (*PyTTYAgentPaneRowCallback)(void *userdata, const PyTTYAgentPaneRow *row);
@@ -4344,6 +4390,11 @@ bool pytty_app_move_tab_to_machine(PyTTYApp *app,
 bool pytty_app_activate_pane(PyTTYApp *app, uint64_t pane);
 
 /**
+ * The 24x24 single-colour (`currentColor`) SVG of `icon`. Static, never free it.
+ */
+const char *pytty_agent_icon_svg(PyTTYAgentIcon icon);
+
+/**
  * Calls `callback` with each row of the agents list of `window` as the sidebar shows it:
  * the agent panes of `[sidebar] agents_scope` and `pytty_app_agents_sort`, and in the
  * grouped order a heading row (`PYTTY_AGENT_ROW_KIND_HEADING`) before the rows of each
@@ -4415,6 +4466,16 @@ void pytty_app_end_sidebar_navigation(PyTTYApp *app);
  * `app` is a live `PyTTYApp` (main thread).
  */
 PyTTYSidebarLook pytty_app_sidebar_look(PyTTYApp *app);
+
+/**
+ * The colour (0xRRGGBB) of `icon` in the sidebar (`SidebarLook::agent_icon_color`):
+ * the brand colour of the program when it has one, else the foreground colour, both with
+ * contrast against the sidebar background.
+ *
+ * # Safety
+ * `app` is a live `PyTTYApp` (main thread).
+ */
+uint32_t pytty_app_sidebar_agent_icon_color(PyTTYApp *app, PyTTYAgentIcon icon);
 
 /**
  * The font family of the sidebar, `[font] family` (owned); NULL: the monospace font of the

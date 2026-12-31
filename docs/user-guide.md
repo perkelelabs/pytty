@@ -770,7 +770,7 @@ window. Click a heading row to show its space. Right-click a row to move its tab
 with "Move to Space", or drag the row onto a space. On Linux, the menu also has "Move to Machine" when there are
 other machines.
 
-On Linux, each row also has the icon of its agent program (Claude, Codex, Antigravity, Pi,
+On Linux and macOS, each row also has the icon of its agent program (Claude, Codex, Antigravity, Pi,
 OpenCode, Gemini, Cursor or Copilot; a terminal for another program).
 
 The state of an agent pane comes from its reports: Needs you, Failed, Finished, Working,
@@ -1081,9 +1081,10 @@ git repository of its first tab, or the name of the directory.
 A window with two or more spaces shows a sidebar at its left edge. Each
 row of the sidebar is a space: the state symbol when a program in the space reports a status
 (the same symbols as in the agents list; see [Agents](#agents)), the number of the space
-(1 to 9) and its name. On Linux, the favicon of the project shows before the name, when all tabs of the
-space are in one git repository on this computer that has one (`favicon.svg`, `favicon.png` or
-`favicon.ico`, for example in `public` or `static`). Click a row to show its space.
+(1 to 9) and its name. On Linux and macOS, the favicon of the project shows before the name, when all
+tabs of the space are in one git repository on this computer that has one (`favicon.svg`,
+`favicon.png` or `favicon.ico`, for example in `public` or `static`). On macOS, an SVG favicon does
+not show. Click a row to show its space.
 Right-click a row for Rename Space…, Move Up, Move Down and Close Space. Drag a row to
 change the order of the spaces. With the keyboard, use Move Space Up and Move Space Down
 in the Window menu of the menu bar (on Linux, press Alt to show the bar) or in the command

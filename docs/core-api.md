@@ -169,7 +169,10 @@ directory), `pytty_app_spaces_revision`, `pytty_app_sidebar_shown`,
 and `pytty_app_move_tab_to_space_unavailable` give the reason as owned text, NULL when the
 call can run. `PYTTY_UI_RENAME_SPACE` (the space in `count`) asks for the rename field,
 `PYTTY_CLOSE_ACTION_SPACE` is the close question of a space, and
-`pytty_program_state_title` gives a state in words ("Needs you").
+`pytty_program_state_title` gives a state in words ("Needs you"). `icon_kind` of a
+`PyTTYSpaceSnapshot` is the kind of `SpaceSnapshot::icon` (`PYTTY_PROJECT_ICON_KIND_NONE`, `_SVG` or
+`_PIXELS`), with `icon_bytes`, `icon_len`, `icon_width` and `icon_height`: valid until
+`pytty_spaces_free`.
 
 `LayoutRects { panes: Vec<PaneRect { pane, rect, collapsed }>, dividers: Vec<DividerRect {
 split, axis, rect, split_rect, draggable }> }`: `rect` of a divider is the gap (hit
@@ -1052,7 +1055,9 @@ ws.agent_panes_revision() -> u64   // changes when the list can change
   0, its title in `heading` and `accessible_label`, and `PYTTY_PROGRAM_STATE_NONE`). A row
   has the fields of `AgentPaneRow`, the `name`, `state` and `label` of the agent, and the
   texts of a row from the core: `subtitle` (`AgentPane::subtitle`), `state_text`
-  (`AgentPane::state_text`) and `accessible_label` (`AgentPaneRow::accessible_label`).
+  (`AgentPane::state_text`) and `accessible_label` (`AgentPaneRow::accessible_label`). Its
+  `icon` is a `PyTTYAgentIcon` (`_OTHER` for a heading row): `pytty_agent_icon_svg(icon)` gives
+  the SVG file as a static string, `pytty_app_sidebar_agent_icon_color(app, icon)` its colour.
   `pytty_app_agent_panes_revision` gives `agent_panes_revision()`. The field `attention` is
   `needs_attention()` of the state (`false` for a heading row): show the row in bold. The
   state `Unknown` is `PYTTY_PROGRAM_STATE_UNKNOWN`. `pytty_program_state_symbol(state)`
