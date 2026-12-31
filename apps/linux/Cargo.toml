@@ -43,7 +43,7 @@ libc = "0.2.191"
 gdk4-x11 = { version = "0.11.5", features = ["xlib"] }
 
 # Native packages: `scripts/linux.sh package` (docs/building.md#linux-packages). Both install the
-# binary as `pytty`, the pty daemon as `/usr/libexec/pytty-ptyd`, the desktop file (D-Bus activatable), its D-Bus service, AppStream
+# binary as `pytty`, `tyttyy` (scripts/tyttyy.sh) and the pty daemon in `/usr/libexec`, the desktop file (D-Bus activatable), its D-Bus service, AppStream
 # metainfo, hicolor icons (PNGs rendered from the SVG by the package step) and the licenses.
 # Shell-integration scripts are compiled into the binary. Runtime dependencies are found
 # automatically from the binary's shared libraries (find-requires / dpkg-shlibdeps).
@@ -54,6 +54,7 @@ url = "https://github.com/perkelelabs/pytty"
 assets = [
     { source = "target/release/pytty-linux", dest = "/usr/bin/pytty", mode = "755" },
     { source = "target/release/pytty-ptyd", dest = "/usr/libexec/pytty-ptyd", mode = "755" },
+    { source = "target/release/tyttyy", dest = "/usr/libexec/tyttyy", mode = "755" },
     { source = "target/release/build-info", dest = "/usr/share/pytty/build-info", mode = "644" },
     { source = "target/release/web/**/*", dest = "/usr/share/pytty/web", mode = "644" },
     { source = "apps/linux/data/com.perkelelabs.PyTTY.desktop", dest = "/usr/share/applications/com.perkelelabs.PyTTY.desktop", mode = "644" },
@@ -75,6 +76,10 @@ assets = [
     { source = "docs/licenses.md", dest = "/usr/share/doc/pytty/licenses.md", mode = "644", doc = true },
 ]
 
+# Monospace font for the terminal. Use Adwaita Mono so Fedora 44 keeps its default monospace alias.
+[package.metadata.generate-rpm.requires]
+adwaita-mono-fonts = "*"
+
 [package.metadata.deb]
 name = "pytty"
 maintainer = "Perkele Labs"
@@ -85,12 +90,13 @@ extended-description = """\
 pytty is a terminal emulator with the features people rely on in iTerm2 (tabs, split \
 panes, a drop-down quick terminal, shell integration, regex search, inline images) on one \
 shared core with a native GTK and libadwaita interface, configured by one text file."""
-depends = "$auto"
+depends = "$auto, fonts-dejavu-core"
 section = "x11"
 priority = "optional"
 assets = [
     ["target/release/pytty-linux", "usr/bin/pytty", "755"],
     ["target/release/pytty-ptyd", "usr/libexec/pytty-ptyd", "755"],
+    ["target/release/tyttyy", "usr/libexec/tyttyy", "755"],
     ["target/release/build-info", "usr/share/pytty/build-info", "644"],
     ["target/release/web/**/*", "usr/share/pytty/web/", "644"],
     ["data/com.perkelelabs.PyTTY.desktop", "usr/share/applications/", "644"],

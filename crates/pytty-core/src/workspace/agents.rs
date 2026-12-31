@@ -391,6 +391,18 @@ struct Work {
     since: u64,
     /// From `session.toml`, and the program did not report since then.
     restored: bool,
+    /// The pane was an agent pane since this entry began. A restored entry waits for its
+    /// agent: the worker can read the name of a wrapper first.
+    agent: bool,
+}
+
+/// A pane for [`AgentPanes::update_work`].
+struct PaneWork {
+    pane: PaneId,
+    state: AgentPaneState,
+    is_agent: bool,
+    /// The shell showed a prompt in this batch of events.
+    prompted: bool,
 }
 
 /// State of a consecutive `first_agent` priority cycle.
@@ -502,53 +514,117 @@ impl AgentPanes {
         self.records.entry(pane).or_default().finished = finished;
     }
 
-    /// Follow the `states` of all panes at the time `now` (Unix time in ms). Work that
+    /// The time of a new batch of changes. The clock of the system can go back.
+    fn batch_time(&self, now: u64) -> u64 {
+        now.max(self.newest + 1)
+    }
+
+    /// Whether a prompt in `pane` can change the list or the saved work.
+    fn prompt_ends_work(&self, pane: PaneId) -> bool {
+        self.records.contains_key(&pane) || self.recency(pane).0 != 0
+    }
+
+    /// Follow all `panes` at the `time` of the batch ([`AgentPanes::batch_time`]). Work that
     /// begins or ends, or that needs the user for another reason, makes a pane the newest
     /// one. A result that the user saw keeps the time of its end, so to look at a pane does
-    /// not change its place among the idle ones. Whether a time changed.
-    fn update_work(
-        &mut self,
-        states: impl Iterator<Item = (PaneId, AgentPaneState)>,
-        now: u64,
-    ) -> bool {
+    /// not change its place among the idle ones. The work goes when its agent ends. Whether a
+    /// time changed.
+    fn update_work(&mut self, panes: impl Iterator<Item = PaneWork>, time: u64) -> bool {
         use AgentPaneState::{Idle, Unknown, Working};
-        // The clock of the system can go back.
-        let now = now.max(self.newest + 1);
         let mut changed = false;
-        let work = states
-            .map(|(pane, state)| {
-                let last = self.work.get(&pane).copied();
-                if let Some(last) = last
-                    && last.restored
-                    && state == Unknown
-                {
-                    return (pane, last);
-                }
-                let since = match (last, state) {
-                    (Some(last), _) if last.state == state => last.since,
-                    (Some(last), Idle | Unknown) if last.state != Working => last.since,
-                    (None, Idle | Unknown) => 0,
-                    _ => {
-                        changed = true;
-                        now
+        let mut newest = self.newest;
+        let mut work = HashMap::new();
+        for PaneWork {
+            pane,
+            state,
+            is_agent,
+            prompted,
+        } in panes
+        {
+            let last = self.work.get(&pane).copied();
+            let had_time = last.is_some_and(|last| last.since != 0);
+            if !is_agent {
+                match last {
+                    Some(last) if last.restored && !last.agent => {
+                        work.insert(pane, last);
                     }
-                };
-                let restored = false;
-                (
+                    _ => changed |= had_time,
+                }
+                continue;
+            }
+            if let Some(last) = last
+                && last.restored
+                && state == Unknown
+            {
+                work.insert(
                     pane,
                     Work {
-                        state,
-                        since,
-                        restored,
+                        agent: true,
+                        ..last
                     },
-                )
-            })
-            .collect();
-        self.work = work;
-        if changed {
-            self.newest = now;
+                );
+                continue;
+            }
+            let since = match (last, state) {
+                // The worker can still have the name of the agent that ended: the next agent
+                // does not get its time.
+                (_, Unknown) if prompted => {
+                    changed |= had_time;
+                    0
+                }
+                (Some(last), _) if last.state == state => last.since,
+                (Some(last), Idle | Unknown) if last.state != Working => last.since,
+                (None, Idle | Unknown) => 0,
+                _ => {
+                    changed = true;
+                    newest = newest.max(time);
+                    time
+                }
+            };
+            work.insert(
+                pane,
+                Work {
+                    state,
+                    since,
+                    restored: false,
+                    agent: true,
+                },
+            );
         }
+        self.work = work;
+        self.newest = newest;
         changed
+    }
+
+    /// The user saw the result of `pane` in focus, and the pane has `next_state` now. A result
+    /// that came before keeps the time of its end; a new one ends at `time`. The time of the
+    /// result, and whether `session.toml` must change.
+    fn note_seen_done(
+        &mut self,
+        pane: PaneId,
+        next_state: AgentPaneState,
+        is_agent: bool,
+        time: u64,
+    ) -> (Reverse<u64>, bool) {
+        let last = self.work.get(&pane).copied();
+        let known = last.filter(|last| last.state == AgentPaneState::Done);
+        let since = known.map_or(time, |last| last.since);
+        self.newest = self.newest.max(since);
+        if is_agent {
+            self.work.insert(
+                pane,
+                Work {
+                    state: next_state,
+                    since,
+                    restored: false,
+                    agent: true,
+                },
+            );
+            return (Reverse(since), known.is_none());
+        }
+        // A pane that only reports is no agent pane after its result is seen.
+        self.work.remove(&pane);
+        (Reverse(since), last.is_some_and(|last| last.since != 0))
     }
 
     /// What `session.toml` keeps of the work in `pane`: its state and when it began or ended.
@@ -563,13 +639,13 @@ impl AgentPanes {
             return;
         };
         self.newest = self.newest.max(since);
-        let restored = true;
         self.work.insert(
             pane,
             Work {
                 state,
                 since,
-                restored,
+                restored: true,
+                agent: false,
             },
         );
     }
@@ -1073,23 +1149,23 @@ impl Workspace {
     /// or that came there while another application was in front. The user did not go to the
     /// pane for the result, so its row keeps its `Done` place in the `priority` order instead
     /// of falling to the idle ones until the pane is released ([`Workspace::release_first_agent`]).
-    pub(super) fn see_result_in_focus(&mut self, pane: PaneId) {
+    /// `time` is the time of the batch ([`Workspace::agents_batch_time`]).
+    pub(super) fn see_result_in_focus(&mut self, pane: PaneId, time: u64) {
         let window = self.window_of(pane);
         let focused = window.and_then(|window| self.focused_pane(window)) == Some(pane);
-        let existing_done = self
-            .agent_panes
-            .work
-            .get(&pane)
-            .filter(|w| w.state == AgentPaneState::Done)
-            .map(|w| Reverse(w.since));
         if self.see_result(pane) && focused {
-            let recency = existing_done.unwrap_or_else(|| {
-                self.agent_panes.newest += 1;
-                Reverse(self.agent_panes.newest)
-            });
+            let state = self.pane_state(pane).unwrap_or(AgentPaneState::Unknown);
+            let is_agent = self.is_agent_pane(pane);
+            let (recency, dirty) = self.agent_panes.note_seen_done(pane, state, is_agent, time);
             self.agent_panes.held = Some(HeldAgent { pane, recency });
             self.agent_panes.revision += 1;
+            self.checkpoint_dirty |= dirty;
         }
+    }
+
+    /// The time for all changes of the work in the panes that are handled together.
+    pub(super) fn agents_batch_time(&self) -> u64 {
+        self.agent_panes.batch_time(diagnostics::now_unix_ms())
     }
 
     /// A number that changes each time the agents list can change: what changes the
@@ -1348,12 +1424,19 @@ impl Workspace {
 
     /// In `poll_events`, after the events of the panes: give the worker the panes and the
     /// panes to read at once, take the program names it read, and count the changes of the
-    /// list.
-    pub(super) fn update_agent_panes(&mut self) {
+    /// list. `time` is the time of the batch ([`Workspace::agents_batch_time`]).
+    pub(super) fn update_agent_panes(&mut self, time: u64) {
         let mut changed = self.events.iter().any(activity::changes_list);
         let mut refresh_panes = HashSet::new();
+        let mut prompted = HashSet::new();
         for event in &self.events {
             if let WorkspaceEvent::Pane { pane, event } = event {
+                if matches!(event, Event::Semantic(SemanticMark::PromptStart { .. })) {
+                    prompted.insert(*pane);
+                    // Before `pane_event` removes the record. Not for each prompt: the
+                    // frontends read the list again after a change.
+                    changed |= self.agent_panes.prompt_ends_work(*pane);
+                }
                 self.agent_panes.pane_event(*pane, event);
                 if matches!(event, Event::StatusChanged(_)) {
                     refresh_panes.insert(*pane);
@@ -1405,11 +1488,17 @@ impl Workspace {
         changed |= self.release_first_agent();
         if changed {
             let panes = self.panes.keys();
-            let states: Vec<(PaneId, AgentPaneState)> = panes
-                .filter_map(|&pane| Some((pane, self.pane_state(pane)?)))
+            let panes: Vec<PaneWork> = panes
+                .filter_map(|&pane| {
+                    Some(PaneWork {
+                        pane,
+                        state: self.pane_state(pane)?,
+                        is_agent: self.is_agent_pane(pane),
+                        prompted: prompted.contains(&pane),
+                    })
+                })
                 .collect();
-            let now = diagnostics::now_unix_ms();
-            if self.agent_panes.update_work(states.into_iter(), now) {
+            if self.agent_panes.update_work(panes.into_iter(), time) {
                 self.checkpoint_dirty = true;
             }
             self.agent_panes.revision += 1;
@@ -1734,6 +1823,18 @@ mod tests {
         assert_eq!(panes.finished(PaneId::from_raw(2)), None);
     }
 
+    /// Agent panes in these states, with no prompt.
+    fn agents<const N: usize>(
+        states: [(PaneId, AgentPaneState); N],
+    ) -> impl Iterator<Item = PaneWork> {
+        states.into_iter().map(|(pane, state)| PaneWork {
+            pane,
+            state,
+            is_agent: true,
+            prompted: false,
+        })
+    }
+
     /// In each state the newest work is first. To see a result keeps the time of its end.
     #[test]
     fn the_priority_order_has_the_newest_work_first() {
@@ -1741,23 +1842,23 @@ mod tests {
         let [a, b, c] = [1, 2, 3].map(PaneId::from_raw);
         let mut panes = AgentPanes::default();
         let since = |panes: &AgentPanes, pane| panes.recency(pane).0;
-        assert!(!panes.update_work([(a, Unknown), (b, Idle)].into_iter(), 10));
+        assert!(!panes.update_work(agents([(a, Unknown), (b, Idle)]), 10));
         assert_eq!((since(&panes, a), since(&panes, b)), (0, 0), "not known");
-        assert!(panes.update_work([(a, Working), (b, Working)].into_iter(), 20));
+        assert!(panes.update_work(agents([(a, Working), (b, Working)]), 20));
         assert_eq!(panes.recency(a), panes.recency(b), "one batch");
-        assert!(panes.update_work([(a, Done), (b, Working)].into_iter(), 30));
-        assert!(panes.update_work([(a, Done), (b, Done)].into_iter(), 40));
-        assert!(!panes.update_work([(a, Idle), (b, Done)].into_iter(), 50));
-        assert!(!panes.update_work([(a, Idle), (b, Idle)].into_iter(), 60));
+        assert!(panes.update_work(agents([(a, Done), (b, Working)]), 30));
+        assert!(panes.update_work(agents([(a, Done), (b, Done)]), 40));
+        assert!(!panes.update_work(agents([(a, Idle), (b, Done)]), 50));
+        assert!(!panes.update_work(agents([(a, Idle), (b, Idle)]), 60));
         assert_eq!((since(&panes, a), since(&panes, b)), (30, 40), "seen");
         assert!(panes.recency(b) < panes.recency(a), "b ended last");
         // An answer to a question is new work, and the end of work with no `done` counts.
-        assert!(panes.update_work([(a, Blocked), (b, Idle)].into_iter(), 70));
-        assert!(panes.update_work([(a, Working), (b, Idle)].into_iter(), 80));
-        assert!(panes.update_work([(a, Idle), (b, Idle)].into_iter(), 90));
+        assert!(panes.update_work(agents([(a, Blocked), (b, Idle)]), 70));
+        assert!(panes.update_work(agents([(a, Working), (b, Idle)]), 80));
+        assert!(panes.update_work(agents([(a, Idle), (b, Idle)]), 90));
         assert_eq!(since(&panes, a), 90);
         // The clock went back, and a pane closed.
-        assert!(panes.update_work([(b, Idle), (c, Working)].into_iter(), 5));
+        assert!(panes.update_work(agents([(b, Idle), (c, Working)]), panes.batch_time(5)));
         assert_eq!((since(&panes, a), since(&panes, c)), (0, 91));
     }
 
@@ -1768,19 +1869,139 @@ mod tests {
         use AgentPaneState::{Done, Idle, Unknown, Working};
         let [a, b, c] = [1, 2, 3].map(PaneId::from_raw);
         let mut old = AgentPanes::default();
-        old.update_work([(a, Done), (b, Working), (c, Unknown)].into_iter(), 10);
-        old.update_work([(a, Idle), (b, Working), (c, Unknown)].into_iter(), 20);
+        old.update_work(agents([(a, Done), (b, Working), (c, Unknown)]), 10);
+        old.update_work(agents([(a, Idle), (b, Working), (c, Unknown)]), 20);
         assert_eq!(old.saved_work(c), None, "nothing to keep");
         let mut panes = AgentPanes::default();
         for pane in [a, b] {
             let (state, since) = old.saved_work(pane).unwrap();
             panes.restore_work(pane, &state, since);
         }
-        assert!(!panes.update_work([(a, Unknown), (b, Unknown)].into_iter(), 30));
-        assert!(panes.update_work([(a, Idle), (b, Done)].into_iter(), 40));
+        assert!(!panes.update_work(agents([(a, Unknown), (b, Unknown)]), 30));
+        assert!(panes.update_work(agents([(a, Idle), (b, Done)]), 40));
         assert_eq!((panes.recency(a).0, panes.recency(b).0), (10, 40));
         panes.restore_work(c, "of a newer pytty", 50);
         assert_eq!(panes.recency(c).0, 0);
+    }
+
+    /// When a pane is no agent pane, or its agent ended at a prompt, its time goes.
+    #[test]
+    fn exited_agent_clears_work_and_saved_work() {
+        use AgentPaneState::{Done, Idle, Unknown};
+        let pane = PaneId::from_raw(1);
+        let idle_agent = || {
+            let mut panes = AgentPanes::default();
+            assert!(panes.update_work(agents([(pane, Done)]), 30));
+            assert!(!panes.update_work(agents([(pane, Idle)]), 40));
+            assert_eq!(panes.recency(pane).0, 30);
+            panes
+        };
+        for (is_agent, prompted) in [(false, false), (true, true)] {
+            let mut panes = idle_agent();
+            let ended = PaneWork {
+                pane,
+                state: Unknown,
+                is_agent,
+                prompted,
+            };
+            assert!(panes.update_work([ended].into_iter(), 50));
+            assert_eq!(panes.recency(pane).0, 0);
+            assert_eq!(panes.saved_work(pane), None);
+            assert_eq!(panes.newest, 30, "a removal is no new work");
+        }
+    }
+
+    #[test]
+    fn a_prompt_keeps_the_time_of_an_unseen_result() {
+        use AgentPaneState::{Done, Error};
+        let pane = PaneId::from_raw(1);
+        for state in [Done, Error] {
+            let mut panes = AgentPanes::default();
+            assert!(panes.update_work(agents([(pane, state)]), 30));
+            for time in [40, 50] {
+                let prompt = PaneWork {
+                    pane,
+                    state,
+                    is_agent: true,
+                    prompted: true,
+                };
+                assert!(!panes.update_work([prompt].into_iter(), time));
+                assert_eq!(panes.recency(pane).0, 30, "{state:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_seen_result_of_a_pane_that_only_reports_leaves_no_work() {
+        use AgentPaneState::{Unknown, Working};
+        let pane = PaneId::from_raw(1);
+        let mut panes = AgentPanes::default();
+        assert!(panes.update_work(agents([(pane, Working)]), 30));
+        assert_eq!(
+            panes.note_seen_done(pane, Unknown, false, 40),
+            (Reverse(40), true)
+        );
+        assert_eq!(panes.saved_work(pane), None);
+    }
+
+    /// The name of the agent can come after the first read of the pane, and the old output
+    /// has old prompts: the restored time stays until the agent was there and ended.
+    #[test]
+    fn restored_work_stays_until_its_agent_ends() {
+        use AgentPaneState::Unknown;
+        let pane = PaneId::from_raw(1);
+        let mut panes = AgentPanes::default();
+        panes.restore_work(pane, "idle", 30);
+        for (is_agent, prompted, changed, since) in [
+            (false, false, false, 30),
+            (false, true, false, 30),
+            (true, false, false, 30),
+            (false, false, true, 0),
+        ] {
+            let work = PaneWork {
+                pane,
+                state: Unknown,
+                is_agent,
+                prompted,
+            };
+            assert_eq!(panes.update_work([work].into_iter(), 40), changed);
+            assert_eq!(panes.recency(pane).0, since);
+        }
+    }
+
+    #[test]
+    fn one_batch_has_one_time() {
+        use AgentPaneState::{Done, Idle};
+        let [a, b] = [1, 2].map(PaneId::from_raw);
+        let mut panes = AgentPanes::default();
+        let time = panes.batch_time(30);
+        panes.note_seen_done(a, Idle, true, time);
+        assert!(panes.update_work(agents([(a, Idle), (b, Done)]), time));
+        assert_eq!(panes.recency(a), Reverse(30));
+        assert_eq!(panes.recency(a), panes.recency(b));
+        assert_eq!(panes.batch_time(30), 31, "the next batch is newer");
+    }
+
+    #[test]
+    fn note_seen_done_uses_unix_ms_and_records_unobserved_work() {
+        use AgentPaneState::{Done, Idle};
+        const TIME: u64 = 1_700_000_000_000;
+        let [a, b] = [1, 2].map(PaneId::from_raw);
+        let mut panes = AgentPanes::default();
+        assert_eq!(
+            panes.note_seen_done(a, Idle, true, TIME),
+            (Reverse(TIME), true)
+        );
+        assert_eq!(panes.saved_work(a), Some(("idle".to_owned(), TIME)));
+
+        // The result came before the user saw it: it keeps its time.
+        let mut panes = AgentPanes::default();
+        assert!(panes.update_work(agents([(b, Done)]), TIME));
+        assert_eq!(
+            panes.note_seen_done(b, Idle, true, TIME + 50_000),
+            (Reverse(TIME), false)
+        );
+        assert_eq!(panes.saved_work(b), Some(("idle".to_owned(), TIME)));
     }
 
     /// The finished work of a pane ends at the next prompt, and when its program stops being

@@ -178,11 +178,20 @@ step_package() {
   esac
   "$linux" package "$kind"
   local out=$ROOT/build/linux/packages
+  local version arch files=()
+  version=$(workspace_version)
+  arch=$(uname -m)
   mkdir -p "$ROOT/dist"
   case $kind in
-    rpm) cp "$out"/pytty-*.rpm "$ROOT/dist/" ;;
-    deb) cp "$out"/pytty_*.deb "$ROOT/dist/" ;;
-    flatpak) cp "$out/pytty.flatpak" "$ROOT/dist/pytty-$(workspace_version)-$(uname -m).flatpak" ;;
+    rpm)
+      files=("$out"/pytty-*.rpm)
+      cp "${files[0]}" "$ROOT/dist/pytty-${version}-fedora44-${arch}.rpm"
+      ;;
+    deb)
+      files=("$out"/pytty_*.deb)
+      cp "${files[0]}" "$ROOT/dist/pytty-${version}-ubuntu26.04-${arch}.deb"
+      ;;
+    flatpak) cp "$out/pytty.flatpak" "$ROOT/dist/pytty-${version}-${arch}.flatpak" ;;
   esac
   ls -l "$ROOT/dist"
 }

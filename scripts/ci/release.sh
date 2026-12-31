@@ -63,7 +63,8 @@ step_draft() {
     [[ $draft == true ]] || die "release $tag is already published; not changing it"
     gh release upload "$tag" "${files[@]}" --clobber
   else
-    local notes=(--generate-notes) title="pytty $version"
+    local linux_notes="Linux packages: the .deb needs Ubuntu 26.04 or newer with GTK 4.22, the .rpm needs Fedora 44 or newer, and the .flatpak runs on Ubuntu 24.04 and other distributions."
+    local notes=(--notes "$linux_notes" --generate-notes) title="pytty $version"
     if [[ $dry_run == true ]]; then
       title="pytty $version (dry run ${GITHUB_RUN_NUMBER:-})"
       notes=(--prerelease --notes "Dry run of .github/workflows/release.yml: every package, nothing published. Delete this draft.")
