@@ -1020,6 +1020,8 @@ ws.agent_panes_revision() -> u64   // changes when the list can change
   A `tyttyy` session keeps the last report, so pytty tells it that the result was seen
   (`idle` while the program runs, `clear` after it ended). An attach takes the state from
   the session, not from the old output: a seen result does not come back at the next launch.
+  The session tells its other clients too, so the result ends in each pytty that shows it. A
+  pytty that had no connection reads the state when it connects again.
 - `space_state(window, space)` is the status of a space: the most urgent `AgentPaneState`
   of the panes of `panes_of_space(space)`, also of the panes that are not agent panes, with
   no `Unknown`. A pinned pane is in no space, so it gives no state. `None` when no pane of

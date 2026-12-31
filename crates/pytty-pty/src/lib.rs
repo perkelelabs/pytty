@@ -520,10 +520,12 @@ impl From<ProgramError> for io::Error {
 }
 
 /// Ordered event returned by [`PtyReader::read_or_resize`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReadEvent {
     Data(usize),
     Resize(PtySize),
+    /// The report that a `tyttyy` session keeps now, from its program or from a client.
+    Status(Option<tyttyy::StatusReport>),
     Eof,
 }
 
@@ -568,7 +570,7 @@ impl PtyReader {
         }
     }
 
-    /// Reads the next output bytes or an in-band resize event (for `tyttyy` streams).
+    /// Reads the next output bytes or an in-band resize or status event (for `tyttyy` streams).
     pub fn read_or_resize(&mut self, buf: &mut [u8]) -> io::Result<ReadEvent> {
         if let Some(reader) = &mut self.tyttyy {
             return reader.read_or_resize(buf);

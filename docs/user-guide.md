@@ -811,7 +811,8 @@ and a modifier key alone does not end it. In navigation mode with **Show the sel
 while navigating**, a result stays in the panes that you only move through: it ends in
 the pane where you end the mode. A result that came in the pane where you started stays
 when you go back there with Esc. Text from a script (`pytty send-text`) does not end a
-result.
+result. When more than one of your devices shows the same `tyttyy` session, a result that
+you see on one of them ends on the others too.
 
 The name of the program has limits:
 
