@@ -86,9 +86,10 @@ extension UseTests {
         newTab()
         run("cd ~/work")
         start("claude --mb 0.3", "Claude")
-        app.buttons["Hide Keyboard"].firstMatch.tap()
         newTab()
         run("seq 1 9 | sed 's/^/RIGHT /'")
+        // The pages have more room for the finger without it.
+        app.buttons["Hide Keyboard"].firstMatch.tap()
         driver.drag(terminal, from: left, to: right, speed: .fast)
         XCTAssert(toTerminal.waitForExistence(timeout: 5))
         driver.wait(1)
