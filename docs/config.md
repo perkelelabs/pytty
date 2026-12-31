@@ -351,7 +351,7 @@ on_exit = "shell"
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `enabled` | bool | `true` | Load pytty's integration into zsh, bash 4.4+, fish, nushell and PowerShell automatically (nothing to install). |
+| `enabled` | bool | `true` | Load pytty's integration into zsh, bash 4.4+, fish, nushell and PowerShell automatically (nothing to install). On other machines: zsh and bash. |
 | `features` | list of strings | `["marks", "cwd", "host", "title"]` | What shells report: `marks` (prompts and commands), `cwd` (directory), `host` (user@host), `title`. |
 
 ## `[images]` Images
@@ -477,7 +477,7 @@ dark_theme = "nord"                # instead of theme.dark
 light_theme = "nord-light"         # instead of theme.light
 colors = { background = "#101820" } # over all other colours
 font_family = "Iosevka"
-font_size = 14.0                    # scaled by window zoom
+font_size = 14.0                    # scaled by the zoom of the pane
 badge = "WORK"                      # large translucent label in the pane
 timestamps = true                   # instead of terminal.timestamps
 when = [{ host = "*.corp.example.com" }, { cwd = "~/work/**", command = "*vim" }]

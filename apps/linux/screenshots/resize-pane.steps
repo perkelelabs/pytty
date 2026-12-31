@@ -1,0 +1,13 @@
+# The resize actions change the sizes of the panes at once, without a click or a change of
+# focus. The shell of the focused pane prints nothing until its terminal has a new size.
+# Checks print "resize-pane-check <name>: ok|FAIL".
+do split:right
+type PS1='$ '; clear; w() { a=$(stty size); echo wait''ing-$1; until [ "$(stty size)" != "$a" ]; do sleep 0.1; done; echo resi''zed-$1; }; w columns\n
+expect waiting-columns
+do resize_pane:left
+check-text columns resized-columns
+do split:down
+type PS1='$ '; clear; w() { a=$(stty size); echo wait''ing-$1; until [ "$(stty size)" != "$a" ]; do sleep 0.1; done; echo resi''zed-$1; }; w rows\n
+expect waiting-rows
+do resize_pane:up
+check-text rows resized-rows

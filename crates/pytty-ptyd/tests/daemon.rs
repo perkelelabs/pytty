@@ -840,10 +840,16 @@ fn the_resume_check_reads_the_state() {
 
 // ---- the daemon replaces itself (ADR 0023) -------------------------------------------------
 
-/// A copy of the daemon at another path, as an installed new build: another file.
+/// A copy of the daemon at another path, as an installed new build: another file. `cp` writes
+/// it: a program that another test starts meanwhile would have our open file until its exec,
+/// and the copy cannot run while it is open for writing ("Text file busy").
 fn new_build(dir: &StateDir, name: &str) -> PathBuf {
     let path = dir.0.join(name);
-    std::fs::copy(PTYD, &path).unwrap();
+    let cp = std::process::Command::new("cp")
+        .arg(PTYD)
+        .arg(&path)
+        .status();
+    assert!(cp.unwrap().success());
     path
 }
 

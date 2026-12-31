@@ -54,6 +54,25 @@ pub const EVENT_ATTACHED_CHANGED: u32 = 1 << 3;
 pub const EVENT_ALL: u32 =
     EVENT_CREATED | EVENT_EXITED | EVENT_STATUS_CHANGED | EVENT_ATTACHED_CHANGED;
 
+/// The host answered that it does not start the program, so there is no new session. After any
+/// other error of [`TyttyyConnection::spawn_and_attach`] there can be one.
+#[derive(Debug)]
+pub struct NotStarted(String);
+
+impl NotStarted {
+    pub fn is_in(err: &io::Error) -> bool {
+        err.get_ref().is_some_and(|inner| inner.is::<Self>())
+    }
+}
+
+impl std::fmt::Display for NotStarted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NotStarted {}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
     Writer,
@@ -1679,7 +1698,8 @@ impl TyttyyConnection {
         }
     }
 
-    /// Spawn a new session on this host and attach to it as writer.
+    /// Spawn a new session on this host and attach to it as writer. The error has
+    /// [`NotStarted`] in it when the host answered that the program does not start.
     pub fn spawn_and_attach(
         self: &Arc<Self>,
         name: Option<&str>,
@@ -1698,7 +1718,7 @@ impl TyttyyConnection {
         e.kv_vec(tags);
         let summary = match self.call(2, &e.0)? {
             Reply::Spawned(s) => s,
-            Reply::Failed(msg) => return Err(io::Error::other(msg)),
+            Reply::Failed(msg) => return Err(io::Error::other(NotStarted(msg))),
             _ => return Err(io::Error::other("unexpected spawned reply")),
         };
         let pty = self.attach(&summary.id, Role::Writer, 0, false, false)?;
