@@ -93,7 +93,6 @@ const KEYWORDS: &[(&str, &str)] = &[
     ("window.opacity", "transparency transparent"),
     ("window.padding", "margins"),
     ("font.line_height", "spacing"),
-    ("visor", "quake visor dropdown section"),
     ("hotkey", "quake dropdown"),
     // Appearance and the colour schemes: the colours of the terminal. The colour overrides
     // have no row (`is_searched`).
@@ -136,10 +135,6 @@ mod tests {
         )
         .unwrap();
         let quake_and_dropdown: &[&str] = &[
-            "visor.enabled",
-            "visor.shortcut",
-            "visor.show_ms",
-            "visor.hide_ms",
             "hotkey.shortcut",
             "hotkey.position",
             "hotkey.screen",

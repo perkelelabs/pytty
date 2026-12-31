@@ -670,6 +670,78 @@ struct PendingSequence {
     window: WindowId,
     pane: PaneId,
     first: KeyChord,
+    /// Physical key code of the first key press.
+    first_code: KeyCode,
+    /// Whether `first_code` is still held down (for single-key prefixes).
+    first_held: bool,
+}
+
+/// Active held-prefix `first_agent` cycle: while the user keeps the prefix key (or its
+/// modifier, such as `Ctrl` in `ctrl+f`) held down after `prefix+space`, further presses of
+/// `second` repeat `Action::FirstAgent` and the prefix indicator stays on screen.
+#[derive(Clone, Copy, Debug)]
+struct HeldPrefixCycle {
+    /// The window and pane currently showing the prefix indicator for the held cycle.
+    window: WindowId,
+    pane: PaneId,
+    /// Prefix chord shown in the indicator (e.g. `ctrl+f` or `§`).
+    prefix: KeyChord,
+    /// Physical key code of the prefix key press (e.g. `KeyCode::KeyF` or `KeyCode::Section`).
+    prefix_code: KeyCode,
+    /// The second chord that runs `Action::FirstAgent` (e.g. `space`).
+    second: KeyChord,
+}
+
+impl HeldPrefixCycle {
+    /// Whether `event` is a `Press` of the cycle's second chord while the prefix (or its
+    /// modifiers) stays held.
+    fn matches_second(&self, event: &KeyEvent) -> bool {
+        if event.action != KeyAction::Press || is_modifier(event.code) {
+            return false;
+        }
+        if self.prefix.mods.is_empty() {
+            return KeyBindings::event_chords(event).any(|chord| chord == self.second);
+        }
+        if !event.mods.binding_mods().contains(self.prefix.mods) {
+            return false;
+        }
+        let strip = self.prefix.mods - self.second.mods;
+        let normalized = KeyEvent {
+            mods: event.mods & !strip,
+            ..event.clone()
+        };
+        KeyBindings::event_chords(&normalized).any(|chord| chord == self.second)
+    }
+
+    /// Whether `event` is a repeat of the held prefix key itself.
+    fn repeats_prefix(&self, event: &KeyEvent) -> bool {
+        event.action == KeyAction::Repeat && event.code == self.prefix_code
+    }
+
+    /// Whether `key_is_bound` / `key_is_bound_in` claims `event` before the input method.
+    fn claims(&self, event: &KeyEvent) -> bool {
+        self.matches_second(event) || self.repeats_prefix(event)
+    }
+
+    /// Whether releasing `code` ends the prefix hold.
+    fn released_by(&self, code: KeyCode) -> bool {
+        if self.prefix.mods.is_empty() {
+            code == self.prefix_code
+        } else {
+            modifier_of_key(code).intersects(self.prefix.mods)
+        }
+    }
+}
+
+/// The modifier bit that a modifier key toggles, or empty for non-modifier keys.
+fn modifier_of_key(code: KeyCode) -> Mods {
+    match code {
+        KeyCode::ShiftLeft | KeyCode::ShiftRight => Mods::SHIFT,
+        KeyCode::ControlLeft | KeyCode::ControlRight => Mods::CTRL,
+        KeyCode::AltLeft | KeyCode::AltRight => Mods::ALT,
+        KeyCode::MetaLeft | KeyCode::MetaRight => Mods::SUPER,
+        _ => Mods::empty(),
+    }
 }
 
 /// The second key of the last key sequence while it is held.
@@ -735,6 +807,8 @@ pub struct Workspace {
     consumed_keys: HashSet<KeyCode>,
     /// The key sequence that waits for its second key (ADR 0029).
     pending_sequence: Option<PendingSequence>,
+    /// Active held-prefix `first_agent` cycle while the prefix key or its modifier stays down.
+    held_prefix_cycle: Option<HeldPrefixCycle>,
     /// The second key of the last key sequence while it is held: a repeat of the key runs
     /// the action again when it repeats, and never goes to the program.
     held_sequence: Option<HeldSequence>,
@@ -882,6 +956,7 @@ impl Workspace {
             panes: HashMap::new(),
             consumed_keys: HashSet::new(),
             pending_sequence: None,
+            held_prefix_cycle: None,
             held_sequence: None,
             navigation_end_key: None,
             prefix_press: None,
@@ -1627,10 +1702,15 @@ impl Workspace {
     /// Focus a pane (selecting its tab) and bring its window to the front
     /// ([`WorkspaceEvent::ActivateWindow`]).
     pub fn activate_pane(&mut self, pane: PaneId) -> bool {
+        self.end_first_agent_cycle();
+        self.activate_pane_inner(pane)
+    }
+
+    pub(super) fn activate_pane_inner(&mut self, pane: PaneId) -> bool {
         let Some(window) = self.window_of(pane) else {
             return false;
         };
-        self.focus_pane(pane);
+        self.focus_pane_inner(pane);
         self.push(WorkspaceEvent::ActivateWindow(window));
         true
     }
@@ -2192,6 +2272,21 @@ impl Workspace {
         {
             self.end_key_sequence();
         }
+        if !focused {
+            if self.held_prefix_cycle.is_some_and(|c| c.window == window) {
+                self.end_held_prefix_cycle();
+            }
+            if self.agent_panes.cycle_window() == Some(window) {
+                self.end_first_agent_cycle();
+            }
+        } else {
+            if self.held_prefix_cycle.is_some_and(|c| c.window != window) {
+                self.end_held_prefix_cycle();
+            }
+            if self.agent_panes.cycle_window().is_some_and(|w| w != window) {
+                self.end_first_agent_cycle();
+            }
+        }
         let last = self.focus_count;
         let Some(w) = self.window_mut(window) else {
             return;
@@ -2301,6 +2396,11 @@ impl Workspace {
 
     /// Focus a pane (e.g. it was clicked), selecting its tab.
     pub fn focus_pane(&mut self, pane: PaneId) -> bool {
+        self.end_first_agent_cycle();
+        self.focus_pane_inner(pane)
+    }
+
+    pub(super) fn focus_pane_inner(&mut self, pane: PaneId) -> bool {
         let Some(window) = self.window_of(pane) else {
             return false;
         };
@@ -2313,6 +2413,7 @@ impl Workspace {
     }
 
     pub fn select_tab(&mut self, window: WindowId, tab: TabId) -> bool {
+        self.end_first_agent_cycle();
         self.change_layout(window, |layout| {
             layout
                 .tab_index(tab)
@@ -2598,7 +2699,11 @@ impl Workspace {
         if event.action != KeyAction::Repeat {
             return false;
         }
-        if self.pending_sequence.is_some() {
+        if self.pending_sequence.is_some()
+            || self
+                .held_prefix_cycle
+                .is_some_and(|cycle| cycle.prefix_code == event.code)
+        {
             return true;
         }
         if let Some(held) = self.held_sequence
@@ -2626,6 +2731,17 @@ impl Workspace {
         }
         if event.action == KeyAction::Release {
             self.broadcast_released();
+            if let Some(pending) = &mut self.pending_sequence
+                && pending.first_code == event.code
+            {
+                pending.first_held = false;
+            }
+            if self
+                .held_prefix_cycle
+                .is_some_and(|cycle| cycle.released_by(event.code))
+            {
+                self.end_held_prefix_cycle();
+            }
             if self
                 .held_sequence
                 .is_some_and(|held| held.code == event.code)
@@ -2676,6 +2792,12 @@ impl Workspace {
         // A key sequence that waits gets its second key before navigation mode does.
         if self.sequence_key(pane, event)? {
             return Ok(true);
+        }
+        if event.action != KeyAction::Release
+            && !is_modifier(event.code)
+            && self.shortcut_in(pane, event) != Some(Action::FirstAgent)
+        {
+            self.end_first_agent_cycle();
         }
         if self.navigation_key(pane, event) {
             return Ok(true);
@@ -2746,8 +2868,23 @@ impl Workspace {
             && held.repeats(event)
         {
             self.consumed_keys.insert(held.code);
+            if self.held_prefix_cycle.is_some_and(|cycle| {
+                !cycle.prefix.mods.is_empty()
+                    && !event.mods.binding_mods().contains(cycle.prefix.mods)
+            }) {
+                self.end_held_prefix_cycle();
+            }
             if let Some(action) = held.action.filter(|action| action.repeats()) {
+                let window = self.window_of(pane);
+                let events = self.events.len();
                 self.perform(action, pane)?;
+                let after_pane = self.keyboard_pane_after(window, events);
+                if let Some(held) = &mut self.held_sequence {
+                    held.other_pane = after_pane != Some(pane);
+                }
+                if action == Action::FirstAgent {
+                    self.follow_held_prefix_cycle(window, after_pane);
+                }
             }
             return Ok(true);
         }
@@ -2755,6 +2892,39 @@ impl Workspace {
         // action that moved the focus to a text field of the frontend). A modifier does not.
         if event.action == KeyAction::Press && !is_modifier(event.code) {
             self.held_sequence = None;
+        }
+        if let Some(cycle) = self.held_prefix_cycle {
+            if event.action == KeyAction::Release {
+                return Ok(false);
+            }
+            if !cycle.prefix.mods.is_empty()
+                && !event.mods.binding_mods().contains(cycle.prefix.mods)
+            {
+                self.end_held_prefix_cycle();
+            } else if cycle.repeats_prefix(event) {
+                self.consumed_keys.insert(event.code);
+                return Ok(true);
+            } else if is_modifier(event.code) {
+                return Ok(false);
+            } else if cycle.matches_second(event) {
+                self.consumed_keys.insert(event.code);
+                self.held_sequence = Some(HeldSequence {
+                    code: event.code,
+                    action: Some(Action::FirstAgent),
+                    other_pane: false,
+                });
+                let window = self.window_of(pane);
+                let events = self.events.len();
+                self.perform(Action::FirstAgent, pane)?;
+                let after_pane = self.keyboard_pane_after(window, events);
+                if let Some(held) = &mut self.held_sequence {
+                    held.other_pane = after_pane != Some(pane);
+                }
+                self.follow_held_prefix_cycle(window, after_pane);
+                return Ok(true);
+            } else {
+                self.end_held_prefix_cycle();
+            }
         }
         let Some(pending) = self.pending_sequence else {
             // In copy mode its keys come first: Ctrl-F is a page down there. Navigation mode
@@ -2780,6 +2950,8 @@ impl Workspace {
                 window,
                 pane,
                 first,
+                first_code: event.code,
+                first_held: true,
             });
             self.push(WorkspaceEvent::PrefixPending {
                 window,
@@ -2807,8 +2979,8 @@ impl Workspace {
         if event.action == KeyAction::Repeat {
             return Ok(true);
         }
-        self.end_key_sequence();
         if event.code == KeyCode::Unidentified && event.text.is_some() {
+            self.end_key_sequence();
             return Ok(false);
         }
         self.consumed_keys.insert(event.code);
@@ -2820,43 +2992,132 @@ impl Workspace {
         });
         // Escape always cancels: no sequence has it as its second key.
         if event.code == KeyCode::Escape {
+            self.end_key_sequence();
+            self.end_first_agent_cycle();
             return Ok(true);
         }
-        if let Some(binding) = self
+        let matched = self
             .bindings
-            .lookup_sequence_end_binding(pending.first, event)
-            .cloned()
-        {
-            match binding {
-                Binding::Action(action) => {
-                    let window = self.window_of(pane);
-                    let events = self.events.len();
-                    if let Some(held) = &mut self.held_sequence {
-                        held.action = Some(action);
-                    }
-                    self.perform(action, pane)?;
-                    // An action that gives the keyboard to a text field of the frontend keeps the
-                    // pane: the release of the key can go to the field, so a later press of the key
-                    // in the terminal is a new key.
-                    let other_pane = self.keyboard_pane_after(window, events) != Some(pane);
-                    if let Some(held) = &mut self.held_sequence {
-                        held.other_pane = other_pane;
-                    }
+            .lookup_sequence_end_entry(pending.first, event)
+            .map(|(second, binding)| (second, binding.clone()))
+            .or_else(|| {
+                if self.bindings.prefix() != Some(pending.first)
+                    || pending.first.mods.is_empty()
+                    || !event.mods.binding_mods().contains(pending.first.mods)
+                {
+                    return None;
                 }
-                Binding::Send(send) => {
-                    if let Some(session) = self.session(pane)
-                        && !session.copy_mode()
-                        && (send.scope == SendScope::Always || session.is_primary_legacy_keys())
-                    {
-                        session.send_typed_bytes(&send.bytes);
-                        for peer in self.broadcast_peers(pane) {
-                            let _ = peer.send_typed_bytes(&send.bytes);
-                        }
+                let stripped = KeyEvent {
+                    mods: event.mods & !pending.first.mods,
+                    ..event.clone()
+                };
+                self.bindings
+                    .lookup_sequence_end_entry(pending.first, &stripped)
+                    .filter(|(_, binding)| matches!(binding, Binding::Action(Action::FirstAgent)))
+                    .map(|(second, binding)| (second, binding.clone()))
+            });
+        let arm_held_prefix = matches!(matched, Some((_, Binding::Action(Action::FirstAgent))))
+            && self.bindings.prefix() == Some(pending.first)
+            && if pending.first.mods.is_empty() {
+                pending.first_held
+            } else {
+                event.mods.binding_mods().contains(pending.first.mods)
+            };
+        if arm_held_prefix {
+            // Keep the prefix indicator on screen as it transitions into `held_prefix_cycle`.
+            self.pending_sequence = None;
+        } else {
+            self.end_key_sequence();
+        }
+        match matched {
+            Some((second, Binding::Action(action))) => {
+                let window = self.window_of(pane);
+                let events = self.events.len();
+                if let Some(held) = &mut self.held_sequence {
+                    held.action = Some(action);
+                }
+                self.perform(action, pane)?;
+                // An action that gives the keyboard to a text field of the frontend keeps the
+                // pane: the release of the key can go to the field, so a later press of the key
+                // in the terminal is a new key.
+                let after_pane = self.keyboard_pane_after(window, events);
+                let other_pane = after_pane != Some(pane);
+                if let Some(held) = &mut self.held_sequence {
+                    held.other_pane = other_pane;
+                }
+                if arm_held_prefix {
+                    self.held_prefix_cycle = Some(HeldPrefixCycle {
+                        window: pending.window,
+                        pane: pending.pane,
+                        prefix: pending.first,
+                        prefix_code: pending.first_code,
+                        second,
+                    });
+                    self.follow_held_prefix_cycle(window, after_pane);
+                }
+            }
+            Some((_, Binding::Send(send))) => {
+                self.end_first_agent_cycle();
+                if let Some(session) = self.session(pane)
+                    && !session.copy_mode()
+                    && (send.scope == SendScope::Always || session.is_primary_legacy_keys())
+                {
+                    session.send_typed_bytes(&send.bytes);
+                    for peer in self.broadcast_peers(pane) {
+                        let _ = peer.send_typed_bytes(&send.bytes);
                     }
                 }
             }
+            None => {
+                self.end_first_agent_cycle();
+            }
         }
         Ok(true)
+    }
+
+    /// Move an active `held_prefix_cycle` indicator to the newly focused pane and window,
+    /// emitting `PrefixPending` hide/show events when the window changes.
+    fn follow_held_prefix_cycle(
+        &mut self,
+        fallback_window: Option<WindowId>,
+        after_pane: Option<PaneId>,
+    ) {
+        let Some(old) = self.held_prefix_cycle else {
+            return;
+        };
+        let new_pane = after_pane.unwrap_or(old.pane);
+        let new_window = after_pane
+            .and_then(|p| self.window_of(p))
+            .or(fallback_window)
+            .unwrap_or(old.window);
+        if let Some(cycle) = &mut self.held_prefix_cycle {
+            cycle.window = new_window;
+            cycle.pane = new_pane;
+        }
+        if new_window != old.window {
+            self.push(WorkspaceEvent::PrefixPending {
+                window: old.window,
+                pane: old.pane,
+                pending: false,
+            });
+            self.push(WorkspaceEvent::PrefixPending {
+                window: new_window,
+                pane: new_pane,
+                pending: true,
+            });
+        }
+    }
+
+    /// End a held-prefix `first_agent` cycle and hide its indicator, leaving
+    /// `agent_panes.cycle` intact so another `prefix+space` continues the cycle.
+    pub(super) fn end_held_prefix_cycle(&mut self) {
+        if let Some(cycle) = self.held_prefix_cycle.take() {
+            self.push(WorkspaceEvent::PrefixPending {
+                window: cycle.window,
+                pane: cycle.pane,
+                pending: false,
+            });
+        }
     }
 
     /// The pane that gets the keyboard after an action on a pane of `window`, with the events
@@ -2881,14 +3142,18 @@ impl Workspace {
     /// sends it to [`Workspace::key`] past its input method. The window of the pane shows
     /// an indicator ([`WorkspaceEvent::PrefixPending`]).
     pub fn prefix_pending(&self) -> bool {
-        self.pending_sequence.is_some()
+        self.pending_sequence.is_some() || self.held_prefix_cycle.is_some()
     }
 
-    /// The first key of the waiting key sequence, as the platform writes it (`Ctrl+F`),
-    /// for the indicator; `None` when no sequence waits.
+    /// The first key of the waiting key sequence (or held-prefix `first_agent` cycle), as
+    /// the platform writes it (`Ctrl+F`), for the indicator; `None` when none is active.
     pub fn pending_sequence_label(&self) -> Option<String> {
         self.pending_sequence
             .map(|pending| pending.first.label(self.platform))
+            .or_else(|| {
+                self.held_prefix_cycle
+                    .map(|cycle| cycle.prefix.label(self.platform))
+            })
     }
 
     /// End the wait of a key sequence with no action, if one waits. The core does it at a
@@ -2911,6 +3176,7 @@ impl Workspace {
     /// of the pane.
     pub fn text_without_key(&mut self, pane: PaneId) -> bool {
         self.end_key_sequence();
+        self.end_first_agent_cycle();
         !self.navigating_in(pane)
     }
 
@@ -2926,6 +3192,12 @@ impl Workspace {
     /// The release of `code` came to a widget of the frontend that is not a terminal: the
     /// hold of [`Workspace::held_key`] ends.
     pub fn held_key_released(&mut self, code: KeyCode) {
+        if self
+            .held_prefix_cycle
+            .is_some_and(|cycle| cycle.released_by(code))
+        {
+            self.end_held_prefix_cycle();
+        }
         if self.held_sequence.is_some_and(|held| held.code == code) {
             self.held_sequence = None;
         }
@@ -2969,7 +3241,10 @@ impl Workspace {
     /// of a sequence (also as a press in the pane that the action focused). Also each key
     /// while navigation mode is on, and the held key that ended the mode.
     pub fn key_is_bound(&self, event: &KeyEvent) -> bool {
-        self.prefix_pending()
+        self.pending_sequence.is_some()
+            || self
+                .held_prefix_cycle
+                .is_some_and(|cycle| cycle.claims(event))
             || self.navigation_on()
             || self.navigation_end_key == Some(event.code)
             || self.lookup_key(event).is_some()
@@ -2984,7 +3259,10 @@ impl Workspace {
     /// Like [`Workspace::key_is_bound`], scoped to `pane` so per-profile send bindings,
     /// `PrimaryScreen` scope, and per-window space availability are checked accurately.
     pub fn key_is_bound_in(&self, pane: PaneId, event: &KeyEvent) -> bool {
-        self.prefix_pending()
+        self.pending_sequence.is_some()
+            || self
+                .held_prefix_cycle
+                .is_some_and(|cycle| cycle.claims(event))
             || self.navigation_on()
             || self.navigation_end_key == Some(event.code)
             || self.shortcut_in(pane, event).is_some()
@@ -3027,6 +3305,7 @@ impl Workspace {
     pub fn mouse(&mut self, pane: PaneId, event: &MouseEvent) -> Result<MouseOutcome> {
         if event.action == MouseAction::Press {
             self.end_key_sequence();
+            self.end_first_agent_cycle();
             self.end_sidebar_navigation();
         }
         let Some(session) = self.session(pane) else {
@@ -3102,6 +3381,7 @@ impl Workspace {
     /// [`Workspace::paste_unchecked`].
     pub fn paste(&mut self, pane: PaneId, text: &str) -> Result<PasteOutcome> {
         self.end_key_sequence();
+        self.end_first_agent_cycle();
         if !self.config.clipboard.confirm_paste {
             return self
                 .paste_unchecked(pane, text)
@@ -3162,6 +3442,7 @@ impl Workspace {
     /// text. Empty text pastes nothing.
     pub fn paste_escaped(&mut self, pane: PaneId, text: &str) -> Result<QuotedPaste> {
         self.end_key_sequence();
+        self.end_first_agent_cycle();
         let text = text
             .strip_suffix('\n')
             .map_or(text, |text| text.strip_suffix('\r').unwrap_or(text));
@@ -3189,6 +3470,7 @@ impl Workspace {
 
     pub fn paste_unchecked(&mut self, pane: PaneId, text: &str) -> Result<()> {
         self.end_key_sequence();
+        self.end_first_agent_cycle();
         let Some(session) = self.session(pane) else {
             return Ok(());
         };
@@ -3254,6 +3536,7 @@ impl Workspace {
     /// submitting with Enter, then clear its draft and close the composer for `pane`.
     pub fn send_composer(&mut self, pane: PaneId, text: &str, submit: bool) -> Result<()> {
         self.end_key_sequence();
+        self.end_first_agent_cycle();
         if let Some(session) = self.session(pane) {
             session.send_composer(text, submit)?;
             for peer in self.broadcast_peers(pane) {
@@ -3900,6 +4183,9 @@ impl Workspace {
         // An action from a menu, the palette or a script ends the wait of a key sequence,
         // and navigation mode where the window is now.
         self.end_key_sequence();
+        if action != Action::FirstAgent {
+            self.end_first_agent_cycle();
+        }
         if action != Action::NavigateSidebar {
             self.end_sidebar_navigation();
         }
@@ -5110,6 +5396,7 @@ impl Workspace {
 
     fn apply_config(&mut self, result: std::result::Result<Config, ConfigError>) {
         self.end_key_sequence();
+        self.end_first_agent_cycle();
         match result {
             Ok(config) => {
                 let old = std::mem::replace(&mut self.config, config);

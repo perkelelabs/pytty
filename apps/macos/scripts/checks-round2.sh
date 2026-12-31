@@ -168,7 +168,7 @@ check_manage_profiles() {
   drive ui press 0                       # General > Default profile: Manage Profiles…
   settings_run general
   grep -q '^profiles: home, work' "$tmp/last-options.txt" || fail "B11: Manage Profiles… of General did not select the Profiles tab: $(head -3 "$tmp/last-options.txt")"
-  drive ui press 8                       # Hotkey Window > Profile: Manage Profiles… (after the 2 recorders and 3 steppers)
+  drive ui press 3                       # Hotkey Window > Profile: Manage Profiles… (after the recorder and the stepper)
   settings_run hotkey
   grep -q '^profiles: home, work' "$tmp/last-options.txt" || fail "B11: Manage Profiles… of Hotkey Window did not select the Profiles tab: $(head -3 "$tmp/last-options.txt")"
   "$here/smoke.sh" - <<STEPS
@@ -210,7 +210,7 @@ check_color_overrides() {
 # --- A12, A7: the hotkey animation help and the repeat mark switch -------------------------
 b12() {
   texts > "$tmp/h-texts.txt"
-  ui type 4 0  # Animation (ms) = 0 (after 2 fields of the visor, the height and the width)
+  ui type 2 0  # Animation (ms) = 0 (after the height and the width)
   cfg animation_ms > "$tmp/h-animation.txt"
 }
 check round2 hotkey-animation
@@ -226,8 +226,8 @@ check_hotkey_animation() {
 # ADR 0001: the number fields of height and width write a percentage as a string when the
 # row shows a share (the default: 80 % both ways, ADR 0025; typing it writes nothing).
 bh() {
-  ui type 2 30; cfg height > "$tmp/h-height.txt"
-  ui type 3 60; cfg width > "$tmp/h-width.txt"
+  ui type 0 30; cfg height > "$tmp/h-height.txt"
+  ui type 1 60; cfg width > "$tmp/h-width.txt"
 }
 check round2 hotkey-percent
 check_hotkey_percent() {

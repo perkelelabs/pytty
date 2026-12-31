@@ -2,7 +2,7 @@
 # PYTTY_GNOME_EXTENSION=on (installed in the container and turned on before the shell
 # starts, as after a login). Screens: 1600x1000 with the top bar (work area 1600x968 at y 32)
 # and 1280x800 at its right. The frames come from the shell and are the core's rule. A change
-# in the preferences moves the open window. GNOME's own open animation stays (no slide). The
+# in the preferences moves the open window. Show and hide are always instant (no animation). The
 # extension goes off and on while pytty runs.
 # Checks print "extension-gnome-check <name>: ok|FAIL".
 exec mkdir -p ~/.config/pytty && printf '[hotkey]\nshortcut = "ctrl+alt+k"\nhide_on_focus_loss = false\nanimation_ms = 0\n' > ~/.config/pytty/config.toml
@@ -24,7 +24,7 @@ prefs hotkey
 prefs-shows no-link GNOME Shell Extension != GNOME
 prefs-shows no-position-note Position != GNOME chooses
 prefs-shows no-screen-note Screen != No effect
-prefs-subtitle animation-note Animation (ms): GNOME animates it unless it is Off.
+prefs-subtitle animation-note Animation (ms): No effect on GNOME: always instant show and hide.
 shot prefs
 prefs-choose Position=Left
 exec /src/docker/quick-frame.sh extension-gnome left '0,129 1280x774'

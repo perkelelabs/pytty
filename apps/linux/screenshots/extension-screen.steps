@@ -4,9 +4,9 @@
 # the pointer, and each show of the hotkey window is a new window for GNOME. With Screen
 # "Primary" and the pointer on screen 1, no frame of the window (or of the copy that GNOME's
 # size change animation moves) may show on screen 1; the same for Screen "Focused" with the
-# pointer on the other screen, for Full Screen, and for Right (next to screen 1). Animation Off
-# (0) shows it at once; with 150 GNOME's open animation runs there, unless the window is
-# invisible until it has its frame. The first show here (Off),
+# pointer on the other screen, for Full Screen, and for Right (next to screen 1). With the
+# extension, both Animation Off (0) and 150 show the window at once with no animation. The
+# first show here (Off),
 # later shows, and the first show with 150 in extension-screen.steps2 (a second launch).
 # pyttyWatchFrames of docker/gnome-shell-test.js records each painted frame. Checks print
 # "extension-screen-check <name>: ok|FAIL"; "extension-screen-frames <name>" lists the frames.
@@ -53,7 +53,7 @@ exec sed -i 's/^screen = .*/&\nposition = "right"\nheight = "100%"\nwidth = "40%
 do reload_config
 gaction app.toggle-quick-terminal
 expect-quick right-shown shown
-exec /src/docker/quick-frame.sh --frames extension-screen right 0 '*animated=yes'
+exec /src/docker/quick-frame.sh --frames extension-screen right 0 '*animated=no'
 gaction app.toggle-quick-terminal
 expect-quick right-hidden hidden
 # Full screen on screen 0, Off and 150.
@@ -68,7 +68,7 @@ exec sed -i 's/^animation_ms.*/animation_ms = 150/' ~/.config/pytty/config.toml
 do reload_config
 gaction app.toggle-quick-terminal
 expect-quick full-on-shown shown
-exec /src/docker/quick-frame.sh --frames extension-screen full-on 0 '*animated=yes'
+exec /src/docker/quick-frame.sh --frames extension-screen full-on 0 '*animated=no'
 exec /src/docker/quick-frame.sh extension-screen full-on-frame '0,0 1600x1000 fullscreen'
 gaction app.toggle-quick-terminal
 expect-quick full-on-hidden hidden
@@ -112,7 +112,7 @@ do reload_config
 exec /src/docker/quick-frame.sh --pointer 2200 400
 gaction app.toggle-quick-terminal
 expect-quick pointer-shown shown
-exec /src/docker/quick-frame.sh --frames extension-screen pointer 1 '*animated=yes'
+exec /src/docker/quick-frame.sh --frames extension-screen pointer 1 '*animated=no'
 # The next launch (extension-screen.steps2) starts with the first show at 150, Primary.
 exec sed -i 's/^screen = .*/screen = "primary"/' ~/.config/pytty/config.toml
 exec /src/docker/quick-frame.sh --shell-log extension-screen

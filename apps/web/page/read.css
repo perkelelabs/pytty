@@ -103,7 +103,8 @@
 
 /* What the terminal shows now, and the way to the newest. */
 .read .asks { margin: 14px 0 0; padding: 12px; border-radius: 14px; background: var(--read-box); box-shadow: inset 0 0 0 1.5px var(--accent, #3584e4); display: grid; gap: 9px; }
-.read .asks .words { white-space: pre-wrap; }
+.read .asks .words { white-space: pre-wrap; overflow-wrap: anywhere; }
+.read .asks .command { margin: 0; padding: 9px 11px; border-radius: 9px; background: color-mix(in srgb, currentColor 7%, transparent); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 40vh; overflow-y: auto; font: 13px/1.45 "Adwaita Mono", ui-monospace, monospace; }
 .read .asks .choice { text-align: left; min-height: 44px; padding: 9px 13px; border-radius: 11px; background: color-mix(in srgb, var(--accent, #3584e4) 20%, transparent); }
 .read .asks .choice b { display: block; font-weight: 600; }
 .read .asks .choice small { display: block; font-size: 13.5px; line-height: 1.35; opacity: .75; }
