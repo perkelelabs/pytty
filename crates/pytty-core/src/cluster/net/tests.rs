@@ -388,3 +388,106 @@ fn addresses() {
     assert_eq!(split_port("fd7a:115c:a1e0::1"), ("fd7a:115c:a1e0::1", None));
     assert_eq!(split_port("[fd7a::1]:81"), ("[fd7a::1]", Some(81)));
 }
+
+#[test]
+fn forgotten_records_do_not_loop_in_a_mesh() {
+    use super::super::state::{Field, SpacePlace, SpaceRecord, Stamp, TabPlace, TabRecord};
+
+    let ports = [free_port(), free_port(), free_port()];
+    let dirs = [Dir::new(), Dir::new(), Dir::new()];
+    let wakes = [
+        Arc::new(AtomicUsize::new(0)),
+        Arc::new(AtomicUsize::new(0)),
+        Arc::new(AtomicUsize::new(0)),
+    ];
+    let start = |name: &str, i: usize, peers: &[u16]| {
+        let setup = ClusterSetup {
+            listen: Some(([127, 0, 0, 1], ports[i]).into()),
+            gate: Arc::new(Here),
+            dial: None,
+            dir: Some(dirs[i].0.clone()),
+        };
+        let settings = Settings {
+            name: name.to_owned(),
+            owner: "me".to_owned(),
+            peers: peers
+                .iter()
+                .map(|port| format!("127.0.0.1:{port}"))
+                .collect(),
+            address: Some(format!("127.0.0.1:{}", ports[i])),
+            movers: Vec::new(),
+        };
+        let count = wakes[i].clone();
+        Node::start(setup, settings, move || {
+            count.fetch_add(1, Ordering::Relaxed);
+        })
+    };
+    let a = start("a", 0, &[ports[1], ports[2]]);
+    let b = start("b", 1, &[ports[0], ports[2]]);
+    let c = start("c", 2, &[ports[0], ports[1]]);
+    wait("full triangle", LONG, || {
+        connected(&a) == 2 && connected(&b) == 2 && connected(&c) == 2
+    });
+
+    add_tab(&a, "x/1");
+    wait("all have x/1", LONG, || {
+        sessions(&a) == ["x/1"] && sessions(&b) == ["x/1"] && sessions(&c) == ["x/1"]
+    });
+    let _ = (a.take_news(), b.take_news(), c.take_news());
+    for w in &wakes {
+        w.store(0, Ordering::Relaxed);
+    }
+
+    // A superseded adopted tab/space with Stamp(0, "") is immediately dropped by `forget_old()`.
+    // Sending it into a 3-node mesh must not bounce around forever or wake any node.
+    let mut stale = State::default();
+    stale.spaces.insert(
+        "x/found".to_owned(),
+        SpaceRecord {
+            place: Some(Field {
+                at: Stamp::default(),
+                is: SpacePlace {
+                    machine: "x".to_owned(),
+                    order: "i".to_owned(),
+                },
+            }),
+            name: None,
+        },
+    );
+    stale.tabs.insert(
+        "x/1+adopted".to_owned(),
+        TabRecord {
+            place: Some(Field {
+                at: Stamp::default(),
+                is: TabPlace {
+                    space: "x/found".to_owned(),
+                    order: "i".to_owned(),
+                },
+            }),
+            title: None,
+            nodes: Some(Field {
+                at: Stamp::default(),
+                is: vec![SharedNode::Session {
+                    session: "x/1".to_owned(),
+                }],
+            }),
+            favorite: None,
+        },
+    );
+    a.shared.inner.lock().send(&stale, None);
+
+    std::thread::sleep(GATHER * 10);
+    assert_eq!(wakes[0].load(Ordering::Relaxed), 0);
+    assert_eq!(wakes[1].load(Ordering::Relaxed), 0);
+    assert_eq!(wakes[2].load(Ordering::Relaxed), 0);
+    assert!(!a.take_news() && !b.take_news() && !c.take_news());
+}
+
+#[test]
+fn save_deadline_is_skipped_when_save_cannot_run() {
+    let since = Instant::now();
+    assert_eq!(save_at(false, true, Some(since)), None);
+    assert_eq!(save_at(true, false, Some(since)), None);
+    assert_eq!(save_at(true, true, None), None);
+    assert_eq!(save_at(true, true, Some(since)), Some(since + SAVE_AFTER));
+}

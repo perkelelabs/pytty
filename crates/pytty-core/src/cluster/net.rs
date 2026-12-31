@@ -585,8 +585,8 @@ fn keep(shared: &Arc<Shared>) {
                 next = next.min((*at).max(now + Duration::from_millis(100)));
             }
         }
-        if let Some(since) = inner.unsaved {
-            next = next.min(since + SAVE_AFTER);
+        if let Some(at) = save_at(inner.active, shared.setup.dir.is_some(), inner.unsaved) {
+            next = next.min(at);
         }
         shared.changed.wait_until(&mut inner, next);
         if inner.stopped {
@@ -961,11 +961,15 @@ impl Shared {
                 return Ok(());
             }
             inner.clock.saw(&state);
-            let new = inner.state.merge(state);
+            let mut new = inner.state.merge(state);
             if new.is_empty() {
                 continue;
             }
             inner.state.forget_old();
+            new.retain_in(&inner.state);
+            if new.is_empty() {
+                continue;
+            }
             inner.send(&new, Some(id));
             inner.news = true;
             inner.dirty();
@@ -1032,6 +1036,15 @@ impl Shared {
             send(stream, &message)?;
         }
     }
+}
+
+/// When `keep` should wake up to save `cluster.json`. Only when `save` will actually write it:
+/// otherwise an expired `unsaved` timestamp would make `wait_until` return at once in a tight loop.
+fn save_at(active: bool, has_dir: bool, unsaved: Option<Instant>) -> Option<Instant> {
+    (active && has_dir)
+        .then_some(unsaved)
+        .flatten()
+        .map(|since| since + SAVE_AFTER)
 }
 
 /// The host and the port of an address. An IPv6 address without brackets has no port.

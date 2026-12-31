@@ -702,6 +702,13 @@ impl State {
         self.forget_before(now().saturating_sub(KEPT.as_millis() as u64));
     }
 
+    /// Keep only the records that are still in `kept` (after [`State::forget_old`]).
+    pub fn retain_in(&mut self, kept: &Self) {
+        self.spaces.retain(|id, _| kept.spaces.contains_key(id));
+        self.tabs.retain(|id, _| kept.tabs.contains_key(id));
+        self.sessions.retain(|id, _| kept.sessions.contains_key(id));
+    }
+
     fn forget_before(&mut self, limit: u64) {
         let live: HashSet<String> = self.spaces().tabs().map(|tab| tab.id.clone()).collect();
         let sessions = &self.sessions;
