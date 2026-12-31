@@ -47,11 +47,10 @@ final class Core {
             new = new.replacing(old, with: "name = \"\(Self.machine)\"\ntransport = [\"unix\"")
             #endif
             if !new.contains("[cluster]") { new = Self.cluster + new }
-            if !new.contains("[sidebar]") { new = Self.sidebar + new }
             if new != text { try? new.write(to: config, atomically: true, encoding: .utf8) }
         } else {
             #if PYTTY_VM
-            let text = Self.sidebar + Self.cluster + """
+            let text = Self.cluster + """
                 [font]
                 size = 12
 
@@ -65,7 +64,7 @@ final class Core {
 
                 """
             #else
-            let text = Self.sidebar + Self.cluster + """
+            let text = Self.cluster + """
                 [font]
                 size = 12
 
@@ -100,15 +99,6 @@ final class Core {
     private static let cluster = """
         [cluster]
         enabled = true
-
-
-        """
-
-    /// The agents of all machines in one list, those that need the user first.
-    private static let sidebar = """
-        [sidebar]
-        agents_scope = "all"
-        agents_sort = "priority"
 
 
         """
