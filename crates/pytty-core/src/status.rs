@@ -217,6 +217,22 @@ impl StatusTracker {
         }))
     }
 
+    /// The `tyttyy` session keeps the report `kept` now. When the user saw a result on another
+    /// device, that is what [`Self::end_seen`] gave there: `idle` with the id of the result,
+    /// or no report when the program ended. Returns whether a record ended.
+    pub(crate) fn seen_elsewhere(&mut self, kept: Option<&ProgramStatusReport>) -> bool {
+        let ended = self.ended;
+        let before = self.records.len();
+        self.records.retain(|(_, r)| {
+            let is_seen = match kept {
+                Some(kept) => kept.state == ProgramState::Idle && kept.id == r.id,
+                None => ended,
+            };
+            !(is_seen && matches!(r.state, ProgramState::Done | ProgramState::Error))
+        });
+        self.records.len() != before
+    }
+
     /// The records come from old output, which has also the results that the user saw. The
     /// session keeps the report that is true now: `kept`.
     #[cfg_attr(not(unix), allow(dead_code))]
@@ -336,6 +352,53 @@ mod tests {
         let kept = status.seen().unwrap();
         assert_eq!(kept.state, ProgramState::Clear, "the program ended");
         assert!(status.snapshot().records.is_empty());
+    }
+
+    /// What a look on one device leaves in the session ends the result on another device.
+    #[test]
+    fn a_result_seen_elsewhere_ends_here() {
+        let prompt = VtEvent::Semantic(SemanticMark::PromptStart { aid: None });
+        for state in [ProgramState::Done, ProgramState::Error] {
+            for program_ended in [false, true] {
+                let (mut there, mut here) = (StatusTracker::default(), StatusTracker::default());
+                for status in [&mut there, &mut here] {
+                    status.apply(&report(None, state, Some("claude")));
+                    if program_ended {
+                        status.apply(&prompt);
+                    }
+                }
+                let left = there.seen().unwrap();
+                // A session keeps no report after `clear`.
+                let kept = Some(&left).filter(|left| left.state != ProgramState::Clear);
+                assert_eq!(kept.is_none(), program_ended);
+                assert!(here.seen_elsewhere(kept));
+                assert!(here.snapshot().records.is_empty());
+                assert!(!here.seen_elsewhere(kept));
+            }
+        }
+    }
+
+    #[test]
+    fn other_reports_of_the_session_end_no_result() {
+        let kept = |id: Option<&str>, state| match report(id, state, None) {
+            VtEvent::ProgramStatus(report) => report,
+            _ => unreachable!(),
+        };
+        let mut status = StatusTracker::default();
+        status.apply(&report(Some("eu-west"), ProgramState::Done, None));
+        for state in [
+            ProgramState::Working,
+            ProgramState::Blocked,
+            ProgramState::Done,
+            ProgramState::Error,
+        ] {
+            assert!(!status.seen_elsewhere(Some(&kept(Some("eu-west"), state))));
+        }
+        // The result of another part of the work.
+        assert!(!status.seen_elsewhere(Some(&kept(None, ProgramState::Idle))));
+        // The program runs: it removed another record itself.
+        assert!(!status.seen_elsewhere(None));
+        assert_eq!(status.snapshot().records[0].state, ProgramState::Done);
     }
 
     /// A look at the pane ends a `done` record. An `error` record stays until a key press.

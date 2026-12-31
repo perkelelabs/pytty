@@ -4208,6 +4208,10 @@ impl Pipeline {
                     self.apply_stream_resize(size);
                     continue;
                 }
+                Ok(pytty_pty::ReadEvent::Status(kept)) => {
+                    self.apply_stream_status(kept);
+                    continue;
+                }
                 Ok(pytty_pty::ReadEvent::Data(n)) => n,
                 Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(_) => break,
@@ -4226,14 +4230,33 @@ impl Pipeline {
         }
     }
 
-    /// Resize the local VT in stream order after any buffered bytes finish parsing.
-    fn apply_stream_resize(&self, size: PtySize) {
+    /// Wait until the buffered bytes are with the parser. The lock of the parser then waits
+    /// for the end of the parsing.
+    fn wait_for_backlog(&self) {
         let mut backlog = self.backlog.lock();
         while backlog.thread && !backlog.data.is_empty() {
             self.more.notify_one();
             self.room.wait(&mut backlog);
         }
-        drop(backlog);
+    }
+
+    /// A `tyttyy` session keeps another report now, in stream order. Reports of the program
+    /// are in the output too: this is for a result that the user saw on another device.
+    fn apply_stream_status(&self, kept: Option<StatusReport>) {
+        let kept = match kept.map(from_tyttyy_report) {
+            // A state that this version does not know.
+            Some(None) => return,
+            kept => kept.flatten(),
+        };
+        self.wait_for_backlog();
+        let _parser = self.parser.lock();
+        self.shared
+            .update_status(|status| status.seen_elsewhere(kept.as_ref()));
+    }
+
+    /// Resize the local VT in stream order after any buffered bytes finish parsing.
+    fn apply_stream_resize(&self, size: PtySize) {
+        self.wait_for_backlog();
         let _parser = self.parser.lock();
         let mut vt = self.shared.vt.lock();
         let cur = vt.size();

@@ -1486,6 +1486,82 @@ fn a_remote_pane_continues_after_a_lost_network_with_what_was_typed() {
     assert!(text.contains("before"), "{text}");
 }
 
+/// Two devices show the same session. A result that the user sees on one of them ends on the
+/// other one too: at once, and when the other one had no network at that moment.
+#[test]
+fn a_result_seen_on_one_device_ends_on_the_other() {
+    let Ok(bin) = find_tyttyy_bin() else {
+        eprintln!("skipping: tyttyy binary not present");
+        return;
+    };
+    let state = TempState::new("devices");
+    let network = Network::new(&state);
+    network.connect();
+    let (mut far, _) = Workspace::new(network.config(&bin), Arc::new(|_: Notify| {}));
+    // Each line that comes in is a new result.
+    let script = "stty -echo; echo ready
+        while read -r line; do printf '\\033]7501;state=done:app=claude\\007%s\\n' \"$line\"; done";
+    let options = SpawnOptions {
+        host: Some("far".into()),
+        command: Some(vec!["/bin/sh".into(), "-c".into(), script.into()]),
+        ..SpawnOptions::default()
+    };
+    let win = far.open_window_with(None, &options).unwrap();
+    let far = far.session(far.focused_pane(win).unwrap()).unwrap();
+    wait_for_text(far, "ready", Duration::from_secs(5));
+    let (_, id) = far.tyttyy_identity().unwrap();
+
+    let conn = TyttyyConnection::connect("local", vec![bin, "serve".into()]).unwrap();
+    let config = SessionConfig {
+        size: GridSize::new(80, 24),
+        tyttyy: Some(conn),
+        tyttyy_session: Some(id),
+        ..SessionConfig::default()
+    };
+    let near = Session::spawn(config, Arc::new(|| {})).unwrap();
+    wait_for_text(&near, "ready", Duration::from_secs(5));
+
+    let wait_for_done = |session: &Session, want: bool, step: &str| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let records = session.status().records;
+            if records.iter().any(|r| r.state == ProgramState::Done) == want {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{step}: want {want}, got {records:?}"
+            );
+            thread::sleep(Duration::from_millis(25));
+        }
+    };
+    near.write(b"one\n");
+    wait_for_done(&near, true, "new here");
+    wait_for_done(far, true, "new there");
+    // The key is no full line: the program does not answer it.
+    assert!(near.send_typed_bytes(b"t"));
+    wait_for_done(&near, false, "seen here");
+    wait_for_done(far, false, "seen there");
+
+    near.write(b"wo\n");
+    wait_for_done(&near, true, "second here");
+    wait_for_done(far, true, "second there");
+    network.lose();
+    thread::sleep(Duration::from_millis(300));
+    assert!(near.send_typed_bytes(b"t"));
+    wait_for_done(&near, false, "seen while away");
+    wait_for_done(far, true, "away");
+    network.connect();
+    wait_for_done(far, false, "back");
+
+    // A new result comes to both.
+    near.write(b"hree\n");
+    wait_for_done(&near, true, "third here");
+    wait_for_done(far, true, "third there");
+    thread::sleep(Duration::from_millis(300));
+    wait_for_done(far, true, "third stays");
+}
+
 #[test]
 fn restored_remote_panes_wait_for_the_network() {
     let Ok(bin) = find_tyttyy_bin() else {
