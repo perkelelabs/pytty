@@ -58,6 +58,8 @@ final class WindowGroup {
         return view
     }()
     private var madeSidebar = false
+    /// The window with one tab whose tab bar `keepTabBar` shows.
+    private weak var keptTabBar: NSWindow?
     /// The width of the sidebar that the core keeps, nil while it is hidden
     /// (`refreshSidebar`).
     private(set) var sidebarWidth: CGFloat?
@@ -370,6 +372,39 @@ final class WindowGroup {
             windows.smokeLog("tab window of \(old) to tab \(new)")
         }
         return adopted
+    }
+
+    /// Keeps the native tab bar on screen for a space with one tab while another space of the
+    /// window has two or more: the panes and the sidebar do not move at a space change. AppKit
+    /// shows the bar by itself for two tabs. Called after `collectGarbage`, when only the tab
+    /// windows of the space on screen are left. A tab bar that the user shows with Show Tab Bar
+    /// stays.
+    func keepTabBar() {
+        guard case .tabs = presentation, windows.trackingTabWindow == nil,
+              tabWindows.count == 1, let window = activeWindow, let tabGroup = window.tabGroup,
+              tabGroup.windows.count == 1 else { return }
+        let wanted = spaces?.spaces.contains { $0.tabs.count > 1 } == true
+        if wanted != tabGroup.isTabBarVisible, wanted || keptTabBar === window {
+            Self.toggleTabBar(window)
+            windows.smokeLog("tab bar \(wanted ? "kept" : "hidden")")
+            keptTabBar = wanted ? window : nil
+        } else if !wanted {
+            keptTabBar = nil
+        }
+    }
+
+    /// Shows or hides the tab bar of `window` only: AppKit saves each change as the choice of the
+    /// user for all new windows, so the saved choice is put back.
+    private static func toggleTabBar(_ window: NSWindow) {
+        let defaults = UserDefaults.standard
+        // The spelling of AppKit.
+        func saved() -> [String: Any] {
+            defaults.dictionaryRepresentation().filter { $0.key.hasPrefix("NSWindowTabbingShoudShowTabBarKey") }
+        }
+        let before = saved()
+        window.toggleTabBar(nil)
+        for key in saved().keys where before[key] == nil { defaults.removeObject(forKey: key) }
+        for (key, value) in before { defaults.set(value, forKey: key) }
     }
 
     private func syncPanel(_ layout: WindowLayout, _ panel: NSWindow, views: [PaneID: TerminalView]) {

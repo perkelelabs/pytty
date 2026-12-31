@@ -519,6 +519,7 @@ final class TerminalWindows: CoreDelegate {
             }
         }
         collectGarbage()
+        groups.values.forEach { $0.keepTabBar() }
         updateDimming()
         observeTabGroups()
         showProgress()

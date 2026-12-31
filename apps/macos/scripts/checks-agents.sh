@@ -381,6 +381,53 @@ STEPS
   echo "checks: sidebar divider (gap, drag, reset, restore, drop guard) ok"
 }
 
+# The tab bar stays for a space with one tab while another space has two, so that the sidebar
+# and the panes do not move at a space change. It goes when no space has two tabs, and the
+# choice that AppKit saves for Show Tab Bar does not change.
+check agents steady-tab-bar
+check_steady_tab_bar() {
+  rm -rf "$PYTTY_STATE_DIR" "$tmp"/stb-*
+  : > "$PYTTY_CONFIG"
+  local saved
+  saved=$(defaults read com.perkelelabs.PyTTY 2> /dev/null | grep NSWindowTabbingShoudShowTabBarKey || true)
+  "$here/smoke.sh" - <<STEPS
+until:prompt
+core:new_space
+wait:0.4
+until:prompt
+windowinfo:$tmp/stb-single.txt
+core:new_tab
+until:tabs:2
+until:prompt
+wait:0.6
+windowinfo:$tmp/stb-two.txt
+core:select_space:1
+wait:0.8
+windowinfo:$tmp/stb-one-of-two.txt
+core:select_space:2
+wait:0.8
+windowinfo:$tmp/stb-back.txt
+core:close_tab
+until:tabs:1
+wait:0.8
+windowinfo:$tmp/stb-closed.txt
+core:select_space:1
+wait:0.8
+windowinfo:$tmp/stb-end.txt
+quit
+STEPS
+  bar() { sed -n 's/^  tabbar \(.*\)$/\1/p' "$tmp/stb-$1.txt" | head -1; }
+  [[ $(bar single) == "false "* ]] || fail "steady-tab-bar: a bar with one tab in each space: $(bar single)"
+  [[ $(bar two) == "true "* ]] || fail "steady-tab-bar: no bar with two tabs: $(bar two)"
+  [[ $(bar one-of-two) == "$(bar two)" ]] || fail "steady-tab-bar: the space with one tab: $(bar one-of-two), with two: $(bar two)"
+  [[ $(bar back) == "$(bar two)" ]] || fail "steady-tab-bar: back in the space with two tabs: $(bar back), before: $(bar two)"
+  [[ $(bar closed) == "$(bar single)" ]] || fail "steady-tab-bar: the second tab closed: $(bar closed), first: $(bar single)"
+  [[ $(bar end) == "$(bar single)" ]] || fail "steady-tab-bar: the other space at the end: $(bar end), first: $(bar single)"
+  [[ $(defaults read com.perkelelabs.PyTTY 2> /dev/null | grep NSWindowTabbingShoudShowTabBarKey || true) == "$saved" ]] \
+    || fail "steady-tab-bar: the saved choice of Show Tab Bar changed"
+  echo "checks: steady tab bar ok"
+}
+
 # The tab of an agent row moves to a space with a drag of the row and with its menu, also when
 # the tab is in a space that does not show; a drop on its own space moves nothing.
 check agents agents-move
