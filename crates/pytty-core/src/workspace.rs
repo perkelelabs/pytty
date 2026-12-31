@@ -5068,8 +5068,12 @@ impl Workspace {
                 // The shell there reports it; the files and processes of this computer do not
                 // tell anything about it. A program does not start in a directory that is gone,
                 // but `shell_integration::prepare_remote` lets a shell do so.
-                let shell = spawn.command.is_none() && self.config.shell_integration.enabled;
-                return sess.cwd().filter(|_| shell).map(|cwd| cwd.path);
+                // On Windows the command of the config does not go there (below).
+                let shell = self.platform == Platform::Windows
+                    || crate::shell_integration::integrates_remote_command(&config.command);
+                let keeps_cwd =
+                    spawn.command.is_none() && self.config.shell_integration.enabled && shell;
+                return sess.cwd().filter(|_| keeps_cwd).map(|cwd| cwd.path);
             }
             sess.working_directory()
         });

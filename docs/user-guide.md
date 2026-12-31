@@ -492,7 +492,8 @@ Programs you run directly and shells started with a script or `-c` are left alon
 is macOS's built-in bash 3.2 (install a newer bash, or use zsh). On
 [other machines](#machines) zsh and bash get it too: pytty sends its scripts when a session
 starts and writes them there to `~/.local/state/pytty/shell-integration`. Other shells there
-start without it. Turn it off with
+start without it. A new tab or split there starts in the current directory only for the login
+shell, zsh and bash. Turn it off with
 `shell_integration.enabled = false`, or pick parts with `shell_integration.features`.
 
 ## Links and semantic history

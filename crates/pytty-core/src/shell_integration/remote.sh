@@ -30,9 +30,14 @@ case ${shell##*/} in
         ) 2>/dev/null && ready=zsh
         ;;
     bash)
-        # The bash 3.2 of macOS is too old for the hooks.
+        # The bash 3.2 of macOS is too old for the hooks. A startup file can start zsh, so the
+        # files of zsh go too.
         "$shell" -c '((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 404))' 2>/dev/null &&
-            (umask 077 && put bash/pytty.bash "$PYTTY_SI_BASH") 2>/dev/null && ready=bash
+            (
+                umask 077
+                put bash/pytty.bash "$PYTTY_SI_BASH" && put zsh/.zshenv "$PYTTY_SI_ZSHENV" &&
+                    put zsh/pytty-integration.zsh "$PYTTY_SI_ZSH"
+            ) 2>/dev/null && ready=bash
         ;;
 esac
 features=$PYTTY_SI_FEATURES
