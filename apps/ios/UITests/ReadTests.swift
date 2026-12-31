@@ -19,7 +19,7 @@ extension UseTests {
         run("clear; ~/agents/\(command)")
         XCTAssert(toTerminal.waitForExistence(timeout: 15), "the conversation shows first")
         XCTAssert(part("two litres").waitForExistence(timeout: 10), "the answers are there")
-        XCTAssertFalse(app.keyboards.firstMatch.exists, "the keyboard is closed for reading")
+        XCTAssert(app.keyboards.firstMatch.waitForExistence(timeout: 3), "the keyboard is open for a message")
     }
 
     private func say(_ text: String, to name: String) {
@@ -54,6 +54,12 @@ extension UseTests {
         driver.key("delete").press(forDuration: 3)
         toConversation.tap()
         XCTAssert(part("You chose: No").waitForExistence(timeout: 10), "and one the conversation")
+        XCTAssert(app.keyboards.firstMatch.exists, "with its keyboard")
+        app.buttons["Hide Keyboard"].firstMatch.tap()
+        toTerminal.tap()
+        XCTAssert(toConversation.waitForExistence(timeout: 3))
+        toConversation.tap()
+        XCTAssert(app.keyboards.firstMatch.waitForExistence(timeout: 3), "the button opens the keyboard again")
         driver.shot("\(command)-back")
     }
 
@@ -80,6 +86,7 @@ extension UseTests {
         newTab()
         run("cd ~/work")
         start("claude --mb 0.3", "Claude")
+        app.buttons["Hide Keyboard"].firstMatch.tap()
         newTab()
         run("seq 1 9 | sed 's/^/RIGHT /'")
         driver.drag(terminal, from: left, to: right, speed: .fast)
