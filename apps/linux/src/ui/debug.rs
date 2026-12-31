@@ -13,6 +13,8 @@
 //! | `timestamp-marks <what> on\|off` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the focused pane's last frame has times with repeat marks on and at least one row that repeats the time above (`on`), or with repeat marks off (`off`) |
 //! | `windows` | Print every window's id, visibility, mapping and size, the size of its content, its tabs and its focused terminal, and each monitor with its scale |
 //! | `panes` | Print every pane view of the window: place in the window, pinned, shown, focus, title bar |
+//! | `access-button <title>` | Click the button `title` of the question that the agent in the focused pane asks (`access.rs`) |
+//! | `read-button` | Show the focused agent pane as a conversation, or as its terminal again |
 //! | `close-button` | Click the close button in the focused pane's title bar |
 //! | `pin-button` | Click the pin button in the focused pane's title bar |
 //! | `move-pane <n> <fx> <fy>` | Drop the focused pane on the `n`th pane (as `panes` lists them) at that fraction of its view: what a title bar drag does on drop |
@@ -1293,6 +1295,15 @@ async fn run(win: &PyTTYWindow, script: &str, screenshot: Option<&std::path::Pat
                     );
                 }
             }
+            "access-button" => {
+                let pressed = win
+                    .focused_pane()
+                    .is_some_and(|pane| super::access::debug_press(pane, arg));
+                if !pressed {
+                    eprintln!("PYTTY_DEBUG_SCRIPT: {step} {arg:?}: no such button");
+                }
+            }
+            "read-button" => win.toggle_reading(),
             "close-button" => match win
                 .focused_terminal()
                 .as_ref()

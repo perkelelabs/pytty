@@ -732,6 +732,16 @@ A pane is an agent pane when one of these is true:
   a result when you see it (see below), a report of an error when you type in the pane.
   An OSC 21337 status stays until the program removes it.
 
+### Questions of an agent in a koppi
+
+An agent that runs in a [koppi](https://github.com/perkelelabs/koppi) asks before it reaches more than its project. On Linux
+the question shows as a card over its terminal, with **Allow**, **Always Allow** (it goes to the `koppi.toml` of the project)
+and **Do Not Allow**. For a command, the card has all of the command, and there is no Always Allow. The pane is *Needs you* in the
+sidebar, and you get a notification when the pane is not in view. The conversation view has the same cards. The session needs
+`tyttyy` 1.7 or later; `koppi allow` works too.
+
+### More about agent panes
+
 Progress alone (OSC 9;4, for example of a build tool) does not make an agent pane. pytty
 does not read the screen of a pane.
 
@@ -767,10 +777,12 @@ blue-grey) and `·` (Unknown, dim), and the first line of a row that needs you (
 Failed, Finished) is bold. **Order of agents** (`agents_sort`) puts the list in the order of
 the windows, spaces and tabs (Grouped, `spaces`, the default) or puts the panes that need
 you first (Priority, `priority`): Needs you, then Failed, then Finished, and in each of these
-the newest first. A finished pane leaves the top when you look at it. But when you go there
-with First Agent by Priority, or when the agent finishes while you are in its pane, it stays
-the first row until you send something and the agent starts to work, or until you go to
-another pane. **Sort Agents by Priority** (`toggle_agents_sort`) changes
+the newest first. A finished pane leaves the top when you look at it. But when you go to a
+finished pane with First Agent by Priority, or when the agent finishes while you are in its
+pane, it keeps its Finished position (below Needs you and Failed, above Working) until you
+send something and the agent starts to work, or until you go to another pane. Cycling
+between Needs you, Failed, or Working panes moves only the selection and keeps the list
+order unchanged. **Sort Agents by Priority** (`toggle_agents_sort`) changes
 the order of the list of one window only. The label at the right of the `agents` heading
 shows the order of the window (`grouped` or `priority`): click it to change the order. Sort
 Agents by Priority is also in the main menu on Linux, in the View menu of the menu bar and
@@ -897,8 +909,8 @@ each option that has no effect on your desktop.
   While the hotkey window is enabled and the extension is not active, the Hotkey Window
   page has a row with a Show button that opens that row. After Install, log out and log in
   again once: GNOME starts a new extension only at login. The row then says "The extension
-  places the windows of pytty." There is no slide: GNOME animates the hotkey window on its
-  screen, and with Animation "Off" it shows and hides at once.
+  places the windows of pytty." There is no animation: the hotkey window always shows and
+  hides at once, regardless of the Animation setting.
   Remove takes the extension away again; you can also turn
   it off in GNOME's Extensions app. pytty installs nothing by itself, and the extension
   does nothing on other desktops. Relaunch to Update updates an installed extension (see

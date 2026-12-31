@@ -49,16 +49,17 @@ export class Box {
       ...rights.map(({ right, what, always }) => el("div", {}, el("span", {}, `${does(right)} `, el("b", {}, what)),
         el("small", {}, always ? "Always" : "Until it ends"))),
     ].filter(Boolean));
-    const now = new Map(questions.map((question) => [`${question.number}`, question]));
+    const now = new Map(questions.map((question) => [`${question.number} ${question.kind} ${question.what}`, question]));
+    // A number can come again for another question, so the card is for the whole question.
     // The cards that stay keep their buttons as they are: a tap can be on its way.
-    for (const card of [...this.questions.querySelectorAll(".asks")]) if (!now.delete(card.dataset.number)) card.remove();
+    for (const card of [...this.questions.querySelectorAll(".asks")]) if (!now.delete(card.dataset.question)) card.remove();
     for (const question of now.values()) this.questions.append(this.card(question));
     if (!this.questions.querySelector(".asks")) this.done(null);
     this.changed();
     return now.size > 0;
   }
 
-  card({ number, kind, what }) {
+  card({ number, kind, what, does: words = does(kind), shows = what, why = null, command = false, lasts = "This time", stays = true }) {
     const choice = (title, about, yes, always) => el("button.choice", {
       onclick: (event) => {
         card.querySelectorAll("button").forEach((button) => { button.disabled = true; });
@@ -67,11 +68,13 @@ export class Box {
       },
     }, el("b", {}, title), about ? el("small", {}, about) : null);
     const card = el("div.asks", {}, el("b", {}, `${this.host.name} asks for access`),
-      el("div.words", {}, `${does(kind)} `, el("b.what", {}, what)),
-      choice("Allow", kind === "net" || kind === "repo" ? "Until the agent ends" : "This time", true, false),
-      choice("Always Allow", "Each agent in this project", true, true),
+      el("div.words", {}, `${words} `, command ? null : el("b.what", {}, shows)),
+      why ? el("div.words", {}, `Its reason: ${why}`) : null,
+      command ? el("pre.command", { tabIndex: 0 }, shows) : null,
+      choice("Allow", lasts, true, false),
+      stays ? choice("Always Allow", "Each agent in this project", true, true) : null,
       choice("Do Not Allow", "", false, false));
-    card.dataset.number = number;
+    card.dataset.question = `${number} ${kind} ${what}`;
     return card;
   }
 

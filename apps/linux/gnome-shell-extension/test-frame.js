@@ -6,7 +6,7 @@ import GLib from 'gi://GLib';
 import System from 'system';
 
 import {TARGET_KEYS, WorkspaceHolds, autoMaximizes, centred, fit, hotkeyFrame, raiseOrder,
-    sameTarget, visorDecision, visorOffscreenY, visorRemainingMs} from './frame.js';
+    sameTarget} from './frame.js';
 
 const here = GLib.path_get_dirname(GLib.filename_from_uri(import.meta.url)[0]);
 const read = (...path) => {
@@ -86,97 +86,6 @@ const HOLD_CASES = [
     {events: [[0, 'restarting', ['A']], [10500, 'close', 'A']], until: {A: 11500}},
 ];
 
-const VISOR_DECISION_CASES = [
-    {input: {windows: [], focusedId: null, phase: 'idle'}, want: {action: 'launch'}},
-    {
-        input: {
-            windows: [{id: 1, minimized: false, onActiveWorkspace: true, userTime: 10}],
-            focusedId: 1,
-            phase: 'idle',
-        },
-        want: {action: 'hide', id: 1},
-    },
-    {
-        input: {
-            windows: [{id: 1, minimized: false, onActiveWorkspace: true, userTime: 10}],
-            focusedId: 99,
-            phase: 'idle',
-        },
-        want: {action: 'show', id: 1},
-    },
-    {
-        input: {
-            windows: [{id: 1, minimized: true, onActiveWorkspace: true, userTime: 10}],
-            focusedId: 1,
-            phase: 'idle',
-        },
-        want: {action: 'show', id: 1},
-    },
-    {
-        input: {
-            windows: [{id: 1, minimized: false, onActiveWorkspace: false, userTime: 10}],
-            focusedId: 99,
-            phase: 'idle',
-        },
-        want: {action: 'show', id: 1},
-    },
-    {
-        input: {
-            windows: [
-                {id: 1, minimized: false, onActiveWorkspace: true, userTime: 5},
-                {id: 2, minimized: false, onActiveWorkspace: true, userTime: 20},
-                {id: 3, minimized: false, onActiveWorkspace: false, userTime: 99},
-            ],
-            focusedId: 1,
-            phase: 'idle',
-        },
-        want: {action: 'hide', id: 1},
-    },
-    {
-        input: {
-            windows: [
-                {id: 1, minimized: false, onActiveWorkspace: true, userTime: 5},
-                {id: 2, minimized: false, onActiveWorkspace: true, userTime: 20},
-                {id: 3, minimized: false, onActiveWorkspace: false, userTime: 99},
-            ],
-            focusedId: 99,
-            phase: 'idle',
-        },
-        want: {action: 'show', id: 2},
-    },
-    {
-        input: {
-            windows: [{id: 1, minimized: false, onActiveWorkspace: true, userTime: 10}],
-            focusedId: 1,
-            phase: 'showing',
-        },
-        want: {action: 'hide', id: 1},
-    },
-    {
-        input: {
-            windows: [{id: 1, minimized: false, onActiveWorkspace: true, userTime: 10}],
-            focusedId: 1,
-            phase: 'hiding',
-        },
-        want: {action: 'show', id: 1},
-    },
-];
-
-const VISOR_OFFSCREEN_CASES = [
-    {frame: {x: 0, y: 32, width: 1728, height: 1048}, monitor: {x: 0, y: 0, width: 1728, height: 1080}, want: -1080},
-    {frame: {x: 100, y: 532, width: 800, height: 600}, monitor: {x: 0, y: 500, width: 1920, height: 1080}, want: -632},
-    {frame: {x: 0, y: 0, width: 800, height: 0}, monitor: {x: 0, y: 0, width: 800, height: 600}, want: -1},
-];
-
-const VISOR_REMAINING_CASES = [
-    {args: [-1000, 0, 1000, 150], want: 150},
-    {args: [-500, 0, 1000, 150], want: 75},
-    {args: [-1000, 0, 1000, 0], want: 0},
-    {args: [0, 0, 1000, 150], want: 0},
-    {args: [-1, -1000, 1000, 100], want: 100},
-    {args: [-999, -1000, 1000, 100], want: 1},
-];
-
 /** When each workspace of a case may go, after all its events. */
 function holdsAfter(c) {
     let now = 0;
@@ -216,12 +125,6 @@ const tables = [
         c => c.key ?? JSON.stringify(c.b)],
     ['WorkspaceHolds', HOLD_CASES, holdsAfter, c => c.until,
         c => JSON.stringify(c.events)],
-    ['visorDecision', VISOR_DECISION_CASES, c => visorDecision(c.input), c => c.want,
-        c => JSON.stringify(c.input)],
-    ['visorOffscreenY', VISOR_OFFSCREEN_CASES, c => visorOffscreenY(c.frame, c.monitor), c => c.want,
-        c => `${JSON.stringify(c.frame)} on ${JSON.stringify(c.monitor)}`],
-    ['visorRemainingMs', VISOR_REMAINING_CASES, c => visorRemainingMs(...c.args), c => c.want,
-        c => JSON.stringify(c.args)],
 ];
 
 let failed = 0, total = 0;

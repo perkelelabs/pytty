@@ -1529,8 +1529,7 @@ impl Agents {
                 AgentsListRow::Heading(_) => None,
             })
             .collect();
-        let next_divider =
-            (1..new_states.len()).find(|&i| shows_tier_divider(is_priority, &new_states, i));
+        let next_divider = tier_divider_index(is_priority, &new_states);
         *self.states.borrow_mut() = new_states;
         if self.tier_divider.replace(next_divider) != next_divider {
             self.list.invalidate_headers();
@@ -1554,16 +1553,27 @@ impl Agents {
     }
 }
 
-/// Whether a horizontal tier divider shows above row `index`: only in `priority` order,
-/// between an attention row and the first non-attention row.
-fn shows_tier_divider(priority: bool, states: &[Option<AgentPaneState>], index: usize) -> bool {
-    if !priority || index == 0 {
-        return false;
+/// Index of the row that gets the horizontal tier divider above it: only in `priority`
+/// order, between the last attention row and the first non-attention row after it.
+fn tier_divider_index(priority: bool, states: &[Option<AgentPaneState>]) -> Option<usize> {
+    if !priority {
+        return None;
     }
-    let (Some(Some(prev)), Some(Some(curr))) = (states.get(index - 1), states.get(index)) else {
-        return false;
-    };
-    prev.needs_attention() && !curr.needs_attention()
+    let last_attention = states
+        .iter()
+        .rposition(|state| state.is_some_and(AgentPaneState::needs_attention))?;
+    let next = last_attention + 1;
+    states
+        .get(next)
+        .and_then(|s| *s)
+        .is_some_and(|s| !s.needs_attention())
+        .then_some(next)
+}
+
+/// Whether a horizontal tier divider shows above row `index`: only in `priority` order,
+/// between the last attention row and the first non-attention row after it.
+fn shows_tier_divider(priority: bool, states: &[Option<AgentPaneState>], index: usize) -> bool {
+    tier_divider_index(priority, states) == Some(index)
 }
 
 /// The index of `focused` in `targets`, skipping heading rows.
@@ -2579,5 +2589,11 @@ mod tests {
         // Heading rows (`None`) never trigger a divider.
         let with_heading = [Some(Blocked), None, Some(Working)];
         assert!((0..with_heading.len()).all(|i| !shows_tier_divider(true, &with_heading, i)));
+        // A held Idle row between Blocked and Done keeps one divider after the last attention row.
+        let with_held = [Some(Blocked), Some(Idle), Some(Done), Some(Working)];
+        let held_flags: Vec<bool> = (0..with_held.len())
+            .map(|i| shows_tier_divider(true, &with_held, i))
+            .collect();
+        assert_eq!(held_flags, [false, false, false, true]);
     }
 }

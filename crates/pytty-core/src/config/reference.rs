@@ -15,13 +15,6 @@ const PLATFORM_DEFAULTS: &[(&str, &str)] = &[
 /// Notes under the table of a section: what a platform does not support.
 const SECTION_NOTES: &[(&str, &str)] = &[
     (
-        "visor",
-        "On GNOME on Wayland with PyTTY's GNOME Shell extension (`pytty@perkelelabs.com`), \
-pressing `shortcut` (default `section`, the `§` key) slides the main PyTTY window down from \
-the top edge of the monitor and slides it back up and hides it on the second press, with no \
-separate visor window.",
-    ),
-    (
         "hotkey",
         "`height` and `width` are a share of the screen as text with a `%` (`height = \"40%\"`) \
 or a number of rows or columns (`width = 160`). Both apply at every position but \
@@ -37,8 +30,9 @@ On Linux the desktop limits some options; the settings window says so on each ro
 GNOME on Wayland, GNOME chooses where the window opens and on which screen: `position` sets \
 only its shape (wide, tall, centred or full screen), and `screen`, `animation_ms` and \
 `all_workspaces` have no effect, unless pytty's GNOME Shell extension is installed \
-(Preferences > Window > GNOME Shell): then all of them work, but there is no slide: \
-GNOME animates the window, and `animation_ms = 0` turns that off. On KDE Plasma, Sway \
+(Preferences > Window > GNOME Shell): then `position`, `screen` and `all_workspaces` work, \
+and there is no animation: the hotkey window always shows and hides at once (`animation_ms` \
+has no effect on GNOME). On KDE Plasma, Sway \
 and Hyprland, `pointer` and `focused` both let the desktop choose the screen, and the window \
 is on every workspace. On X11 every option works. Details: \
 [linux.md](linux.md#quick-terminal-and-global-hotkey).",
