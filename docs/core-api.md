@@ -647,7 +647,8 @@ as fish 4 does, so a prompt redrawn on Enter, such as powerlevel10k's transient 
 not hide the command line),
 `133;D;<exit>` when it ends (only after a `C`, so an empty Enter reports nothing), OSC 7
 `file://host/path`, OSC 1337 `CurrentDir` and `RemoteHost=user@host` at every prompt, and
-OSC 2 titles (the directory at the prompt, the command while it runs), each per
+OSC 2 titles (the directory at the prompt, the command while it runs, in zsh the command of
+the resumed job for `fg` and `%1`), each per
 `[shell_integration] features` (`marks`, `cwd`, `host`, `title`). They are compiled in and
 written once per process to `<state dir>/shell-integration/<content hash>/` (private to the
 user). Programs and shells given a script or `-c` (and so `tmux -CC`) are never touched.

@@ -197,6 +197,15 @@ impl Pane {
             .unwrap()
             .write(format!("{line}\r").as_bytes());
     }
+
+    /// Wait for a title that is not the directory of the prompt.
+    fn take_command_title(&mut self, what: &str) -> String {
+        let command = |e: &Event| matches!(e, Event::TitleChanged(t) if !t.starts_with(['~', '/']));
+        let Event::TitleChanged(title) = self.take(&format!("title of {what}"), command) else {
+            unreachable!()
+        };
+        title
+    }
 }
 
 impl Drop for Pane {
@@ -338,6 +347,44 @@ fn zsh_transient_prompt() {
         unreachable!()
     };
     assert_eq!(command_line.as_deref(), Some(line));
+}
+
+/// A command line that resumes a job gives the pane the command of that job as the title.
+/// `cmdline_url` stays the typed line. The jobs stop themselves: a Ctrl+Z also discards what
+/// the terminal has queued, so its result depends on the timing.
+#[test]
+fn zsh_title_of_a_resumed_job() {
+    let files = [
+        (".zshrc", "alias f=fg\n"),
+        ("job", "while :; do kill -STOP $$; done\n"),
+    ];
+    let Some(mut pane) = Pane::start_with("zsh-fg", "zsh", &files) else {
+        eprintln!("skipped: zsh is not installed");
+        return;
+    };
+    let input = |e: &Event| matches!(e, Event::Semantic(SemanticMark::CommandStart));
+    let finished = |e: &Event| matches!(e, Event::CommandFinished { .. });
+    pane.wait("prompt", &[&input]);
+    for (line, title) in [
+        ("sh ~/job one", "sh ~/job one"),
+        ("sh ~/job two", "sh ~/job two"),
+        ("fg", "sh ~/job two"),
+        ("fg %1", "sh ~/job one"),
+        ("%2", "sh ~/job two"),
+        ("f %?one", "sh ~/job one"),
+        ("fg %99", "fg %99"),
+    ] {
+        pane.run(line);
+        assert_eq!(pane.take_command_title(line), title, "{line}");
+        let Event::CommandFinished { command_line, .. } = pane.take(line, finished) else {
+            unreachable!()
+        };
+        assert_eq!(command_line.as_deref(), Some(line));
+        pane.wait("next prompt", &[&input]);
+    }
+    let text = pane.ws.session(pane.pane).unwrap().text(false).unwrap();
+    assert_eq!(text.matches("no such job").count(), 1, "{text:?}");
+    assert!(!text.contains("_pytty"), "{text:?}");
 }
 
 #[test]
