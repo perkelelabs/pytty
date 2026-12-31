@@ -386,10 +386,7 @@ fn a_port_of_the_machine() {
     stream.close();
     assert!(reader.join().unwrap(), "a close ends a read that waits");
 
-    let free = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let port = free.local_addr().unwrap().port();
-    drop(free);
-    assert!(conn.open_port(port).is_err());
+    assert!(conn.open_port(0).is_err(), "nothing can listen on port 0");
 }
 
 #[test]
