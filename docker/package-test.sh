@@ -14,15 +14,19 @@ esac
 case "$kind" in
     rpm)
         dnf -y -q install "$package" procps-ng \
-            weston dbus-daemon mesa-vulkan-drivers adwaita-mono-fonts adwaita-sans-fonts >/dev/null
+            weston dbus-daemon mesa-vulkan-drivers adwaita-sans-fonts >/dev/null
         rpm -q --requires pytty | grep -E "gtk|adwaita|layer" | sed 's/^/requires: /'
+        rpm -q --requires pytty | grep -qx "adwaita-mono-fonts" \
+            || { echo "rpm package does not require adwaita-mono-fonts" >&2; exit 1; }
         ;;
     deb)
         export DEBIAN_FRONTEND=noninteractive
         apt-get update -qq >/dev/null
         apt-get install -y -qq "$package" procps curl \
-            weston dbus-daemon dbus-bin mesa-vulkan-drivers fonts-dejavu-core >/dev/null
+            weston dbus-daemon dbus-bin mesa-vulkan-drivers >/dev/null
         dpkg-query -W -f='depends: ${Depends}\n' pytty
+        dpkg-query -W -f='${Depends}\n' pytty | grep -q "fonts-dejavu-core" \
+            || { echo "deb package does not depend on fonts-dejavu-core" >&2; exit 1; }
         ;;
 esac
 command -v pytty

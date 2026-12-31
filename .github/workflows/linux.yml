@@ -151,8 +151,9 @@ jobs:
       - id: changes
         run: >-
           scripts/ci/changes.sh packaging LICENSE docs/licenses.md docker scripts/linux.sh
-          scripts/ci/linux.sh scripts/ci/lib.sh apps/linux/Cargo.toml apps/linux/data
-          apps/linux/flatpak .github/workflows/linux.yml .github/workflows/package-linux.yml
+          scripts/tyttyy.sh scripts/ci/linux.sh scripts/ci/lib.sh apps/linux/Cargo.toml
+          apps/linux/data apps/linux/flatpak .github/workflows/linux.yml
+          .github/workflows/package-linux.yml
 
   package:
     needs: packaging

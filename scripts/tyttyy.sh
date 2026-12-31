@@ -4,15 +4,17 @@
 # program stays in the target volume: the next run with the same commit builds nothing.
 #   scripts/tyttyy.sh          build it -> $CARGO_TARGET_DIR/tyttyy/bin/tyttyy
 #   scripts/tyttyy.sh commit   print the commit
+#   scripts/tyttyy.sh repo     print the repository URL
 set -euo pipefail
 
 # The one pin (docs/building.md "Linux packages"). The major version of its protocol must be that
 # of `pytty_pty::tyttyy`.
 repo=https://github.com/perkelelabs/tyttyy
-commit=97c69f307cc51c898e8142343918d830f10be9e0
+commit=ae1c4d9468fc5c6593f11fb7c1d792133478873d
 
 case "${1:-build}" in
     commit) echo "$commit" ;;
+    repo) echo "$repo" ;;
     build)
         root="${CARGO_TARGET_DIR:?}/tyttyy"
         # Its own target directory: its Cargo.lock is another one than that of pytty.
@@ -20,5 +22,5 @@ case "${1:-build}" in
             --root "$root" tyttyy >&2
         echo "$root/bin/tyttyy"
         ;;
-    *) sed -n '2,6p' "$0" >&2; exit 2 ;;
+    *) sed -n '2,7p' "$0" >&2; exit 2 ;;
 esac

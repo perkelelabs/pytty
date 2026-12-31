@@ -76,6 +76,10 @@ assets = [
     { source = "docs/licenses.md", dest = "/usr/share/doc/pytty/licenses.md", mode = "644", doc = true },
 ]
 
+# Monospace font for the terminal. Use Adwaita Mono so Fedora 44 keeps its default monospace alias.
+[package.metadata.generate-rpm.requires]
+adwaita-mono-fonts = "*"
+
 [package.metadata.deb]
 name = "pytty"
 maintainer = "Perkele Labs"
@@ -86,7 +90,7 @@ extended-description = """\
 pytty is a terminal emulator with the features people rely on in iTerm2 (tabs, split \
 panes, a drop-down quick terminal, shell integration, regex search, inline images) on one \
 shared core with a native GTK and libadwaita interface, configured by one text file."""
-depends = "$auto"
+depends = "$auto, fonts-dejavu-core"
 section = "x11"
 priority = "optional"
 assets = [

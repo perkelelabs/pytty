@@ -30,7 +30,13 @@ rm -rf "$CARGO_TARGET_DIR/release/web"
 cp -r build/web "$CARGO_TARGET_DIR/release/web"
 
 case "$kind" in
-    rpm) cargo generate-rpm -p apps/linux -o "$out/" ;;
-    deb) cargo deb -p pytty-linux --no-build --no-strip -o "$out/" ;;
+    rpm)
+        rm -f "$out"/pytty-*.rpm
+        cargo generate-rpm -p apps/linux -o "$out/"
+        ;;
+    deb)
+        rm -f "$out"/pytty_*.deb
+        cargo deb -p pytty-linux --no-build --no-strip -o "$out/"
+        ;;
     *) echo "usage: package.sh rpm|deb" >&2; exit 2 ;;
 esac
