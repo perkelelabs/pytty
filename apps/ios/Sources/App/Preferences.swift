@@ -42,6 +42,11 @@ enum Preferences {
         get { store.object(forKey: "sortsByPriority") as? Bool ?? true }
         set { store.set(newValue, forKey: "sortsByPriority") }
     }
+    /// The agents of all machines are above the machines in their list.
+    static var showsAgents: Bool {
+        get { store.bool(forKey: "showsAgents") }
+        set { store.set(newValue, forKey: "showsAgents") }
+    }
     /// The session of the terminal that showed last: the app opens with it.
     static var lastSession: String? {
         get { store.string(forKey: "lastSession") }

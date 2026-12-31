@@ -14,8 +14,11 @@ final class AppModel {
     private(set) var activeSpace: Core.Space?
     /// The agents by tab.
     private(set) var agents: [UInt64: Core.Agent] = [:]
-    /// The agents of all machines, in the order of the core.
-    var agentsList: [Core.Agent] { agents.values.sorted { $0.rank < $1.rank } }
+    /// The agents of all machines, in the order of the core. Empty when the user does not want the list.
+    var agentsList: [Core.Agent] { showsAgents ? agents.values.sorted { $0.rank < $1.rank } : [] }
+    var showsAgents = Preferences.showsAgents {
+        didSet { Preferences.showsAgents = showsAgents }
+    }
     var sortsByPriority = Preferences.sortsByPriority {
         didSet {
             Preferences.sortsByPriority = sortsByPriority
