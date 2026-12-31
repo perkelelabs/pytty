@@ -1327,6 +1327,11 @@ While a tab is zoomed:
   example, zoom the group of panes 1 and 2 in a tab with three panes, then close pane 3.
 - Zoom Pane has a check mark only when the focused pane is zoomed alone.
 
+When you close the focused pane, the focus moves to a pane next to it, in the part of the
+split that gets its space. When more than one of these panes touches the closed pane, the
+one with the longest shared edge gets the focus. If the edges are equal, it is the left or
+top one. The same occurs when the program of the pane ends.
+
 A pane group is not the same as the group of pinned panes in the next section.
 
 ## A pane in every tab
