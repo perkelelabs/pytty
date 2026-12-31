@@ -169,7 +169,8 @@ stays for the session (its machine and its id in `tyttyy`).
 - *Reply* in the menu of a selected text puts the text into the message as a quote (`>`).
 - When it is not certain which conversation the terminal has, the terminal shows. The button then tells why. The conversation
   comes by itself when it is certain.
-- The keyboard opens with a tap on the field, not with the page. Paste, photos and files go into the field.
+- The keyboard opens with the conversation. After the user closed it, it stays closed in the other tabs too, until a tap on the
+  field or on the button with the speech bubble. Paste, photos and files go into the field.
 - A swipe to the side on the text turns the page. A table or code that is wider than the screen goes to the side itself.
 
 ### Talk

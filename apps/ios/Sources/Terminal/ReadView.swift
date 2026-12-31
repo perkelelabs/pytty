@@ -25,6 +25,7 @@ final class ReadView: UIView, WKNavigationDelegate, WKScriptMessageHandler, UITe
     private let talkButton = UIButton(configuration: .gray())
     private let talkBar = TalkBar()
     private var talk: Talk?
+    var isTalking: Bool { talk != nil }
     /// The text of the field before the turn of the user, and what the microphone heard.
     private var beforeHeard: String?
     private(set) var heardText = ""

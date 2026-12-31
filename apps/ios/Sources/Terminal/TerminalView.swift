@@ -110,8 +110,6 @@ final class TerminalView: UIView, UIGestureRecognizerDelegate, UIEditMenuInterac
     /// The conversation shows, and not the terminal.
     var isReading: Bool { reading?.isHidden == false }
     private(set) var isClosed = false
-    /// For a conversation that can still turn out not to be certain.
-    private var tookKeyboardAway = false
 
     /// Shows the conversation of the agent `name`; nil: the terminal.
     func read(_ name: String?) {
@@ -125,11 +123,8 @@ final class TerminalView: UIView, UIGestureRecognizerDelegate, UIEditMenuInterac
             placeReading()
         }
         readingShows()
-        // The way to a conversation is for reading: its keyboard opens with a tap on the field.
-        if hadKeyboard, isReading {
-            tookKeyboardAway = true
-            _ = super.resignFirstResponder()
-        }
+        // The field of the conversation takes the keyboard over, without a move of it.
+        if hadKeyboard, isReading, !becomeFirstResponder() { _ = super.resignFirstResponder() }
     }
 
     override var frame: CGRect { didSet { placeReading() } }
@@ -147,8 +142,7 @@ final class TerminalView: UIView, UIGestureRecognizerDelegate, UIEditMenuInterac
 
     /// The view of the conversation knows (no longer) whether it has the right one.
     func readingChanged() {
-        let hadKeyboard = hasKeyboard || (tookKeyboardAway && reading?.isSure == false)
-        tookKeyboardAway = false
+        let hadKeyboard = hasKeyboard
         readingShows()
         if hadKeyboard, !hasKeyboard || (isReading && isFirstResponder) { _ = becomeFirstResponder() }
         AppModel.shared.readingChanged()
@@ -338,7 +332,7 @@ final class TerminalView: UIView, UIGestureRecognizerDelegate, UIEditMenuInterac
     var hasKeyboard: Bool { isFirstResponder || reading?.field.isFirstResponder == true }
 
     override func becomeFirstResponder() -> Bool {
-        if isReading { return reading?.field.becomeFirstResponder() ?? false }
+        if isReading { return canBecomeFirstResponder && reading?.field.becomeFirstResponder() == true }
         let ok = super.becomeFirstResponder()
         if ok {
             tookKeyboard()

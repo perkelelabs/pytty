@@ -485,7 +485,15 @@ final class AppModel {
     func setKeyboard(_ shows: Bool) {
         guard let view = activeTab.flatMap({ views[$0.pane] }) else { return }
         if !shows { return view.hideKeyboard() }
-        if !view.isReading, TerminalView.wantsKeyboard { _ = view.becomeFirstResponder() }
+        openKeyboard(view)
+    }
+
+    /// A sheet that closes is still there for a moment: no view gets the keyboard then.
+    private func openKeyboard(_ view: TerminalView, tries: Int = 15) {
+        // A talk needs no keyboard.
+        guard tries > 0, view.pane == activeTab?.pane, !(showsSettings || showsMachines || showsSearch), TerminalView.wantsKeyboard,
+              view.reading?.isTalking != true, !view.hasKeyboard, !view.becomeFirstResponder() else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in self?.openKeyboard(view, tries: tries - 1) }
     }
 
     // MARK: The conversation of an agent
@@ -523,9 +531,9 @@ final class AppModel {
             if !view.isReading { problem = reading.problem }
             return
         }
-        let hadField = view.isReading && view.hasKeyboard
         updateReading(view)
-        if !reads, hadField || TerminalView.wantsKeyboard { _ = view.becomeFirstResponder() }
+        // The user asks for the conversation to write to the agent, also after the keyboard was closed.
+        if reads || TerminalView.wantsKeyboard { _ = view.becomeFirstResponder() }
         readingChanged()
     }
 
