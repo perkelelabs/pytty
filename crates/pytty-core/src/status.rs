@@ -1,8 +1,8 @@
 //! What the programs in a pane say about their state, for tab indicators and "which pane
 //! waits for me": OSC 7501 Program Status Protocol records, iTerm2's OSC 21337 status and
 //! OSC 9;4 progress. Records live as long as the protocol says: `working` and `blocked`
-//! until the next prompt or the program's exit, `done` until the user has seen it (the pane
-//! came into view, or the user typed in it), `error` until the user typed in the pane.
+//! until the next prompt or the program's exit, `done` until the user has seen it (the user
+//! went to the pane, or acted in it), `error` until the user typed in the pane.
 
 use pytty_frame::Rgb;
 use pytty_vt::{
@@ -41,6 +41,16 @@ impl PaneStatus {
 
     pub(crate) fn group(&self) -> AttentionGroup {
         self.attention().map(|r| r.state.into()).unwrap_or_default()
+    }
+
+    /// [`Self::group`] of the records that are not `done`.
+    pub(crate) fn group_without_done(&self) -> AttentionGroup {
+        let states = self.records.iter().map(|r| r.state);
+        states
+            .filter(|&state| state != ProgramState::Done)
+            .map(AttentionGroup::from)
+            .min()
+            .unwrap_or_default()
     }
 }
 
@@ -174,8 +184,8 @@ impl StatusTracker {
         self.end_seen(|state| matches!(state, ProgramState::Done | ProgramState::Error))
     }
 
-    /// The pane came into view: finished work has been seen. Failed work stays until the
-    /// user types in the pane. See [`Self::end_seen`] for the result.
+    /// The user went to the pane or acted in it: finished work has been seen. Failed work
+    /// stays until the user types in the pane. See [`Self::end_seen`] for the result.
     pub(crate) fn viewed(&mut self) -> Option<ProgramStatusReport> {
         self.end_seen(|state| state == ProgramState::Done)
     }

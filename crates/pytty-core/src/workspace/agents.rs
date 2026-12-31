@@ -42,8 +42,8 @@ pub enum AgentPaneState {
     Blocked,
     /// The program failed (`error`), or its progress shows an error (OSC 9;4).
     Error,
-    /// The program finished, and the user did not see the result yet (`done`): the pane did
-    /// not come into view, and the user did not type in it.
+    /// The program finished, and the user did not see the result yet (`done`): the user did not
+    /// go to the pane or act in it after that.
     Done,
     /// The program works (`working`), or it shows progress (OSC 9;4).
     Working,
@@ -369,7 +369,7 @@ fn cycle(rows: &[PaneId], current: PaneId, forward: bool) -> Option<PaneId> {
 enum Finished {
     /// The user did not see the result yet.
     Unseen,
-    /// The user saw the result: the pane came into view, or the user typed in it.
+    /// The user saw the result: the user went to the pane, or acted in it.
     Seen,
 }
 
@@ -426,7 +426,7 @@ struct FirstAgentPick {
     current_in_candidates: bool,
 }
 
-/// A pane whose `Done` result the user just saw (via `first_agent` or while focused):
+/// A pane whose `Done` result the user just saw (via `first_agent` or an action in focus):
 /// it keeps its `Done` sort key in the `priority` list until its program works again,
 /// moves to another active state, loses focus, or closes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -445,7 +445,7 @@ pub(super) struct AgentPanes {
     work: HashMap<PaneId, Work>,
     /// The newest [`Work::since`].
     newest: u64,
-    /// The pane whose `Done` result the user just saw via `first_agent` or while focused
+    /// The pane whose `Done` result the user just saw via `first_agent` or acted on in focus
     /// ([`Workspace::see_result_in_focus`]): keeps its `Done` place in the `priority` order
     /// until its program works again or the focus leaves it
     /// ([`Workspace::release_first_agent`]).
@@ -1131,13 +1131,17 @@ impl Workspace {
         self.agent_panes.finished(pane)
     }
 
-    /// `pane` came into view (ADR 0002): the user sees its result, so its `done` records end
-    /// and its row shows `Idle`. `error` records stay until a key press. Nothing is seen
-    /// while navigation mode moves the focus through the panes: the focus history pauses
-    /// then too. Whether there was a new result.
+    /// The user went to `pane` or left it, or acted in it: the user saw its result, so its
+    /// `done` records end and its row shows `Idle`. A result that comes in the focused pane
+    /// does not end by itself, because the user can look away from the screen. `error` records
+    /// stay until a key press. Nothing is seen while navigation mode moves the focus through
+    /// the panes: the focus history pauses then too. Whether there was a new result.
     pub(super) fn see_result(&mut self, pane: PaneId) -> bool {
         if self.focus_history_paused() || !self.session(pane).is_some_and(Session::viewed) {
             return false;
+        }
+        if let Some(state) = self.panes.get_mut(&pane) {
+            state.done_in_focus = false;
         }
         self.agent_panes.saw(pane);
         self.refresh_timestamps(pane);
@@ -1145,15 +1149,48 @@ impl Workspace {
         true
     }
 
-    /// As [`Workspace::see_result`], for a result that comes in the pane that the user is in,
-    /// or that came there while another application was in front. The user did not go to the
-    /// pane for the result, so its row keeps its `Done` place in the `priority` order instead
-    /// of falling to the idle ones until the pane is released ([`Workspace::release_first_agent`]).
-    /// `time` is the time of the batch ([`Workspace::agents_batch_time`]).
-    pub(super) fn see_result_in_focus(&mut self, pane: PaneId, time: u64) {
+    /// Whether the result of `pane` came while the user was in the pane, and did not end yet.
+    pub(super) fn done_in_focus(&self, pane: PaneId) -> bool {
+        self.panes
+            .get(&pane)
+            .is_some_and(|state| state.done_in_focus)
+    }
+
+    /// The panes in other windows with a result that came while the user was in the pane: the
+    /// user left them when `window` gets the keyboard focus. Not a pane that `window` shows in
+    /// focus too. The loss of the focus does not tell another window from another application.
+    pub(super) fn results_left_for(&self, window: WindowId) -> Vec<PaneId> {
+        let here = self.focused_pane(window);
+        // `window_of` a pane of the shared spaces is the last used window, also `window`.
+        let shared = self.shares(window);
+        let in_focus = self.panes.iter().filter(|(_, state)| state.done_in_focus);
+        in_focus
+            .map(|(&pane, _)| pane)
+            .filter(|&pane| Some(pane) != here)
+            .filter(|&pane| shared || self.window_of(pane) != Some(window))
+            .collect()
+    }
+
+    /// The user acts in `pane` (typing, a paste, a click, a scroll): the result ends when the
+    /// pane is in view. Call it before the input goes to the program: the program can answer at
+    /// once with a new result, which must stay.
+    pub(super) fn acknowledge_result(&mut self, pane: PaneId) {
+        if self.pane_in_view(pane) {
+            self.see_result_in_focus(pane);
+        }
+    }
+
+    /// As [`Workspace::see_result`], for a result in the pane that the user is in, or came back
+    /// to from another application. The user did not go to the pane for the result, so its row
+    /// keeps its `Done` place in the `priority` order instead of falling to the idle ones until
+    /// the pane is released ([`Workspace::release_first_agent`]).
+    pub(super) fn see_result_in_focus(&mut self, pane: PaneId) {
         let window = self.window_of(pane);
         let focused = window.and_then(|window| self.focused_pane(window)) == Some(pane);
-        if self.see_result(pane) && focused {
+        // A more urgent record gives the pane its place and its time.
+        let was_done = self.pane_state(pane) == Some(AgentPaneState::Done);
+        if self.see_result(pane) && focused && was_done {
+            let time = self.agents_batch_time();
             let state = self.pane_state(pane).unwrap_or(AgentPaneState::Unknown);
             let is_agent = self.is_agent_pane(pane);
             let (recency, dirty) = self.agent_panes.note_seen_done(pane, state, is_agent, time);
@@ -1234,8 +1271,8 @@ impl Workspace {
     /// needs the user in a space or on a machine that does not show. The held row has no
     /// effect here, so the action on it goes on to the next agent. While any pane needs
     /// attention (or once a triage cycle started), candidates are limited to attention panes;
-    /// otherwise a fresh cycle includes all agent panes. `None` when no candidate other than
-    /// `current` exists.
+    /// otherwise a fresh cycle includes all agent panes. A finished `current` alone does not
+    /// limit them. `None` when no candidate other than `current` exists.
     fn first_agent_pane(&self, current: PaneId) -> Option<PaneId> {
         self.first_agent_pick(current).map(|pick| pick.pane)
     }
@@ -1259,7 +1296,10 @@ impl Workspace {
             .cycle
             .as_ref()
             .is_some_and(|c| c.triage_only)
-            || rows.iter().any(|r| r.agent.state.needs_attention());
+            || rows.iter().any(|r| {
+                let finished_here = r.pane == current && r.agent.state == AgentPaneState::Done;
+                r.agent.state.needs_attention() && !finished_here
+            });
         if triage_only {
             rows.retain(|r| r.agent.state.needs_attention());
         }

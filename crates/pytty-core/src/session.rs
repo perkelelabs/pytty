@@ -1925,8 +1925,11 @@ impl Session {
             }
         }
         self.user_input();
-        // Before the bytes: the program can answer them at once, and that result is new.
-        self.end_seen(StatusTracker::seen);
+        // Before the bytes: the program can answer them at once, and that result is new. A
+        // modifier alone or a release is no typing: Alt+Tab to another application sends it.
+        if pressed && !event.code.is_modifier() {
+            self.end_seen(StatusTracker::seen);
+        }
         self.send(bytes, InputSource::User);
         // The echo renders when it arrives; only a moved view or an ended selection needs a
         // frame now.
@@ -2908,8 +2911,8 @@ impl Session {
             .map(|(host, _)| host.clone())
     }
 
-    /// The pane came into view: its `done` records end, `error` records stay until a key
-    /// press. Returns whether a `done` record ended.
+    /// The user went to the pane or acted in it: its `done` records end, `error` records stay
+    /// until a key press. Returns whether a `done` record ended.
     pub(crate) fn viewed(&self) -> bool {
         self.end_seen(StatusTracker::viewed)
     }
