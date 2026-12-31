@@ -57,6 +57,19 @@ pub fn in_flatpak_sandbox() -> bool {
     }
 }
 
+/// The bundled `tyttyy` binary of a Flatpak deployment as the host sees it
+/// (`<app-path>/libexec/tyttyy`), or `None` outside Flatpak or when not bundled.
+pub fn flatpak_bundled_tyttyy() -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        flatpak::bundled_tyttyy_on_host()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
 /// Sessions that outlive the app, in the `pytty-ptyd` daemon (macOS and Linux).
 #[cfg_attr(not(unix), path = "daemon_unsupported.rs")]
 pub mod daemon;

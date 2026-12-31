@@ -880,8 +880,10 @@ mod tests {
             "split", "tab", "new", "sol", "drac", "zoom", "copy", "N T", "fnd",
         ] {
             for item in ws.palette_items(query) {
+                // The name of the machine and the directory can match too: a tab that they
+                // find has nothing to bold.
                 assert!(
-                    !item.matched.is_empty(),
+                    item.kind == PaletteKind::Tab || !item.matched.is_empty(),
                     "{query}: {} has nothing to bold",
                     item.title
                 );

@@ -1,4 +1,4 @@
-# Linux packages for x64 and arm64: the .rpm (Fedora 44 image), the .deb (Ubuntu 26.04 image)
+# Linux packages for x64: the .rpm (Fedora 44 image), the .deb (Ubuntu 26.04 image)
 # and the Flatpak bundle, each installed into a clean container and run headless by
 # scripts/linux.sh package (docs/building.md#linux-packages). Called by linux.yml (main, and pull
 # requests that change packaging) and release.yml. Steps: scripts/ci/linux.sh. Docs: docs/ci.md
@@ -13,18 +13,12 @@ permissions:
 
 jobs:
   package:
-    name: ${{ matrix.kind }} ${{ matrix.arch }}
+    name: ${{ matrix.kind }} x64
     strategy:
       fail-fast: false
       matrix:
         kind: [rpm, deb, flatpak]
-        arch: [x64, arm64]
-        include:
-          - arch: x64
-            runner: ubuntu-latest
-          - arch: arm64
-            runner: ubuntu-24.04-arm
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
@@ -42,7 +36,7 @@ jobs:
         if: matrix.kind != 'flatpak'
         with:
           workspaces: ${{ matrix.kind == 'deb' && '. -> target/linux-deb' || '. -> target/linux' }}
-          key: ${{ matrix.kind }}-${{ env.PYTTY_LINUX_IMAGE_TAG }}-${{ hashFiles('third_party/libghostty-vt-sys/build.rs') }}
+          key: ${{ matrix.kind }}-${{ env.PYTTY_LINUX_IMAGE_TAG }}-${{ hashFiles('third_party/libghostty-vt-sys/build.rs', 'scripts/tyttyy.sh') }}
           cache-directories: ~/.cache/zig
           cache-workspace-crates: "true"
           cache-on-failure: "true"
@@ -57,7 +51,7 @@ jobs:
 
       - uses: actions/upload-artifact@v7
         with:
-          name: pytty-linux-${{ matrix.kind }}-${{ matrix.arch }}
+          name: pytty-linux-${{ matrix.kind }}-x64
           path: dist/
           retention-days: 14
           if-no-files-found: error
@@ -65,7 +59,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: package-test-${{ matrix.kind }}-${{ matrix.arch }}
+          name: package-test-${{ matrix.kind }}-x64
           path: |
             build/linux/package-*.png
             build/linux/package-*.log

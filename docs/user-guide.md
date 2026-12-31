@@ -492,7 +492,8 @@ Programs you run directly and shells started with a script or `-c` are left alon
 is macOS's built-in bash 3.2 (install a newer bash, or use zsh). On
 [other machines](#machines) zsh and bash get it too: pytty sends its scripts when a session
 starts and writes them there to `~/.local/state/pytty/shell-integration`. Other shells there
-start without it. Turn it off with
+start without it. A new tab or split there starts in the current directory only for the login
+shell, zsh and bash. Turn it off with
 `shell_integration.enabled = false`, or pick parts with `shell_integration.features`.
 
 ## Links and semantic history
@@ -1471,7 +1472,7 @@ it on disk is your choice. Restored state lives in a directory only your user ca
 On macOS and Linux the programs in your panes also keep running when you quit pytty, when
 it crashes and when you update it (`restore.processes`, on by default): the next launch
 shows the same shells and programs where they were, with their screens. A small helper
-(`pytty-ptyd`) holds them meanwhile; it keeps each screen and the end of what the programs
+(`tyttyy`, or `pytty-ptyd` where there is none) holds them meanwhile; it keeps each screen and the end of what the programs
 print in memory, never on disk, and exits when the last program has ended. Closing a
 pane, tab or window ends its programs as always; on Linux, where pytty ends with its last
 window, the close button of that window is a quit and keeps them (Close Window, its

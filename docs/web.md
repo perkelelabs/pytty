@@ -60,7 +60,7 @@ just web run      # for this computer only, without a login: http://127.0.0.1:87
 
 The build is for Ubuntu 26.04 and newer systems, and needs the package `fontconfig`. Keep the folders
 together, for example in `/usr/local/lib/pytty`, and copy `pytty.service` to
-`~/.config/systemd/user/`:
+`~/.config/systemd/user/`. `libexec` has `tyttyy`, which keeps the programs of the terminals:
 
 ```sh
 systemctl --user enable --now pytty

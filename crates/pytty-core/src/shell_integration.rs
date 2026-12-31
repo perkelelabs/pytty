@@ -242,18 +242,13 @@ pub fn prepare(
 }
 
 /// Rewrite `session`, which starts on another machine, so its shell there loads pytty's
-/// integration (zsh and bash; another shell starts as it is). Returns whether it did: `false`
-/// for a program or a script.
+/// integration (zsh, bash and the login shell). Returns whether it did: `false` for another
+/// shell, a program or a script, which start as they are.
 ///
 /// The scripts go in the environment and not in the command, which `tyttyy list` shows.
 pub fn prepare_remote(features: &[String], session: &mut SessionConfig) -> bool {
-    let (program, login) = if session.command.is_empty() {
-        (String::new(), true)
-    } else {
-        match interactive_shell(&session.command) {
-            Some((program, login)) => (program.to_string_lossy().into_owned(), login),
-            None => return false,
-        }
+    let Some((program, login)) = remote_shell(&session.command) else {
+        return false;
     };
     session.command = vec![
         "/bin/sh".into(),
@@ -276,6 +271,25 @@ pub fn prepare_remote(features: &[String], session: &mut SessionConfig) -> bool 
         set_env(session, "PYTTY_SI_CWD", &cwd.to_string_lossy());
     }
     true
+}
+
+/// Whether [`prepare_remote`] changes a session with this `command`.
+pub(crate) fn integrates_remote_command(command: &[String]) -> bool {
+    remote_shell(command).is_some()
+}
+
+/// `(program, login)` when `remote.sh` can start `command`: an interactive zsh or bash, or the
+/// login shell (an empty program), which only the other machine knows.
+fn remote_shell(command: &[String]) -> Option<(String, bool)> {
+    if command.is_empty() {
+        return Some((String::new(), true));
+    }
+    let (program, login) = interactive_shell(command)?;
+    matches!(
+        Shell::from_program(&program),
+        Some(Shell::Zsh | Shell::Bash)
+    )
+    .then(|| (program.to_string_lossy().into_owned(), login))
 }
 
 /// The features that the scripts know, as they read them.
@@ -468,10 +482,12 @@ mod tests {
         for (command, shell, login) in [
             (&[][..], "", "login"),
             (&["zsh"], "zsh", ""),
+            (&["/bin/zsh", "-l"], "/bin/zsh", "login"),
             (&["/usr/bin/bash", "-l"], "/usr/bin/bash", "login"),
         ] {
             let mut s = session(command);
             s.cwd = Some("/there".into());
+            assert!(integrates_remote_command(&s.command));
             assert!(prepare_remote(&features, &mut s));
             assert_eq!(s.command[..2], ["/bin/sh", "-c"]);
             assert_eq!(s.command[4..], [shell, login]);
@@ -486,11 +502,32 @@ mod tests {
                 assert!(REMOTE_START.contains(key), "{key} is not used");
             }
         }
-        let mut s = session(&["bash", "-c", "make"]);
-        s.cwd = Some("/there".into());
-        assert!(!prepare_remote(&features, &mut s));
-        assert_eq!(s.command, ["bash", "-c", "make"]);
-        assert!(s.cwd.is_some());
+    }
+
+    /// `remote.sh` knows only zsh and bash: another command starts on the other machine as it
+    /// is, so a missing program is an error there and not another shell.
+    #[test]
+    fn another_command_of_another_machine_stays_as_it_is() {
+        for command in [
+            &["bash", "-c", "make"][..],
+            &["claude"],
+            &["htop"],
+            &["ls", "-l"],
+            &["python3", "-i"],
+            &["fish"],
+            &["fish", "-i"],
+            &["nu", "--login"],
+            &["pwsh", "-NoLogo"],
+        ] {
+            let mut s = session(command);
+            s.cwd = Some("/there".into());
+            let env = s.env.clone();
+            assert!(!integrates_remote_command(&s.command), "{command:?}");
+            assert!(!prepare_remote(&[], &mut s), "{command:?}");
+            assert_eq!(s.command, command);
+            assert_eq!(s.cwd.as_deref(), Some(Path::new("/there")));
+            assert_eq!(s.env, env, "{command:?}");
+        }
     }
 
     #[cfg(target_os = "macos")]
