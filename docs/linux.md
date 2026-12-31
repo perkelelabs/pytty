@@ -2473,27 +2473,26 @@ Not tested: the scopes under a real user manager, and a logout.
 
 ### tyttyy in the packages
 
-The rpm and the deb have `/usr/libexec/tyttyy` ([building](building.md#linux-packages)). The app takes it before
-one in `~/.local/bin` or on the `PATH`; `PYTTY_TYTTYY` names another one. It is not on the `PATH`, so for `ssh`
-from another computer and for `tyttyy listen` a server still needs `tyttyy` installed by itself.
+The rpm and the deb install `/usr/libexec/tyttyy`, and the Flatpak installs a static musl
+`/app/libexec/tyttyy` ([building](building.md#linux-packages)). The app uses `PYTTY_TYTTYY`
+first, then the bundled binary (`<app-path>/libexec/tyttyy` from `/.flatpak-info` inside
+Flatpak), then `~/.local/bin`, `/usr/local/bin`, and `PATH`. The bundled binary is not on the
+host `PATH`, so for `ssh` from another computer and for `tyttyy listen`, a server still needs
+`tyttyy` installed by itself.
 
-- Each session has a holder process, in a scope of its own (`tyttyy-holder-<id>.scope`). It outlives the app,
-  and an update of the package too: it runs the old file until its program ends.
-- The app talks to the holders through one `tyttyy serve`, which ends with the app. After Relaunch to
-  Update it is the new file.
-- `/usr/libexec/pytty-ptyd` stays in the packages. Programs that an older pytty started there move to `tyttyy`
-  at the next launch of the app and run on. It is also used when `tyttyy` cannot start.
+- Each session has a holder process, in a scope of its own (`tyttyy-holder-<id>.scope`). It
+  outlives the app and an update of the package or Flatpak: it runs the old file until its
+  program ends, even after Flatpak removes the old deployment.
+- The app talks to the holders through one `tyttyy serve`, which ends with the app. After
+  Relaunch to Update it runs the new file.
+- `/usr/libexec/pytty-ptyd` (and `/app/libexec/pytty-host-agent --ptyd` in Flatpak) stays in
+  the packages. Programs that an older pytty started there move to `tyttyy` at the next launch
+  of the app and run on. It is also used when `tyttyy` cannot start.
 
-`docker/package-test.sh` checks these with the installed package (not the scopes, as there is no systemd).
-
-The Flatpak has no `tyttyy` yet and uses the one of the host (`~/.local/bin`, `/usr/local/bin` or the `PATH`),
-else its host agent. To bring it, these are missing:
-
-- A static musl build in the manifest, as that of the host agent. It must be offline: crate sources of the
-  `Cargo.lock` of `tyttyy`, and libghostty-vt for musl with the Zig packages that the manifest already has.
-- The core must start `<app-path>/libexec/tyttyy` on the host, as it does with the host agent. Now it looks for
-  the name `tyttyy` there (`serve`, `adopt` and `handoff` in `workspace/processes.rs`).
-- A check that a holder can start more programs after an update of the Flatpak removed its deployment.
+`docker/package-test.sh` checks these with the installed rpm and deb packages, and
+`docker/flatpak-test.sh` checks the bundled static musl binary, `pytty doctor`, Relaunch to
+Update, and holder survival after Flatpak removes the previous deployment (without systemd
+scopes, as there is no systemd in the container).
 
 Build notes: Flathub's `rust-stable` extension (rustc 1.98.0) ships no musl standard
 library, so the manifest adds the matching official `rust-std` musl archive (sha256-pinned,

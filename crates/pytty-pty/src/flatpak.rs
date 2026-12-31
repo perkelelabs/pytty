@@ -24,6 +24,9 @@ use crate::{Command, ExitStatus, PathKind, ProcessCommand, ProgramError, Pty, Pt
 /// The agent's path inside the Flatpak (`/app/libexec`), seen from the host under the
 /// deployment's `app-path`.
 const AGENT_IN_APP: &str = "libexec/pytty-host-agent";
+/// The bundled `tyttyy` path inside the Flatpak (`/app/libexec`), seen from the host under
+/// the deployment's `app-path`.
+const TYTTYY_IN_APP: &str = "libexec/tyttyy";
 /// How long a path lookup waits for the agent: the UI thread asks while the pointer moves.
 const PATH_TIMEOUT: Duration = Duration::from_millis(100);
 
@@ -201,6 +204,15 @@ fn agent_path() -> io::Result<PathBuf> {
     Ok(app_path()?.join(AGENT_IN_APP))
 }
 
+/// The bundled `tyttyy` of this Flatpak deployment as the host sees it
+/// (`<app-path>/libexec/tyttyy`), when `/app/libexec/tyttyy` is present in the sandbox.
+pub fn bundled_tyttyy_on_host() -> Option<PathBuf> {
+    if !in_flatpak() || !Path::new("/app/libexec/tyttyy").is_file() {
+        return None;
+    }
+    app_path().ok().map(|p| p.join(TYTTYY_IN_APP))
+}
+
 /// The `app-path` of this sandbox: the files of its deployment as the host sees them.
 fn app_path() -> io::Result<PathBuf> {
     app_path_in(&std::fs::read_to_string("/.flatpak-info")?)
@@ -355,6 +367,12 @@ mod tests {
         assert_eq!(
             installed_files(&app).unwrap(),
             Path::new("/var/lib/flatpak/app/com.perkelelabs.PyTTY/x86_64/stable/active/files")
+        );
+        assert_eq!(
+            app.join(TYTTYY_IN_APP),
+            Path::new(
+                "/var/lib/flatpak/app/com.perkelelabs.PyTTY/x86_64/stable/13528d9c/files/libexec/tyttyy"
+            )
         );
         assert!(app_path_in("[Application]\napp-path=/x\n").is_err());
     }

@@ -105,9 +105,10 @@ With `[restore] processes` (default on, macOS and Linux) the programs in the pan
 the app: a quit, a crash or an update of the app does not end them, and the next launch
 shows them again. No tmux in between. The model is iTerm2's session restoration.
 
-`tyttyy` keeps them when the app finds one (`Workspace::find_tyttyy`): the rpm, the deb and
-`pytty-headless` bring it in `libexec`, the Flatpak uses the one of the host. Each session is then a process
-of its own (a holder), and an update of the package changes no running holder: new ones run the new file.
+`tyttyy` keeps them when the app finds one (`Workspace::find_tyttyy`): the rpm, the deb, the
+Flatpak and `pytty-headless` bring it in `libexec`. Each session is then a process of its own
+(a holder), and an update of the package or Flatpak changes no running holder: new ones run
+the new file.
 The rest of this section is about `pytty-ptyd`, for an app that finds no `tyttyy`. Programs
 that run in `pytty-ptyd` when an app with `tyttyy` starts move to `tyttyy` and run on
 (`Workspace::migrate_sessions` does it for a running app).

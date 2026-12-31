@@ -79,7 +79,7 @@ install-flatpak:
 # Install dist/'s .deb with apt; needs GTK 4.22 (Ubuntu 26.04 or later)
 [linux]
 install-deb:
-    sudo apt-get install -y "./$(ls -t dist/pytty_*.deb | head -1)"
+    sudo apt-get install -y "./$(ls -t dist/pytty-*.deb | head -1)"
 
 # Show the version of the running pytty (the Flatpak)
 [linux]
@@ -120,8 +120,14 @@ flatpak-check:
         echo "app:       not running"
     fi
 
-    if tyttyy_bin=$(PATH="$HOME/.local/bin:/usr/local/bin:$PATH" command -v tyttyy 2> /dev/null); then
-        holders=$(pgrep -fc -- "tyttyy __holder" || true)
+    installed_tyttyy=$(flatpak info --user --show-location "$app")/files/libexec/tyttyy
+    holders=$(pgrep -fc -- "tyttyy __holder" || true)
+    if [[ -x "$installed_tyttyy" ]]; then
+        tyttyy_ver=$("$installed_tyttyy" --version 2> /dev/null || true)
+        tyttyy_info="bundled"
+        [[ -z $tyttyy_ver ]] || tyttyy_info="bundled, $tyttyy_ver"
+        echo "tyttyy:    ${commit:0:12}  $tyttyy_info ($holders holders)"
+    elif tyttyy_bin=$(PATH="$HOME/.local/bin:/usr/local/bin:$PATH" command -v tyttyy 2> /dev/null); then
         echo "tyttyy:    $tyttyy_bin ($holders holders)"
     else
         echo "tyttyy:    not found (using pytty-ptyd fallback)"
