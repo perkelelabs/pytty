@@ -129,7 +129,7 @@ pub const SETTINGS_PAGES: &[SettingsPageDef] = &[
         id: "web",
         title: "Web Page",
         kind: SettingsPageKind::Sections,
-        sections: &["web"],
+        sections: &["web", "agent_commands"],
         entries: &[],
     },
 ];
