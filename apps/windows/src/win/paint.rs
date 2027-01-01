@@ -2,17 +2,20 @@
 //! background with split dividers and pane title bars, and pane overlays (dimming, the drop
 //! highlight of a pane drag). Physical pixels throughout.
 
-use pytty_core::SidebarLook;
 use pytty_core::config::ProblemBanner;
+use pytty_core::{AgentIcon, ProjectIcon, SidebarLook};
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D_RECT_F, D2D_SIZE_F, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED,
+    D2D_RECT_F, D2D_SIZE_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F,
+    D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED, D2D1_FILL_MODE_ALTERNATE, D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1_ANTIALIAS_MODE_ALIASED, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ARC_SEGMENT,
-    D2D1_ARC_SIZE_SMALL, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
-    D2D1_ROUNDED_RECT, D2D1_SWEEP_DIRECTION, D2D1_SWEEP_DIRECTION_CLOCKWISE,
-    D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, ID2D1DeviceContext,
-    ID2D1Factory1, ID2D1SolidColorBrush,
+    D2D1_ARC_SIZE_LARGE, D2D1_ARC_SIZE_SMALL, D2D1_BEZIER_SEGMENT,
+    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_PROPERTIES, D2D1_DRAW_TEXT_OPTIONS_CLIP,
+    D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_QUADRATIC_BEZIER_SEGMENT, D2D1_ROUNDED_RECT,
+    D2D1_SWEEP_DIRECTION, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
+    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, ID2D1DeviceContext, ID2D1Factory1, ID2D1RenderTarget,
+    ID2D1SolidColorBrush,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
@@ -24,6 +27,7 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP, DWriteCreateFactory, IDWriteFactory,
     IDWriteTextFormat, IDWriteTextLayout,
 };
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::core::{BOOL, Result, w};
 use windows_numerics::{Matrix3x2, Vector2};
 
@@ -32,6 +36,7 @@ use crate::chrome::{CaptionButton, ChromeHit, ChromeLayout};
 use crate::geometry::{Rect, Scale};
 use crate::pane_bar::PaneBar;
 use crate::sidebar::{self, AgentPlace, SidebarLayout};
+use crate::sidebar_icons::{self, PathCmd};
 
 /// Segoe Fluent Icons code points (same in Segoe MDL2 Assets on Windows 10).
 mod glyph {
@@ -790,6 +795,7 @@ impl SidebarFonts {
         let size = sidebar::font_px(self.points, self.scale);
         let row = Rect::new(0.0, 0.0, width, size);
         let (_, text, _) = sidebar::row_columns(row, size, self.scale, 0);
+        let (_, text) = sidebar::icon_column(text, size, self.scale);
         let wide: Vec<u16> = title.encode_utf16().collect();
         let mut metrics = DWRITE_TEXT_METRICS::default();
         // SAFETY: the layout copies the text; the out-pointer is valid.
@@ -821,6 +827,10 @@ pub struct SidebarRow<'a> {
     pub symbol: Option<(&'static str, Color)>,
     /// The number of a space; the shortcuts have those up to 9.
     pub number: Option<usize>,
+    /// Project favicon of a space, when decoded as pixels.
+    pub icon: Option<&'a ProjectIcon>,
+    /// Reserve the favicon column so space names align when any space has a favicon.
+    pub icon_column: bool,
     pub name: &'a str,
     /// A word at the right end: the link of a machine.
     pub word: &'a str,
@@ -832,6 +842,8 @@ pub struct SidebarAgent<'a> {
     pub place: AgentPlace,
     /// `None` for a heading row.
     pub symbol: Option<(&'static str, Color)>,
+    /// Program icon; `None` for a heading row.
+    pub icon: Option<AgentIcon>,
     /// Where the agent is, or the text of a heading row.
     pub heading: &'a str,
     /// The program.
@@ -861,8 +873,169 @@ pub struct SidebarView<'a> {
     pub sort_hovered: bool,
 }
 
+/// Draw a 24x24 vector `AgentIcon` into `rect` in `color`.
+fn draw_agent_icon(
+    dc: &ID2D1DeviceContext,
+    factory: &ID2D1Factory1,
+    p: &Painter<'_>,
+    icon: AgentIcon,
+    rect: Rect,
+    color: Color,
+) -> Result<()> {
+    if rect.w <= 0.0 || rect.h <= 0.0 {
+        return Ok(());
+    }
+    let sx = rect.w / 24.0;
+    let sy = rect.h / 24.0;
+    let pt = |x: f32, y: f32| Vector2 {
+        X: rect.x + x * sx,
+        Y: rect.y + y * sy,
+    };
+    let paths = sidebar_icons::parse_agent_svg(icon.svg());
+    // SAFETY: building and filling D2D path geometries on the UI thread with live resources.
+    unsafe {
+        let path = factory.CreatePathGeometry()?;
+        let sink = path.Open()?;
+        sink.SetFillMode(D2D1_FILL_MODE_ALTERNATE);
+        for cmds in &paths {
+            let mut open = false;
+            for &cmd in cmds {
+                match cmd {
+                    PathCmd::MoveTo(x, y) => {
+                        if open {
+                            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                        }
+                        sink.BeginFigure(pt(x, y), D2D1_FIGURE_BEGIN_FILLED);
+                        open = true;
+                    }
+                    PathCmd::LineTo(x, y) if open => {
+                        sink.AddLine(pt(x, y));
+                    }
+                    PathCmd::CubicTo { c1, c2, to } if open => {
+                        sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                            point1: pt(c1.0, c1.1),
+                            point2: pt(c2.0, c2.1),
+                            point3: pt(to.0, to.1),
+                        });
+                    }
+                    PathCmd::QuadTo { c, to } if open => {
+                        sink.AddQuadraticBezier(&D2D1_QUADRATIC_BEZIER_SEGMENT {
+                            point1: pt(c.0, c.1),
+                            point2: pt(to.0, to.1),
+                        });
+                    }
+                    PathCmd::ArcTo {
+                        rx,
+                        ry,
+                        x_rotation,
+                        large_arc,
+                        sweep,
+                        to,
+                    } if open => {
+                        sink.AddArc(&D2D1_ARC_SEGMENT {
+                            point: pt(to.0, to.1),
+                            size: D2D_SIZE_F {
+                                width: rx * sx,
+                                height: ry * sy,
+                            },
+                            rotationAngle: x_rotation,
+                            sweepDirection: if sweep {
+                                D2D1_SWEEP_DIRECTION_CLOCKWISE
+                            } else {
+                                D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE
+                            },
+                            arcSize: if large_arc {
+                                D2D1_ARC_SIZE_LARGE
+                            } else {
+                                D2D1_ARC_SIZE_SMALL
+                            },
+                        });
+                    }
+                    PathCmd::Close if open => {
+                        sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                        open = false;
+                    }
+                    _ => {}
+                }
+            }
+            if open {
+                sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+            }
+        }
+        sink.Close()?;
+        p.brush.SetColor(&color.into());
+        dc.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        dc.FillGeometry(&path, &p.brush, None);
+        dc.SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+    }
+    Ok(())
+}
+
+/// Draw a decoded pixel favicon (`ProjectIcon::Pixels`) into `rect`. SVG favicons are skipped.
+fn draw_project_icon(
+    dc: &ID2D1DeviceContext,
+    icon: &ProjectIcon,
+    rect: Rect,
+    opacity: f32,
+) -> Result<()> {
+    let ProjectIcon::Pixels {
+        width,
+        height,
+        rgba,
+    } = icon
+    else {
+        return Ok(());
+    };
+    if *width == 0
+        || *height == 0
+        || rect.w <= 0.0
+        || rect.h <= 0.0
+        || rgba.len() < (*width as usize) * (*height as usize) * 4
+    {
+        return Ok(());
+    }
+    let bgra = sidebar_icons::rgba_to_premultiplied_bgra(rgba);
+    let props = D2D1_BITMAP_PROPERTIES {
+        pixelFormat: D2D1_PIXEL_FORMAT {
+            format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+        },
+        dpiX: 96.0,
+        dpiY: 96.0,
+    };
+    let dest = D2D_RECT_F {
+        left: rect.x,
+        top: rect.y,
+        right: rect.right(),
+        bottom: rect.bottom(),
+    };
+    let rt: &ID2D1RenderTarget = dc;
+    // SAFETY: `bgra` has `width * height * 4` bytes and outlives `CreateBitmap`.
+    unsafe {
+        let bitmap = rt.CreateBitmap(
+            D2D_SIZE_U {
+                width: *width,
+                height: *height,
+            },
+            Some(bgra.as_ptr().cast()),
+            *width * 4,
+            &props,
+        )?;
+        rt.DrawBitmap(
+            &bitmap,
+            Some(&dest),
+            opacity,
+            D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+            None,
+        );
+    }
+    Ok(())
+}
+
 /// The rows of the agents list.
 fn sidebar_agents(
+    dc: &ID2D1DeviceContext,
+    factory: &ID2D1Factory1,
     p: &Painter<'_>,
     dwrite: &IDWriteFactory,
     fonts: &SidebarFonts,
@@ -880,11 +1053,13 @@ fn sidebar_agents(
         let rect = Rect::new(symbol.x, row.y, name.right() - symbol.x, row.h);
         p.text("no agents", &fonts.text, rect, dim);
     }
-    agent_rows(p, dwrite, fonts, v, v.agents)
+    agent_rows(dc, factory, p, dwrite, fonts, v, v.agents)
 }
 
 /// `rows`, each at its own place.
 fn agent_rows(
+    dc: &ID2D1DeviceContext,
+    factory: &ID2D1Factory1,
     p: &Painter<'_>,
     dwrite: &IDWriteFactory,
     fonts: &SidebarFonts,
@@ -930,19 +1105,29 @@ fn agent_rows(
         } else {
             row.place.line
         };
-        let (symbol, _, _) = sidebar::row_columns(first, size, s, 0);
+        let (symbol, first_rest, _) = sidebar::row_columns(first, size, s, 0);
         p.text(state, &fonts.text, symbol, state_color);
+        let (icon_rect, _) = sidebar::icon_column(first_rest, size, s);
+        if let Some(icon) = row.icon {
+            let icon_color = Color::from_rgb(
+                v.look.agent_icon_color(icon),
+                if row.dim { 0.5 } else { 1.0 },
+            );
+            draw_agent_icon(dc, factory, p, icon, icon_rect, icon_color)?;
+        }
 
         let bold = |on: bool| if on { &fonts.heading } else { &fonts.text };
         if v.priority && !has_title {
             // One line: the place, and the program at the right end.
             let trailing = row.about.chars().count();
             let (_, name, word) = sidebar::row_columns(row.place.line, size, s, trailing);
+            let (_, name) = sidebar::icon_column(name, size, s);
             p.text(row.heading, bold(row.bold), name, color);
             p.text(row.about, &fonts.trailing, word, dim);
             continue;
         }
         let (_, line, _) = sidebar::row_columns(row.place.line, size, s, 0);
+        let (_, line) = sidebar::icon_column(line, size, s);
         let (place_color, place_bold) = if title_first {
             (dim, false)
         } else {
@@ -959,6 +1144,7 @@ fn agent_rows(
         )?;
         if has_title {
             let (_, title, _) = sidebar::row_columns(row.place.title, size, s, 0);
+            let (_, title) = sidebar::icon_column(title, size, s);
             let title_color = if title_first { color } else { dim };
             p.wrapped(
                 dwrite,
@@ -976,6 +1162,7 @@ fn agent_rows(
 /// The sidebar, in the coordinates of the content area.
 pub fn sidebar(
     dc: &ID2D1DeviceContext,
+    factory: &ID2D1Factory1,
     dwrite: &IDWriteFactory,
     fonts: &SidebarFonts,
     v: &SidebarView<'_>,
@@ -1042,6 +1229,13 @@ pub fn sidebar(
             }
             name = Rect::new(name.x + width, name.y, name.w - width, name.h);
         }
+        if row.icon_column {
+            let (icon_rect, rest) = sidebar::icon_column(name, size, s);
+            if let Some(icon) = row.icon {
+                draw_project_icon(dc, icon, icon_rect, if row.dim { 0.5 } else { 1.0 })?;
+            }
+            name = rest;
+        }
         let color = match (lit, row.dim) {
             (_, true) => dim,
             (true, false) => solid(v.look.selected_foreground),
@@ -1059,7 +1253,7 @@ pub fn sidebar(
     p.text(v.sort_label, &fonts.trailing, l.sort, sort);
 
     p.clip(l.agents_view);
-    let result = sidebar_agents(&p, dwrite, fonts, v);
+    let result = sidebar_agents(dc, factory, &p, dwrite, fonts, v);
     p.unclip();
     result?;
 
@@ -1068,7 +1262,7 @@ pub fn sidebar(
     }
     if let Some(row) = v.dragged {
         p.clip(Rect::new(0.0, 0.0, l.width(), l.rect.h));
-        let result = agent_rows(&p, dwrite, fonts, v, std::slice::from_ref(row));
+        let result = agent_rows(dc, factory, &p, dwrite, fonts, v, std::slice::from_ref(row));
         p.unclip();
         result?;
     }

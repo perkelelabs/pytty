@@ -1426,7 +1426,14 @@ impl Window {
                         palette: &palette,
                     },
                 )?;
-                side.draw(dc, &gpu.dwrite, scale, opacity, palette.divider)
+                side.draw(
+                    dc,
+                    &gpu.d2d_factory,
+                    &gpu.dwrite,
+                    scale,
+                    opacity,
+                    palette.divider,
+                )
             })?;
 
         // Overlays: dim inactive split panes (`window.dim_inactive_panes`), and the part of

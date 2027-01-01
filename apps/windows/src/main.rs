@@ -21,6 +21,7 @@ mod pane_bar;
 mod profile_menu;
 mod settings_model;
 mod sidebar;
+mod sidebar_icons;
 mod tab_model;
 #[cfg(windows)]
 mod win;
