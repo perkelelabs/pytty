@@ -1761,6 +1761,10 @@ typedef struct {
   bool active;
   PyTTYMachineLink link;
   /**
+   * Why the last connection attempt failed, while disconnected; NULL when none.
+   */
+  const char *error;
+  /**
    * The most urgent state of its spaces in the window.
    */
   PyTTYProgramState state;

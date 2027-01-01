@@ -400,7 +400,9 @@ final class TerminalWindows: CoreDelegate {
             FocusPolicy.show(window)
             FocusPolicy.activate()
         case PYTTY_EVENT_KIND_MACHINE_UNREACHABLE:
-            showMachineUnreachable(event.text ?? "", in: groups[event.window]?.activeWindow)
+            let machine = event.text ?? ""
+            let error = core.machines(event.window).first { $0.machine == machine || $0.name == machine }?.error
+            showMachineUnreachable(machine, error: error, in: groups[event.window]?.activeWindow)
         case PYTTY_EVENT_KIND_UPDATE_INSTALLED:
             updateEvents = true
         case PYTTY_EVENT_KIND_QUIT:
@@ -854,12 +856,13 @@ final class TerminalWindows: CoreDelegate {
 
     /// A new terminal could not start on `machine`. One sheet at a time: each press of New Tab
     /// sends the event again.
-    private func showMachineUnreachable(_ machine: String, in window: NSWindow?) {
+    private func showMachineUnreachable(_ machine: String, error: String?, in window: NSWindow?) {
         smokeLog("machine unreachable \(machine)")
         guard let window, window.attachedSheet == nil else { return }
         let alert = NSAlert()
         alert.messageText = "\(machine) does not answer"
-        alert.informativeText = "No terminal opened. pytty tries to connect again until the machine answers."
+        let base = "No terminal opened. pytty tries to connect again until the machine answers."
+        alert.informativeText = error.map { "\($0)\n\n\(base)" } ?? base
         alert.alertStyle = .warning
         alert.beginSheetModal(for: window)
     }

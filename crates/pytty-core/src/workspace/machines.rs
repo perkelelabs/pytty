@@ -35,6 +35,8 @@ pub struct MachineRow {
     /// The space on screen is a space of this machine.
     pub active: bool,
     pub link: MachineLink,
+    /// Why the last connection attempt failed, while disconnected.
+    pub error: Option<String>,
     /// The most urgent state of its spaces in the window ([`Workspace::space_state`]).
     pub state: Option<AgentPaneState>,
 }
@@ -134,6 +136,7 @@ impl Workspace {
                 name: self.machine_name(machine.as_deref()),
                 active: shown == Some(machine.as_deref()),
                 link: self.machine_link(machine.as_deref()),
+                error: self.machine_error(machine.as_deref()),
                 state: states.min(),
                 machine,
             }
@@ -282,7 +285,8 @@ impl Workspace {
         let links: Vec<_> = known
             .map(|name| {
                 let link = self.machine_link(Some(&name));
-                (name, link)
+                let error = self.machine_error(Some(&name));
+                (name, link, error)
             })
             .collect();
         if links != self.machine_links {

@@ -259,9 +259,17 @@ final class AppModel {
         opened(false)
         let row = machines.first { $0.id == machine }
         let name = row?.name ?? machine
-        problem = if row?.link == PY_TTY_MACHINE_LINK_REFUSED { "\(name) refused the connection" }
-            else if wasUnreachable || row?.link != PY_TTY_MACHINE_LINK_CONNECTED { "\(name) does not answer" }
-            else { "The terminal on \(name) did not start" }
+        if row?.link == PY_TTY_MACHINE_LINK_REFUSED {
+            problem = "\(name) refused the connection"
+        } else if wasUnreachable || row?.link != PY_TTY_MACHINE_LINK_CONNECTED {
+            if let error = row?.error {
+                problem = "\(name): \(error)"
+            } else {
+                problem = "\(name) does not answer"
+            }
+        } else {
+            problem = "The terminal on \(name) did not start"
+        }
     }
 
     private func link(of machine: String) -> PyTTYMachineLink? { machines.first { $0.id == machine }?.link }

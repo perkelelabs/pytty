@@ -1392,7 +1392,11 @@ fn fill_machine_row(row: &MachineWidgets, data: &MachineRow) {
     let there = matches!(data.link, MachineLink::Here | MachineLink::Connected);
     set_widget_class(&row.name, DIM_CLASS, !there);
     let state = data.state.map(AgentPaneState::title);
-    let tooltip: Vec<&str> = [&*data.name, words].into_iter().chain(state).collect();
+    let tooltip: Vec<&str> = [&*data.name, words]
+        .into_iter()
+        .chain(data.error.as_deref())
+        .chain(state)
+        .collect();
     row.row.set_tooltip_text(Some(&tooltip.join("\n")));
     set_label(
         &row.row,

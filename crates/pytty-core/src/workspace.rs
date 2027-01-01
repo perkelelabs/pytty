@@ -886,7 +886,7 @@ pub struct Workspace {
     shows_machines: bool,
     own_machine: Option<machines::OwnMachine>,
     /// The connection to each other machine at the last look, for `spaces_revision`.
-    machine_links: Vec<(String, MachineLink)>,
+    machine_links: Vec<(String, MachineLink, Option<String>)>,
     /// The tabs on their way to another machine.
     moves: move_machine::TabMoves,
     /// The program names of the panes, for the agents list.

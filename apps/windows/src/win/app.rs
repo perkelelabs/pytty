@@ -788,6 +788,7 @@ impl App {
     /// A new terminal could not start on `machine`. One notice at a time: each press of New
     /// Tab sends the event again.
     fn machine_unreachable(&self, window: WindowId, machine: &str) {
+        let window_id = window;
         if super::util::capturing_logs() {
             // A debug script: nobody is there to close a dialog.
             return log!("machine does not answer");
@@ -798,10 +799,23 @@ impl App {
         if self.machine_notice.replace(true) {
             return;
         }
+        let error = self
+            .ws()
+            .machines(window_id)
+            .into_iter()
+            .find(|row| row.machine.as_deref() == Some(machine) || row.name == machine)
+            .and_then(|row| row.error);
+        let detail = match error {
+            Some(err) => format!(
+                "{err}\n\nNo terminal opened. pytty tries to connect again until the machine answers."
+            ),
+            None => "No terminal opened. pytty tries to connect again until the machine answers."
+                .to_owned(),
+        };
         super::dialogs::notice(
             window.hwnd(),
             &format!("{machine} does not answer"),
-            "No terminal opened. pytty tries to connect again until the machine answers.",
+            &detail,
             false,
         );
         self.machine_notice.set(false);

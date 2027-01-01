@@ -2566,3 +2566,54 @@ fn wait_for_count(session: &Session, needle: &str, count: usize) {
         thread::sleep(Duration::from_millis(25));
     }
 }
+
+#[test]
+fn a_failing_transport_reports_its_error_to_machines_and_waiting_panes() {
+    let script = "echo 'Permission denied (publickey).' >&2; exit 255";
+    let transport = vec!["/bin/sh".into(), "-c".into(), script.into()];
+    let mut config = Config::default();
+    config.hosts.push(pytty_core::config::HostConfig {
+        name: "broken".into(),
+        transport: Some(transport.clone()),
+        ..Default::default()
+    });
+    let (mut ws, _) = Workspace::new(config, Arc::new(|_: Notify| {}));
+    ws.set_shows_spaces(true);
+    ws.set_shows_machines(true);
+    let win = ws.open_window(None).unwrap();
+
+    // Machine row exposes the transport's stderr message.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        ws.poll_events();
+        let row = ws
+            .machines(win)
+            .into_iter()
+            .find(|m| m.machine.as_deref() == Some("broken"));
+        if let Some(row) = row
+            && row
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("Permission denied (publickey)."))
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "no machine error reported");
+        thread::sleep(Duration::from_millis(25));
+    }
+
+    // A waiting pane on that transport shows both Connecting and the error reason.
+    let conn = TyttyyConnection::connect_later("broken", transport).unwrap();
+    let cfg = SessionConfig {
+        tyttyy: Some(conn),
+        tyttyy_session: Some("dead-session".into()),
+        ..SessionConfig::default()
+    };
+    let session = Session::spawn(cfg, Arc::new(|| {})).unwrap();
+    wait_for_text(&session, "Connecting to broken", Duration::from_secs(5));
+    wait_for_text(
+        &session,
+        "Permission denied (publickey).",
+        Duration::from_secs(5),
+    );
+}

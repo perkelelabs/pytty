@@ -1378,6 +1378,7 @@ struct MachineInfo: Equatable {
     var name: String
     var active: Bool
     var link: PyTTYMachineLink
+    var error: String?
     var state: PyTTYProgramState
 }
 
@@ -1398,7 +1399,8 @@ extension Core {
                 guard let userdata, let r = row?.pointee else { return }
                 userdata.assumingMemoryBound(to: [MachineInfo].self).pointee.append(MachineInfo(
                     machine: r.machine.map { String(cString: $0) }, name: String(cString: r.name),
-                    active: r.active, link: r.link, state: r.state))
+                    active: r.active, link: r.link, error: r.error.map { String(cString: $0) },
+                    state: r.state))
             }, sink)
         }
         return rows

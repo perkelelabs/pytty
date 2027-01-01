@@ -216,6 +216,8 @@ pub struct PyTTYMachineRow {
     /// The space on screen is a space of this machine.
     pub active: bool,
     pub link: PyTTYMachineLink,
+    /// Why the last connection attempt failed, while disconnected; NULL when none.
+    pub error: *const c_char,
     /// The most urgent state of its spaces in the window.
     pub state: PyTTYProgramState,
 }
@@ -242,6 +244,7 @@ pub unsafe extern "C" fn pytty_app_machines(
     for row in app.ws.machines(WindowId::from_raw(window)) {
         let machine = row.machine.as_deref().map(c_string);
         let name = c_string(&row.name);
+        let error = row.error.as_deref().map(c_string);
         let raw = PyTTYMachineRow {
             machine: machine.as_ref().map_or(std::ptr::null(), |m| m.as_ptr()),
             name: name.as_ptr(),
@@ -253,6 +256,7 @@ pub unsafe extern "C" fn pytty_app_machines(
                 MachineLink::Offline => PyTTYMachineLink::Offline,
                 MachineLink::Refused => PyTTYMachineLink::Refused,
             },
+            error: error.as_ref().map_or(std::ptr::null(), |e| e.as_ptr()),
             state: program_state(row.state),
         };
         // SAFETY: guaranteed by the caller; the strings live until the callback returns.

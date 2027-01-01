@@ -255,6 +255,15 @@ impl Workspace {
         MachineLink::Offline
     }
 
+    /// Why the last connection attempt to `machine` failed, while disconnected.
+    pub(super) fn machine_error(&self, machine: Option<&str>) -> Option<String> {
+        let machine = machine?;
+        self.processes
+            .tyttyy_hosts
+            .get(machine)
+            .and_then(|conn| conn.last_error())
+    }
+
     /// The config changed: a host with another transport needs a new connection for its next
     /// panes. The panes that it has keep the old one.
     pub(super) fn hosts_changed(&mut self, old: &crate::Config) {

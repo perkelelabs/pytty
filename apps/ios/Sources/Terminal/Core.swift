@@ -225,6 +225,7 @@ final class Core {
         var name: String
         var isOwn: Bool { id == Core.machine }
         var link: PyTTYMachineLink
+        var error: String?
         var state: ProgramState
     }
 
@@ -324,7 +325,7 @@ final class Core {
             pytty_app_machines(handle, window, { userdata, row in
                 guard let userdata, let row = row?.pointee, let id = row.machine else { return }
                 userdata.assumingMemoryBound(to: [Machine].self).pointee.append(
-                    Machine(id: String(cString: id), name: String(cString: row.name), link: row.link, state: Core.state(row.state)))
+                    Machine(id: String(cString: id), name: String(cString: row.name), link: row.link, error: row.error.map { String(cString: $0) }, state: Core.state(row.state)))
             }, sink)
         }
         #if PYTTY_VM
