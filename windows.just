@@ -19,7 +19,15 @@ clippy target=windows_target:
 test:
     cargo test --locked -p pytty-windows
 
-# Install the Rust part of the Windows cross toolchain: the MSVC target and cargo-xwin
+# Build the installer in WSL -> dist/
+package target=windows_target:
+    apps/windows/packaging/package.sh "$1"
+
+# Build pytty in WSL and install it in Windows for daily use; pytty must not run
+install target=windows_target: (package target)
+    apps/windows/scripts/install.sh "$1"
+
+# Install the Rust part of the Windows cross toolchain: the MSVC and web page targets and cargo-xwin
 setup target=windows_target:
-    rustup target add "$1"
+    rustup target add "$1" wasm32-unknown-unknown
     cargo install --locked cargo-xwin
