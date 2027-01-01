@@ -104,12 +104,13 @@ Rules:
 | `set_appearance(Appearance::Light/Dark)` | Report the system appearance (at start and on change); panes switch between `theme.dark` and `theme.light` live. |
 | `set_config(key, value)`, `font_config(window)` | Edit one option in the file and apply it; the renderer font for a window. See [Config](#config). |
 | `reload_config() -> bool` | Load the config file and the schemes it names again and apply them (`ConfigReloaded` or `ConfigFailed`). Call it after a change to a scheme file in use: the watcher sees only the config file. `false` without a file. |
-| `open_window_with(size, &SpawnOptions)`, `perform_with(action, pane, &SpawnOptions)` | Like `open_window` / `perform`, but `new_window`, `new_tab` and `split:*` start their session with `SpawnOptions { cwd, command, profile }` (scripting). Sessions get `PYTTY_PANE` (their pane id) and whatever `set_session_env` added (`PYTTY_SOCKET`). |
+| `open_window_with(size, &SpawnOptions)`, `perform_with(action, pane, &SpawnOptions)` | Like `open_window` / `perform`, but `new_window`, `new_tab` and `split:*` start their session with `SpawnOptions { cwd, command, profile }` (scripting). Without `profile`, see [The profile of a new pane](#the-profile-of-a-new-pane). Sessions get `PYTTY_PANE` (their pane id) and whatever `set_session_env` added (`PYTTY_SOCKET`). |
 | `activate_pane(pane)`, `focused_window()` | Focus a pane and emit `ActivateWindow`; the window with keyboard focus. |
 | `last_pane(current) -> Option<PaneId>`, `set_focus_history_paused(paused)` | The focus history of the app: each pane that gets the keyboard focus by any path (key, click, `focus_pane`, `activate_pane`, window activation) goes in, in all windows and the hotkey window. The pane that a window activation (`set_window_focused`) records is provisional: the next focus change in that window replaces it, unless a key press (`key`) or a click (`mouse`) went to it first. So a click that activates a window records only the clicked pane. It keeps 16 panes, each once, and drops a pane that closes or waits for Undo Close. `last_pane` is the most recent other pane, where `focus_last_pane` goes. While paused, focus changes do not go in; the end of the pause records the pane with the keyboard focus then. A mode that moves the focus through panes the user only passes ([navigation mode](#navigation-mode) with `navigation_follows`) pauses it. When such a mode ends in another window, it gives the focus back to its first pane in the old window before the end of the pause: the old window keeps the keyboard focus until the other window comes to the front. |
 | `sidebar_navigation(window) -> Option<SidebarNavigation>`, `end_sidebar_navigation()` | [Navigation mode](#navigation-mode): the selection while the mode is on in the window; end the mode where the window is now (a click on a row of the sidebar). |
 | `agents_list(window) -> Vec<AgentsListRow>`, `agent_panes(window) -> Vec<AgentPaneRow>`, `agents_sort(window) -> AgentsSort`, `agent_pane(pane) -> Option<AgentPane>`, `space_state(window, space) -> Option<AgentPaneState>`, `agent_panes_revision()` | The agents list. See [Agents list](#agents-list). |
 | `pane_in_view(pane)`, `register_notification(pane) -> Option<NotificationId>`, `take_notifications()` | Desktop notifications of a pane (ADR 0002). In view: its window has the keyboard focus (`set_window_focused`), its tab is selected and it is the focused pane; post a desktop notification only for a pane that is not in view. Before a post, `register_notification` gives the id to post it with (`None`: the pane is gone, post nothing); each notification has its own id. The core emits `WithdrawNotifications(ids)` when the pane gets the keyboard focus or closes. When the app ends, remove the ids of `take_notifications()`. |
+| `window_profile(window) -> Option<&str>` | The profile of the new tabs of the window: the one that it was opened with. `None`: `default_profile`, and for the hotkey window `hotkey.profile`. |
 | `pane_profile(pane)`, `effective_profile(pane)`, `pane_font_config(pane)`, `pane_badge(pane)`, `set_pane_badge(pane, badge)` | Per-pane profile (automatic switching, see [scripting.md](scripting.md#automatic-profile-switching)), the profile whose settings apply (`pane_profile`, else `default_profile`), the renderer font with that profile's family and size, and the badge to draw (set by scripting or by the program with OSC 1337 SetBadgeFormat, else the profile's). Changes emit `PaneAppearanceChanged { pane }`. Frames carry the badge themselves (`Frame::badge`), with iTerm2's interpolations filled in: `\(session.hostname)`, `\(session.username)`, `\(session.path)`, `\(session.name)` (the title), `\(session.jobName)`, `\(session.columns)`, `\(session.rows)` and `\(user.<variable>)`; unknown ones are empty. |
 | `composer_open(pane)`, `set_composer_open(pane, open)`, `composer_draft(pane)`, `set_composer_draft(pane, text)`, `send_composer(pane, text, submit)` | Per-pane docked composer state and draft storage. `Action::ToggleComposer` emits `WorkspaceEvent::ToggleComposer { pane }`. `send_composer` normalizes line endings, writes the text as a bracketed paste when supported (yielding 50 ms on the PTY writer thread before Enter when `submit` is true), clears the draft, and closes the composer for that pane. |
 | `session(pane) -> &Session` | The terminal behind a pane: rendering, resize, direct input. |
@@ -1604,7 +1605,8 @@ Which windows are saved:
   width out of the limits back in them), `sidebar_split` (the divider that the user
   set, in parts of 1000; a restore puts a share out of the limits back in them) and
   `agents_sort` (`"spaces"` or `"priority"`: the order of the agents list that the user
-  chose in the window). The keys are absent when they are zero or none, and a window with
+  chose in the window). `profile` of a window is the profile of its new tabs
+  (`window_profile`). The keys are absent when they are zero or none, and a window with
   one space that has no name has no `spaces`: its file has the form of a file from before
   the spaces. A file with no `spaces` restores as one space. A frontend that does not
   show spaces (`set_shows_spaces`) also gets all tabs of a window in one space, and its
@@ -2459,6 +2461,29 @@ A pane with the profile `None` follows `default_profile`. A pane with the built-
 the general settings also when `default_profile` names another one. pytty does not use a
 hand-written table `PyTTY Default`, and a config warning says so.
 
+#### The profile of a new pane
+
+`open_window_with` gives `SpawnOptions::profile` to the window, and each new pane gets its
+profile from the first row that applies:
+
+| New pane | Profile |
+|---|---|
+| With `SpawnOptions::profile` (the menus, the palette, `--profile`) | That profile, for this pane only |
+| A split | The profile that the split pane was started with, also when it is `None`. A profile that a `when` rule applied does not count |
+| A tab of the hotkey window | `hotkey.profile` |
+| Another tab, both panes of `window.new_tab_split`, and the shell that stays after a pin | `window_profile(window)`, when the config has this profile |
+| Other panes | `None`: `default_profile`, else the general settings |
+
+- A new window from a window with a profile does not get that profile.
+- A tab that becomes a window gives it the profile of its focused pane. A tab that moves to
+  a window that exists keeps its profile and does not change the window.
+- Windows that show the same tabs have a profile each. The window where the user opens the
+  tab decides.
+- A profile with a `command` runs it in each of these panes, and the directory comes from the
+  pane in focus.
+
+#### Edits of the file
+
 - Create and duplicate put the new table after the last profile; when it is the last table
   of the file, below the comments that end the file (they belong to the table above).
   Duplicate copies the settings and the `when` rules, not the triggers.
@@ -2468,8 +2493,9 @@ hand-written table `PyTTY Default`, and a config warning says so.
 - Delete removes the table, `default_profile` and `hotkey.profile` when they name it, and
   the triggers that run only in it (they cannot run without it). Comments above the table
   stay in the file (above the next table).
-- The workspace methods also give the open panes of the profile the new name, or the
-  default profile after a delete, then apply the config (`ConfigReloaded`).
+- The workspace methods also give the open panes and windows of the profile the new name,
+  or the default profile after a delete, then apply the config (`ConfigReloaded`). The
+  panes and windows that Undo Close can bring back follow too.
 
 `Config::profile_options(name)` gives each field of the profile (all but `when`) as a
 `ConfigOption` with the key `profiles.<name>.<field>` (`profiles."My Work".cwd`,

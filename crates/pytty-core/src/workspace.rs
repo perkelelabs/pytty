@@ -239,7 +239,8 @@ pub struct SpawnOptions {
     pub cwd: Option<PathBuf>,
     /// Program and arguments instead of the profile's command or login shell.
     pub command: Option<Vec<String>>,
-    /// Profile for the session instead of `default_profile`.
+    /// Profile for the session. `None`: for a split the profile of its pane, for a tab that
+    /// of its window, else `default_profile`.
     pub profile: Option<String>,
     /// Extra environment variables applied on top of the profile/config environment.
     pub env: Vec<(String, String)>,
@@ -591,6 +592,10 @@ struct Window {
     id: WindowId,
     layout: WindowLayout,
     font_size: f32,
+    /// The profile of its new tabs: the one it was opened with (`None`: `default_profile`).
+    /// The open tabs keep their own. Not for the hotkey window, which has `hotkey.profile`.
+    /// Saved with the session.
+    profile: Option<String>,
     focused: bool,
     /// When it last got the focus ([`Workspace::set_window_focused`]); 0: never. A save
     /// writes the windows in this order.
@@ -629,6 +634,7 @@ impl Window {
             id,
             layout,
             font_size,
+            profile: None,
             focused: false,
             focused_at: 0,
             places: WindowPlaces::default(),
@@ -1176,13 +1182,13 @@ impl Workspace {
     }
 
     /// Rename profile `old` in the config file and where it names the profile
-    /// ([`ConfigFile::rename_profile`]); the open panes of the profile keep it.
+    /// ([`ConfigFile::rename_profile`]); the open panes and windows of the profile keep it.
     pub fn rename_profile(&mut self, old: &str, new: &str) -> std::result::Result<(), ConfigError> {
         self.edit_profiles(|file| file.rename_profile(old, new), Some(old), Some(new))
     }
 
     /// Delete profile `name` and the references to it ([`ConfigFile::delete_profile`]);
-    /// its open panes use the default profile.
+    /// its open panes and windows use the default profile.
     pub fn delete_profile(&mut self, name: &str) -> std::result::Result<(), ConfigError> {
         self.edit_profiles(|file| file.delete_profile(name), Some(name), None)
     }
@@ -1208,13 +1214,8 @@ impl Workspace {
         let file = self.config_file.as_ref().ok_or(ConfigError::NoFile)?;
         let config = file.reset_to_defaults()?;
         let mut profile_changed = false;
-        for pane in self.panes.values_mut() {
-            if let Some(ref name) = pane.profile
-                && !config.has_profile(name)
-            {
-                pane.profile = None;
-                profile_changed = true;
-            }
+        for profile in self.stored_profiles() {
+            profile_changed |= profile.take_if(|name| !config.has_profile(name)).is_some();
         }
         self.apply_config(Ok(config));
         if profile_changed {
@@ -1263,7 +1264,14 @@ impl Workspace {
         self.edit_profiles(|file| file.move_entry(kind, from, to), None, None)
     }
 
-    /// Edit the profiles of the config file, give the open panes of profile `old` the
+    /// The profile of each pane and window, also of those that Undo Close can bring back.
+    fn stored_profiles(&mut self) -> impl Iterator<Item = &mut Option<String>> {
+        let panes = self.panes.values_mut().map(|pane| &mut pane.profile);
+        let windows = self.windows.iter_mut().map(|window| &mut window.profile);
+        panes.chain(windows).chain(self.undo.profiles())
+    }
+
+    /// Edit the profiles of the config file, give the panes and windows of profile `old` the
     /// profile `new` (`None`: the default profile), then apply the new config.
     fn edit_profiles(
         &mut self,
@@ -1275,9 +1283,9 @@ impl Workspace {
         let config = edit(file)?;
         let mut profile_changed = false;
         if let Some(old) = old {
-            for pane in self.panes.values_mut() {
-                if pane.profile.as_deref() == Some(old) {
-                    pane.profile = new.map(str::to_owned);
+            for profile in self.stored_profiles() {
+                if profile.as_deref() == Some(old) {
+                    *profile = new.map(str::to_owned);
                     profile_changed = true;
                 }
             }
@@ -1630,6 +1638,29 @@ impl Workspace {
             .or(self.config.default_profile.as_deref())
     }
 
+    /// The profile of the new tabs of `window`: the one it was opened with. `None`:
+    /// `default_profile`, and for the hotkey window `hotkey.profile`.
+    pub fn window_profile(&self, window: WindowId) -> Option<&str> {
+        self.window(window)?.profile.as_deref()
+    }
+
+    /// `spawn` with the profile of a new tab in `window`, when it has none. A profile that is
+    /// gone from the file counts as none.
+    fn with_window_profile(&self, window: WindowId, spawn: &SpawnOptions) -> SpawnOptions {
+        let profile = if spawn.profile.is_some() {
+            spawn.profile.as_deref()
+        } else if self.hotkey_window == Some(window) {
+            self.config.hotkey.profile.as_deref()
+        } else {
+            self.window_profile(window)
+                .filter(|name| self.config.has_profile(name))
+        };
+        SpawnOptions {
+            profile: profile.map(str::to_owned),
+            ..spawn.clone()
+        }
+    }
+
     /// Whether the pane's shell has reported a prompt (OSC 133): shell integration works.
     pub fn pane_reports_prompts(&self, pane: PaneId) -> bool {
         self.prompt_panes.contains(&pane)
@@ -1826,7 +1857,8 @@ impl Workspace {
         Ok(window)
     }
 
-    /// [`Workspace::open_window`] with a directory, command or profile for its session.
+    /// [`Workspace::open_window`] with a directory, command or profile for its session. The
+    /// later tabs of the window have the profile too ([`Workspace::window_profile`]).
     pub fn open_window_with(
         &mut self,
         size: Option<GridSize>,
@@ -1850,6 +1882,7 @@ impl Workspace {
         let layout = WindowLayout::from_spaces(vec![space], 0).expect("one space");
         self.windows.push(Window {
             focused: true,
+            profile: spawn.profile.clone(),
             ..Window::new(window, layout, self.config.font.size)
         });
         self.remember_machine_space(window);
@@ -1862,9 +1895,9 @@ impl Workspace {
     }
 
     /// The tab that `new_tab` makes for `window`, with its first pane: one pane, or the two
-    /// panes of `window.new_tab_split`, in the directory of `pane` when `spawn` has none.
-    /// The tab is in no layout yet. It starts on `machine`, and there is an error when that
-    /// does not answer. `None` when `pane` is gone.
+    /// panes of `window.new_tab_split`, in the directory of `pane` and with the profile of
+    /// `window` when `spawn` has none. The tab is in no layout yet. It starts on `machine`,
+    /// and there is an error when that does not answer. `None` when `pane` is gone.
     fn spawn_tab(
         &mut self,
         machine: Option<String>,
@@ -1876,6 +1909,7 @@ impl Workspace {
             return Ok(None);
         };
         let size = session.pane_size();
+        let spawn = &self.with_window_profile(window, spawn);
         let split_axis = if spawn.command.is_some() || spawn.session.is_some() {
             None
         } else {
@@ -2143,7 +2177,7 @@ impl Workspace {
                 || GridSize::new(self.config.window.columns, self.config.window.rows),
                 Session::size,
             );
-            let spawn = SpawnOptions::default();
+            let spawn = self.with_window_profile(window, &SpawnOptions::default());
             let machine = self.machine_of_split(pane, &spawn);
             Some(self.spawn_pane(machine, window, size, Some(pane), &spawn)?)
         } else {
@@ -2620,6 +2654,7 @@ impl Workspace {
             layout.take_tab(from)?
         };
         let panes = moved.panes();
+        let profile = self.started_profile(moved.focused());
         let to = to.and_then(|(w, at)| Some((self.windows.iter().position(|x| x.id == w)?, at)));
         let destination = match to {
             Some((i, at)) => {
@@ -2634,6 +2669,7 @@ impl Workspace {
                 let layout = WindowLayout::from_spaces(vec![space], 0)?;
                 self.windows.push(Window {
                     focused: true,
+                    profile,
                     ..Window::new(id, layout, font_size)
                 });
                 self.push(WorkspaceEvent::WindowOpened(id));
@@ -5130,14 +5166,6 @@ impl Workspace {
             }
             _ => PaneId::new(),
         };
-        // The tabs and splits of the hotkey window use its profile.
-        let hotkey_profile = (spawn.profile.is_none() && self.hotkey_window == Some(window))
-            .then(|| self.config.hotkey.profile.clone())
-            .flatten();
-        let spawn = &SpawnOptions {
-            profile: spawn.profile.clone().or(hotkey_profile),
-            ..spawn.clone()
-        };
         let profile = spawn.profile.as_deref();
         let mut config = self.config.session_config(profile, self.appearance, size);
         let is_remote_tyttyy = spawn.host.as_deref().is_some_and(|h| h != "local");
@@ -5760,7 +5788,13 @@ impl Drop for Workspace {
 }
 
 impl Workspace {
-    /// Split `target` in `dir`, starting the new pane with `spawn`.
+    /// The profile that `pane` was started with, whatever a `when` rule applied to it.
+    fn started_profile(&self, pane: PaneId) -> Option<String> {
+        self.panes.get(&pane)?.profile.clone()
+    }
+
+    /// Split `target` in `dir`, starting the new pane with `spawn`, and with the profile of
+    /// `target` when `spawn` has none.
     pub(super) fn split_pane(
         &mut self,
         target: PaneId,
@@ -5780,6 +5814,11 @@ impl Workspace {
             return Ok(None);
         };
         let machine = self.machine_of_split(target, spawn);
+        let profile = spawn.profile.clone();
+        let spawn = &SpawnOptions {
+            profile: profile.or_else(|| self.started_profile(target)),
+            ..spawn.clone()
+        };
         let pane = self.spawn_pane(machine, window, half(size, dir), Some(target), spawn)?;
         self.change_layout(window, |layout| layout.split(target, dir, pane));
         Ok(Some(pane))

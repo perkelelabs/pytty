@@ -204,7 +204,8 @@ impl Workspace {
         self.fit_sessions();
     }
 
-    /// A new window of the shared set that shows the same as `like`.
+    /// A new window of the shared set that shows the same as `like`. It does not get its
+    /// profile: the user selected that for the one window.
     pub(super) fn window_like(&self, like: &Window) -> Window {
         Window {
             sidebar: like.sidebar,
@@ -226,7 +227,10 @@ impl Workspace {
         if !self.shares_windows {
             return None;
         }
-        let window = self.window_like(self.last_used()?);
+        let window = Window {
+            profile: spawn.profile.clone(),
+            ..self.window_like(self.last_used()?)
+        };
         let id = window.id;
         let is_shown = self.sharing().any(|w| w.kind == ViewKind::Window);
         let new_tab = is_shown || *spawn != SpawnOptions::default();
@@ -412,10 +416,12 @@ impl Workspace {
         to: Option<(WindowId, crate::layout::TabPlace)>,
     ) -> Option<WindowId> {
         let from = self.window(source)?;
-        from.layout.tab_index(tab)?;
+        let place = from.layout.tab_index(tab)?;
         let Some((to, at)) = to else {
+            let focused = from.layout.spaces()[place.space].tabs()[place.tab].focused();
             let window = Window {
                 focused: true,
+                profile: self.started_profile(focused),
                 ..self.window_like(from)
             };
             let id = window.id;

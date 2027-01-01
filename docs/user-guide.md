@@ -424,16 +424,26 @@ A profile is used in these places:
   when "Default profile" names another profile.
 - The rules of a profile switch a pane to it automatically.
 
+A window keeps the profile that you select for it:
+
+- Each new tab of a window that you open with "New Window with Profile" has the same profile.
+  When the profile has a command, for example `ssh prod`, each new tab runs it.
+- "New Tab with Profile" selects the profile of one tab. The next new tab has the profile of
+  the window again.
+- A split has the profile of the pane that it splits.
+- A new window has the default profile, also when you open it from a window with another one.
+- Restored windows and the windows of Undo Close keep their profile.
+
 The two drop-downs only select a profile. When there is no profile, or the file names a
 profile that does not exist, their text tells what to do, and "Manage Profiles" opens the
 Profiles page. A missing profile shows as "(Missing)" and a banner shows the problem (on
 Linux and macOS): select "None" or a profile, or create a profile with that name.
 
 A rename also changes the name in "Default profile", in the hotkey window and in the
-triggers that run only in the profile, and the open panes keep the profile. A delete asks
-first and tells what else changes: "Default profile" and the hotkey window go back to
-"None", the triggers that run only in the profile are removed, and the open panes of the
-profile use the default profile.
+triggers that run only in the profile, and the open windows and panes keep the profile. A
+delete asks first and tells what else changes: "Default profile" and the hotkey window go
+back to "None", the triggers that run only in the profile are removed, and the open windows
+and panes of the profile use the default profile.
 
 In the config file a profile is a `[profiles.<name>]` table, and the page writes there,
 with your comments kept:

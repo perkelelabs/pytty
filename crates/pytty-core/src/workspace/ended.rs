@@ -433,15 +433,20 @@ impl Workspace {
     }
 
     /// A new pane that `spawn` starts, in the place of `pane`, below its contents. The
-    /// window, the tab and the focus stay.
+    /// window, the tab, the focus and the profile stay.
     pub(super) fn replace_pane(&mut self, pane: PaneId, spawn: &SpawnOptions) -> Result<PaneId> {
         let Some(p) = self.panes.get(&pane) else {
             return Ok(pane);
         };
         let (window, size, contents) = (p.window, p.session.pane_size(), p.session.snapshot());
         let (badge, timestamps) = (p.badge.clone(), p.timestamps);
+        // The profile of the pane can have another name now than when its program started.
+        let spawn = SpawnOptions {
+            profile: p.profile.clone(),
+            ..spawn.clone()
+        };
         let start = PaneStart::below(contents.as_deref());
-        let new = self.spawn_pane_with(window, size, None, spawn, start)?;
+        let new = self.spawn_pane_with(window, size, None, &spawn, start)?;
         if let Some(p) = self.panes.get_mut(&new) {
             p.badge = badge;
             p.timestamps = timestamps;
