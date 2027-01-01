@@ -2,6 +2,8 @@
 
 #![cfg(unix)]
 
+use std::io::{Read as _, Write as _};
+use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -9,9 +11,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use pytty_core::{
-    Action, Config, Direction, FileToSend, GridSize, HostConfig, MachineLink, Mods, MouseAction,
-    MouseButton, MouseEvent, Notify, OwnMachine, ProgramState, Session, SessionConfig,
-    SpawnOptions, TabMoveState, Unavailable, Workspace, WorkspaceEvent,
+    Action, CellPoint, Config, Direction, Event, FileToSend, GridSize, HostConfig, MachineLink,
+    Mods, MouseAction, MouseButton, MouseEvent, Notify, OwnMachine, ProgramState, Session,
+    SessionConfig, SpawnOptions, TabMoveState, Unavailable, Workspace, WorkspaceEvent,
 };
 use pytty_pty::PtySize;
 use pytty_pty::tyttyy::{Role, TyttyyConnection};
@@ -2194,6 +2196,108 @@ fn a_pane_of_this_computer_reads_paths_as_they_are() {
     let win = ws.open_window(None).unwrap();
     let pane = ws.focused_pane(win).unwrap();
     assert!(!ws.send_files(pane, vec![FileToSend::Path("/etc/hosts".into())]));
+}
+
+/// What a click on the address at the start of the screen of `pane` opens.
+fn opened_address(ws: &mut Workspace, pane: pytty_core::PaneId) -> String {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !ws.open_link(pane, Some(CellPoint { col: 2, row: 0 })) {
+        assert!(Instant::now() < deadline, "no link");
+        ws.poll_events();
+        thread::sleep(Duration::from_millis(20));
+    }
+    while Instant::now() < deadline {
+        for event in ws.poll_events() {
+            match event {
+                WorkspaceEvent::Pane {
+                    event: Event::OpenUrl(url),
+                    ..
+                } => return url,
+                WorkspaceEvent::Pane {
+                    event: Event::ProgramFailed { program, error },
+                    ..
+                } => panic!("{program}: {error}"),
+                _ => {}
+            }
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    panic!("nothing opened");
+}
+
+#[test]
+fn a_link_to_the_loopback_of_another_machine_opens_its_port_here() {
+    let Ok(bin) = find_tyttyy_bin() else {
+        eprintln!("skipping: tyttyy binary not present");
+        return;
+    };
+    let state = TempState::new("ports");
+    let mut config = Config::default();
+    config.restore.processes = false;
+    config.hosts.push(HostConfig {
+        name: "far".into(),
+        transport: Some(vec![
+            "/usr/bin/env".into(),
+            format!("XDG_STATE_HOME={}", state.dir.join("there").display()),
+            bin,
+            "serve".into(),
+        ]),
+        udp: false,
+        ..HostConfig::default()
+    });
+    // The machine is this computer, so the port is in use here and the link gets another one.
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = server.local_addr().unwrap().port();
+    thread::spawn(move || {
+        for stream in server.incoming() {
+            let mut stream = stream.unwrap();
+            let mut got = [0; 4];
+            // The check for a free port connects and says nothing.
+            if stream.read_exact(&mut got).is_ok() {
+                stream.write_all(&got).unwrap();
+            }
+        }
+    });
+    let address = format!("http://127.0.0.1:{port}/a");
+    let prints = |host: Option<&str>| SpawnOptions {
+        host: host.map(Into::into),
+        command: Some(vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            format!("echo {address}; cat"),
+        ]),
+        ..SpawnOptions::default()
+    };
+    let (mut ws, _) = Workspace::new(config, Arc::new(|_: Notify| {}));
+    let win = ws.open_window_with(None, &prints(Some("far"))).unwrap();
+    let pane = ws.focused_pane(win).unwrap();
+    assert_eq!(opened_address(&mut ws, pane), address, "not asked for");
+
+    ws.set_opens_machine_ports(true);
+    let url = opened_address(&mut ws, pane);
+    assert_ne!(url, address);
+    assert_eq!(opened_address(&mut ws, pane), url, "one port for each");
+    let here = url
+        .strip_prefix("http://")
+        .and_then(|url| url.strip_suffix("/a"))
+        .unwrap();
+    let mut stream = TcpStream::connect(here).unwrap();
+    stream.write_all(b"ping").unwrap();
+    let mut got = [0; 4];
+    stream.read_exact(&mut got).unwrap();
+    assert_eq!(&got, b"ping");
+
+    let own = ws.open_window_with(None, &prints(None)).unwrap();
+    let own = ws.focused_pane(own).unwrap();
+    assert_eq!(opened_address(&mut ws, own), address, "of this computer");
+
+    ws.close_pane(pane);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while TcpStream::connect(here).is_ok() {
+        assert!(Instant::now() < deadline, "the port stays open");
+        ws.poll_events();
+        thread::sleep(Duration::from_millis(20));
+    }
 }
 
 /// Polls until `done`, as a frontend does.

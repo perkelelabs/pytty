@@ -18,6 +18,7 @@ mod ended;
 mod focus_history;
 mod insert_path;
 mod link_opening;
+mod machine_ports;
 mod machines;
 mod move_machine;
 mod navigation;
@@ -858,6 +859,7 @@ pub struct Workspace {
     /// The folder that Insert Path reads.
     insert_path: insert_path::Listing,
     sending: send_files::Sending,
+    machine_ports: machine_ports::MachinePorts,
     /// Why the last load of the config file failed, until a load succeeds: the first line
     /// of the config warnings.
     config_failure: Option<ConfigDiagnostic>,
@@ -989,6 +991,7 @@ impl Workspace {
             command_problems: Default::default(),
             insert_path: Default::default(),
             sending: Default::default(),
+            machine_ports: Default::default(),
             config_failure: None,
             watch_failure: None,
             quick_exit: ended::QUICK_EXIT,
@@ -4660,6 +4663,7 @@ impl Workspace {
         self.take_command_check();
         self.take_insert_path_ready();
         self.take_sent_files();
+        self.close_unused_machine_ports();
         self.take_installed_build();
         self.take_space_names();
         self.take_project_icons();

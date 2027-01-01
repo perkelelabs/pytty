@@ -527,6 +527,13 @@ path with spaces gets quotes. A command whose program pytty cannot find or run i
 and Settings tells why. A command without `{path}` gets the path at the end, so
 `editor = "code"` opens the file, but not at its line.
 
+### Links to servers on another machine
+
+A development server in a tab of another machine prints an address such as `http://127.0.0.1:1234`. When you open that
+link, pytty opens port 1234 of that machine on this computer, and your browser shows the page. The port is the same when it is
+free here, else the address in the browser has another port. It closes when you close the tab. The other machine must
+have `tyttyy` with protocol 1.3 or later.
+
 ### Open Links: the program that opens a link
 
 A link opens as usual without a rule: a web address in the browser of the system, a folder in the

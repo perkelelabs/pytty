@@ -27,8 +27,6 @@ pub struct PyTTYApp {
     pub(crate) ipc: Option<pytty_ipc::Server>,
     /// The web page of `[web]` (docs/web.md); its files are in the resources of the app.
     pub(crate) web: pytty_web::Web,
-    /// Ports of other machines on the loopback here, by the machine and its port.
-    pub(crate) forwards: Vec<(String, u16, pytty_pty::tyttyy::PortForward)>,
     /// The conversations that a page shows (docs/read.md).
     pub(crate) readers: std::collections::HashMap<pytty_core::PaneId, pytty_read::Reader>,
     /// Close confirmations waiting for an answer, by the number Swift sees.
@@ -114,6 +112,8 @@ pub unsafe extern "C" fn pytty_app_new(
             ws.enable_process_daemon(daemon);
         }
         ws.enable_local_tyttyy();
+        // The iPhone app shows these pages itself (`pytty_app_open_port`).
+        ws.set_opens_machine_ports(true);
     }
     let startup_warnings = helper_warning
         .take()
@@ -125,7 +125,6 @@ pub unsafe extern "C" fn pytty_app_new(
         startup_warnings,
         ipc: None,
         web: pytty_web::Web::new(pytty_web::Options::default()),
-        forwards: Vec::new(),
         readers: std::collections::HashMap::new(),
         close_requests: Vec::new(),
         next_close_request: 1,
