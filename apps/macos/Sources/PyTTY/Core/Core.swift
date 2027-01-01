@@ -1337,6 +1337,12 @@ extension Core {
 
 // MARK: - Spaces and the sidebar (ADR 0030)
 
+/// The favicon of a space's project (`PyTTYSpaceSnapshot::icon_*`).
+enum ProjectIconInfo: Equatable {
+    case svg(Data)
+    case pixels(width: Int, height: Int, rgba: Data)
+}
+
 /// A space of a window, as `pytty_app_spaces` gives it.
 struct SpaceInfo: Equatable {
     var id: UInt64
@@ -1348,6 +1354,8 @@ struct SpaceInfo: Equatable {
     var machine: String?
     /// Its tabs in order (the snapshot has only those of the space on screen).
     var tabs: [UInt64]
+    /// The favicon of the project of the space, if any.
+    var icon: ProjectIconInfo?
 }
 
 /// All spaces of a window in their order, and the one on screen.
@@ -1409,10 +1417,20 @@ extension Core {
         defer { pytty_spaces_free(s) }
         let w = s.pointee
         let spaces = UnsafeBufferPointer(start: w.spaces, count: w.space_count).map { space in
-            SpaceInfo(id: space.id, name: String(cString: space.name),
-                      customName: space.custom_name.map { String(cString: $0) },
-                      machine: space.machine.map { String(cString: $0) },
-                      tabs: UnsafeBufferPointer(start: space.tabs, count: space.tab_count).map(\.id))
+            let icon: ProjectIconInfo? = switch space.icon_kind {
+            case PYTTY_PROJECT_ICON_KIND_SVG where space.icon_bytes != nil && space.icon_len > 0:
+                .svg(Data(bytes: space.icon_bytes, count: space.icon_len))
+            case PYTTY_PROJECT_ICON_KIND_PIXELS where space.icon_bytes != nil && space.icon_len > 0:
+                .pixels(width: Int(space.icon_width), height: Int(space.icon_height),
+                        rgba: Data(bytes: space.icon_bytes, count: space.icon_len))
+            default:
+                nil
+            }
+            return SpaceInfo(id: space.id, name: String(cString: space.name),
+                             customName: space.custom_name.map { String(cString: $0) },
+                             machine: space.machine.map { String(cString: $0) },
+                             tabs: UnsafeBufferPointer(start: space.tabs, count: space.tab_count).map(\.id),
+                             icon: icon)
         }
         guard spaces.indices.contains(w.active_space) else { return nil }
         return WindowSpaces(active: spaces[w.active_space].id, spaces: spaces)
@@ -1477,14 +1495,31 @@ extension Core {
         var working: UInt32
         var idle: UInt32
         var unknown: UInt32
+        var agentIconColors: [UInt32: UInt32]
         var opacity: Double
         var fontFamily: String?
         var fontSize: CGFloat
         var fontFiles: [String]
     }
 
+    static let allAgentIcons: [PyTTYAgentIcon] = [
+        PYTTY_AGENT_ICON_ANTIGRAVITY,
+        PYTTY_AGENT_ICON_CLAUDE,
+        PYTTY_AGENT_ICON_CODEX,
+        PYTTY_AGENT_ICON_COPILOT,
+        PYTTY_AGENT_ICON_CURSOR,
+        PYTTY_AGENT_ICON_GEMINI,
+        PYTTY_AGENT_ICON_OPEN_CODE,
+        PYTTY_AGENT_ICON_PI,
+        PYTTY_AGENT_ICON_OTHER,
+    ]
+
     func sidebarLook() -> SidebarLookInfo {
         let raw = pytty_app_sidebar_look(handle)
+        var iconColors: [UInt32: UInt32] = [:]
+        for icon in Self.allAgentIcons {
+            iconColors[icon.rawValue] = pytty_app_sidebar_agent_icon_color(handle, icon)
+        }
         let family = Self.owned(pytty_app_sidebar_font_family(handle))
         var files: [String] = []
         withUnsafeMutablePointer(to: &files) { sink in
@@ -1498,6 +1533,7 @@ extension Core {
             selected: raw.selected, selectedForeground: raw.selected_foreground,
             blocked: raw.blocked, error: raw.error, done: raw.done,
             working: raw.working, idle: raw.idle, unknown: raw.unknown,
+            agentIconColors: iconColors,
             opacity: windowOpacity, fontFamily: family, fontSize: CGFloat(raw.font_size),
             fontFiles: files)
     }
@@ -1561,7 +1597,8 @@ extension Core {
                     state: r.state, subtitle: String(cString: r.subtitle),
                     stateText: r.state_text.map { String(cString: $0) },
                     accessibleLabel: String(cString: r.accessible_label),
-                    attention: r.attention))
+                    attention: r.attention,
+                    icon: r.icon))
             }, sink)
         }
         return rows
@@ -1593,4 +1630,6 @@ struct AgentPaneInfo: Equatable {
     var accessibleLabel: String
     /// True for Blocked, Error, and Done (bold first line).
     var attention: Bool
+    /// The icon of the agent program (`PYTTY_AGENT_ICON_OTHER` for a heading row).
+    var icon: PyTTYAgentIcon
 }

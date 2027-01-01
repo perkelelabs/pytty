@@ -39,6 +39,8 @@ final class AppModel {
         fileprivate var typed: [(TerminalView) -> Void] = []
     }
     private(set) var opening: Opening?
+    /// The core found during the last try that the machine does not answer.
+    @ObservationIgnored private var wasUnreachable = false
     /// A new terminal waits for the Linux in the app.
     private(set) var isWaitingForLinux = false
     /// Brief foreground-resume indicator while stale remote connections recover.
@@ -211,12 +213,6 @@ final class AppModel {
             }
         }
         #endif
-        // The first connection to another computer, or one that ended while the phone slept.
-        if link(of: machine) == PY_TTY_MACHINE_LINK_OFFLINE { reconnect() }
-        for _ in 0..<100 where [PY_TTY_MACHINE_LINK_CONNECTING, PY_TTY_MACHINE_LINK_OFFLINE].contains(link(of: machine)) {
-            if Task.isCancelled { return }
-            try? await Task.sleep(for: .milliseconds(100))
-        }
         #if PYTTY_VM
         // `tyttyy` in the Linux answers a moment after the start, and later on a busy phone.
         let attempts = machine == Core.machine ? 150 : 1
@@ -224,8 +220,9 @@ final class AppModel {
         let attempts = 1
         #endif
         for _ in 0..<attempts {
+            let isOpen = await start(on: machine) { self.open(on: machine, in: space) }
             if Task.isCancelled { return }
-            if open(on: machine, in: space) {
+            if isOpen {
                 isWaitingForLinux = false
                 if agent, let pane = activeTab?.pane { core?.run(Preferences.agent, pane: pane) }
                 requestNotifications()
@@ -234,14 +231,44 @@ final class AppModel {
             try? await Task.sleep(for: .milliseconds(200))
         }
         isWaitingForLinux = false
+        didNotOpen(on: machine)
+    }
+
+    /// `open` starts a terminal on `machine`. A connection can look good and be dead, for example
+    /// after the phone slept: the core sees it only then and connects again, so there is a second try.
+    private func start(on machine: String, _ open: () -> Bool) async -> Bool {
+        for _ in 0..<2 {
+            // The first connection to another computer, or one that ended.
+            if link(of: machine) == PY_TTY_MACHINE_LINK_OFFLINE { reconnect() }
+            // `openTab` itself tries the Linux in the app many times.
+            for _ in 0..<(machine == Core.machine ? 1 : 100) where [PY_TTY_MACHINE_LINK_CONNECTING, PY_TTY_MACHINE_LINK_OFFLINE].contains(link(of: machine)) {
+                if Task.isCancelled { return false }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            if Task.isCancelled { return false }
+            wasUnreachable = false
+            if open() { return true }
+            // Another reason: the program can run there already, and a second try would start it twice.
+            guard wasUnreachable, machine != Core.machine else { return false }
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+        return false
+    }
+
+    private func didNotOpen(on machine: String) {
         opened(false)
         let row = machines.first { $0.id == machine }
-        let refuses = row?.link == PY_TTY_MACHINE_LINK_REFUSED
         let name = row?.name ?? machine
-        if let error = row?.error, !refuses {
-            problem = "\(name): \(error)"
+        if row?.link == PY_TTY_MACHINE_LINK_REFUSED {
+            problem = "\(name) refused the connection"
+        } else if wasUnreachable || row?.link != PY_TTY_MACHINE_LINK_CONNECTED {
+            if let error = row?.error {
+                problem = "\(name): \(error)"
+            } else {
+                problem = "\(name) does not answer"
+            }
         } else {
-            problem = "\(name) \(refuses ? "refused the connection" : "does not answer")"
+            problem = "The terminal on \(name) did not start"
         }
     }
 
@@ -272,10 +299,14 @@ final class AppModel {
         openingTask = Task {
             await showOpening(on: machine)
             guard !Task.isCancelled else { return }
-            let isThere = core.perform("new_space", pane: pytty_app_space_pane(core.handle, space.id))
-            needsRefresh = true
-            core.poll()
-            opened(isThere)
+            let isThere = await start(on: machine) {
+                let isThere = core.perform("new_space", pane: pytty_app_space_pane(core.handle, space.id))
+                self.needsRefresh = true
+                core.poll()
+                return isThere
+            }
+            if Task.isCancelled { return }
+            isThere ? opened() : didNotOpen(on: machine)
         }
     }
 
@@ -762,7 +793,8 @@ final class AppModel {
             if event.window == window { window = 0 }
             needsRefresh = true
         case PY_TTY_EVENT_KIND_MACHINE_UNREACHABLE:
-            if event.text != Core.machine { problem = "\(event.text) does not answer" }
+            // `start` tries again, and the message comes only when that fails too.
+            if opening != nil { wasUnreachable = true } else if event.text != Core.machine { problem = "\(event.text) does not answer" }
         case PY_TTY_EVENT_KIND_TAB_MOVE:
             moving = event.code == 0 ? (event.title, event.text) : nil
             if event.code == 2 { problem = "“\(event.title)” did not move: \(event.text)" }

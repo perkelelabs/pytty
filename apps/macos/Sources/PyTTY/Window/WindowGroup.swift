@@ -485,7 +485,12 @@ final class WindowGroup {
                 isSelected: navigation.map { $0.kind == PYTTY_SIDEBAR_ITEM_KIND_MACHINE && $0.id == UInt64(index) } ?? false,
                 subtitle: link)
         }
-        let spaceRows = spaces.ofShownMachine.enumerated().map { index, space in
+        let shownSpaces = spaces.ofShownMachine
+        let hasSpaceIcon = shownSpaces.contains {
+            if case .pixels = $0.icon { return true }
+            return false
+        }
+        let spaceRows = shownSpaces.enumerated().map { index, space in
             let state = core.spaceState(window: id, space: space.id)
             let words = Core.title(of: state)
             return SidebarListRow.Data(
@@ -497,7 +502,9 @@ final class WindowGroup {
                 label: (["Space \(index + 1)", space.name] + [words].compactMap(\.self)).joined(separator: ", "),
                 toolTip: ([space.name] + [words].compactMap(\.self)).joined(separator: "\n"),
                 isCurrent: space.id == spaces.active,
-                isSelected: navigation.map { $0.kind == PYTTY_SIDEBAR_ITEM_KIND_SPACE && $0.id == space.id } ?? false)
+                isSelected: navigation.map { $0.kind == PYTTY_SIDEBAR_ITEM_KIND_SPACE && $0.id == space.id } ?? false,
+                projectIcon: space.icon,
+                hasIconColumn: hasSpaceIcon)
         }
         let focusedPane = core.focusedPane(id)
         let agentData = agentRows.map { row -> SidebarListRow.Data in
@@ -527,7 +534,8 @@ final class WindowGroup {
                 isSelected: navigation.map { $0.kind == PYTTY_SIDEBAR_ITEM_KIND_AGENT_PANE && $0.id == row.pane.raw } ?? false,
                 attention: row.attention,
                 subtitle: row.subtitle,
-                isPriority: isPriority)
+                isPriority: isPriority,
+                agentIcon: row.icon)
         }
         sidebar.show(spaceRows, agents: agentData, machines: machineRows, isPriority: isPriority)
         announce(navigation, label: (machineRows + spaceRows + agentData).first(where: \.isSelected)?.label)

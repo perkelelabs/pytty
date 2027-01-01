@@ -148,7 +148,12 @@ config. The Swift side mirrors it and does platform work only:
   Rows (`SidebarListRow`) are compact (0 pt vertical padding, 6 pt left/right, square
   corners): each space row has a two-cell state symbol (`pytty_program_state_symbol`,
   coloured from `SidebarLook`, kept out of the accessibility tree), a two-cell `dim` number
-  1 to 9 (none after the ninth space) and the name; the space on screen uses `selected` as
+  1 to 9 (none after the ninth space), the favicon of its project and the name. The names
+  start in one column when one of the spaces has a favicon. An SVG favicon does not show: the
+  repository gives its content, and `SidebarIcons.swift` reads only the paths of the agent
+  icons of the core. The row of an agent has the icon of its program after the state symbol, a
+  template image in the colour of `pytty_app_sidebar_agent_icon_color`. The icons are not in the
+  accessibility tree. The space on screen uses `selected` as
   its background and `selected_foreground` for its text and number. A row is set only when
   its data changed. Rows never take the keyboard: VoiceOver reads each as a button, "Space 2,
   logs, Working" (no state part without a state, without the symbol), and its press is a
