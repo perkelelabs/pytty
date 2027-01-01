@@ -3,6 +3,7 @@
 //! `paint::sidebar` draws it.
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use pytty_core::{
     AgentIcon, AgentPaneState, AgentsListRow, AgentsSort, MachineLink, MachineRow, MouseButton,
@@ -37,7 +38,7 @@ struct SpaceRow {
     number: usize,
     name: String,
     state: Option<AgentPaneState>,
-    icon: Option<ProjectIcon>,
+    icon: Option<Arc<ProjectIcon>>,
     active: bool,
 }
 
@@ -269,7 +270,7 @@ impl Sidebar {
         let has_space_icon = self
             .spaces
             .iter()
-            .any(|s| matches!(s.icon, Some(ProjectIcon::Pixels { .. })));
+            .any(|s| matches!(s.icon.as_deref(), Some(ProjectIcon::Pixels { .. })));
         let spaces =
             self.spaces
                 .iter()
@@ -282,7 +283,7 @@ impl Sidebar {
                     target: target == Some(i),
                     symbol: symbol(row.state, row.active || target == Some(i)),
                     number: Some(row.number),
-                    icon: row.icon.as_ref(),
+                    icon: row.icon.as_deref(),
                     icon_column: has_space_icon,
                     name: &row.name,
                     word: "",
