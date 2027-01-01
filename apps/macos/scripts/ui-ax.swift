@@ -39,12 +39,15 @@
 // toolbar); a sheet on it is searched instead when there is one. The controls are counted
 // without the sidebar (AX identifier "settings-sidebar") and its search field
 // ("settings-search"), so they do not move the indexes.
-// Every run first waits (10 s max) for that window and for its tree to hold still. An action
+// Every run first waits (30 s max) for that window and for its tree to hold still. An action
 // returns once the window showed its effect: the tree changed and held still again (the
 // Settings write the config file while they handle the action, so it is written by then).
 // One tree fetch asks each element for all its attributes at once
 // (AXUIElementCopyMultipleAttributeValues), so a dump of a whole page takes milliseconds,
-// where System Events took seconds. vm.sh builds it on the host (swiftc), like vm-display.
+// where System Events took seconds. On the Keyboard Shortcuts page only the visible rows of the
+// list are read: it has a row for each action, and a read of all of them took up to 14 s on a
+// runner of the CI. A control of a row that is not visible is not found there: filter the list
+// first. vm.sh builds it on the host (swiftc), like vm-display.
 import AppKit
 import ApplicationServices
 
@@ -85,27 +88,91 @@ struct Node {
     let enabled: String
 }
 
-let fetched = [kAXRoleAttribute, kAXValueAttribute, kAXPlaceholderValueAttribute, kAXEnabledAttribute, kAXChildrenAttribute,
-               kAXIdentifierAttribute]
 /// The page list of the Settings window and its search field, which no check counts controls in.
 let sidebarID = "settings-sidebar"
 let skipped = [sidebarID, "settings-search"]
 let settingsID = "pytty-settings"
+/// The title of the Settings window on the page whose list is read by its visible rows only.
+let shortcutsPage = "Keyboard Shortcuts"
+
+func note(_ message: String) { FileHandle.standardError.write(Data("ui-ax: \(message)\n".utf8)) }
+
+/// The longest wait for a window that holds still.
+let settleLimit = 30.0
+
+/// The reads of a window until it holds still: their number, time and size, for the messages.
+final class Reads {
+    private let start = Date()
+    private var count = 0
+    private var first = 0.0
+    private var last = 0.0
+    /// Of the last read: its elements, and on the Keyboard Shortcuts page how it read the list.
+    var elements = 0
+    var list: String?
+
+    func time<T>(_ read: () -> T) -> T {
+        let from = Date()
+        elements = 0
+        list = nil
+        defer {
+            last = Date().timeIntervalSince(from)
+            if count == 0 { first = last }
+            count += 1
+        }
+        return read()
+    }
+
+    /// Why the wait for `window` ended without a result.
+    func problem(_ window: String) -> String {
+        count == 0 ? "no \(window)" : "\(window) did not hold still: \(summary)"
+    }
+
+    /// A note about a wait that took long, so that the log shows it before the limit ends one.
+    func noteIfSlow(_ window: String) {
+        if Date().timeIntervalSince(start) > 1 { note("\(window) was slow to read: \(summary)") }
+    }
+
+    private var summary: String {
+        String(format: "%d reads in %.2f s, the first one took %.2f s, the last one %.2f s for %d elements",
+               count, Date().timeIntervalSince(start), first, last, elements) + (list.map { " (\($0))" } ?? "")
+    }
+}
+
+/// Visits `root` and its descendants, depth first, each element before its children, without the
+/// skipped ones. `visit` gets the role and the values of `attributes`, all from one request for
+/// each element. `page` is the title of the window.
+func walk(_ root: AXUIElement, page: String, attributes: [String], reads: Reads,
+          visit: (AXUIElement, String, [AnyObject]) -> Void) {
+    let names = [kAXRoleAttribute, kAXChildrenAttribute, kAXIdentifierAttribute] + attributes
+    if page == shortcutsPage { reads.list = "no list" }
+    func step(_ element: AXUIElement) {
+        var values: CFArray?
+        guard AXUIElementCopyMultipleAttributeValues(element, names as CFArray, [], &values) == .success,
+              let found = values as? [AnyObject], found.count == names.count, !skipped.contains(text(found[2])) else { return }
+        let role = text(found[0])
+        var below = (found[1] as? [AXUIElement]) ?? []
+        reads.elements += 1
+        visit(element, role, Array(found.dropFirst(3)))
+        if page == shortcutsPage, role == "AXOutline" || role == "AXTable" {
+            let rows = (attribute(element, kAXVisibleRowsAttribute) as? [AXUIElement]) ?? []
+            reads.list = rows.isEmpty ? "all children" : "visible rows"
+            if !rows.isEmpty { below = rows }
+        }
+        for child in below { step(child) }
+    }
+    step(root)
+}
 
 /// The descendants of `root` in the order of System Events' `entire contents`: depth first,
 /// each element before its children.
-func tree(_ root: AXUIElement) -> [Node] {
+func tree(_ root: AXUIElement, page: String, reads: Reads) -> [Node] {
     var out: [Node] = []
-    func walk(_ element: AXUIElement) {
-        var values: CFArray?
-        guard AXUIElementCopyMultipleAttributeValues(element, fetched as CFArray, [], &values) == .success,
-              let list = values as? [AnyObject], list.count == fetched.count, !skipped.contains(text(list[5])) else { return }
-        out.append(Node(element: element, role: text(list[0]), value: text(list[1]), placeholder: text(list[2]),
-                        enabled: text(list[3])))
-        for child in (list[4] as? [AXUIElement]) ?? [] { walk(child) }
+    walk(root, page: page, attributes: [kAXValueAttribute, kAXPlaceholderValueAttribute, kAXEnabledAttribute],
+         reads: reads) { element, role, values in
+        out.append(Node(element: element, role: role, value: text(values[0]), placeholder: text(values[1]),
+                        enabled: text(values[2])))
     }
-    for child in children(root) { walk(child) }
-    return out
+    return Array(out.dropFirst()) // without `root`
 }
 
 let counted = ["AXButton", "AXTextField", "AXPopUpButton", "AXCheckBox"]
@@ -141,27 +208,24 @@ func settingsWindow() -> AXUIElement? {
         ?? windows.first { children($0).contains { role($0) == "AXToolbar" } }
 }
 
-/// The Settings window, or the sheet on it.
-func root() -> AXUIElement? {
-    guard let window = settingsWindow() else { return nil }
-    return children(window).first { role($0) == "AXSheet" } ?? window
-}
+func title(_ element: AXUIElement) -> String { text(attribute(element, kAXTitleAttribute)) }
 
 func pause(_ seconds: Double) { Thread.sleep(forTimeInterval: seconds) }
 
 /// The page's dump once it held still for three fetches in a row (50 ms apart) and, with
 /// `changedFrom`, differs from that dump; nil when that did not happen within `timeout` seconds.
-func settled(changedFrom before: String? = nil, timeout: Double) -> (AXUIElement, [Node])? {
+func settled(changedFrom before: String? = nil, timeout: Double, reads: Reads = Reads()) -> [Node]? {
     let limit = Date().addingTimeInterval(timeout)
     var last: String?
     var same = 0
     while Date() < limit {
-        if let root = root() {
-            let nodes = tree(root)
+        if let window = settingsWindow() {
+            let root = children(window).first { role($0) == "AXSheet" } ?? window
+            let nodes = reads.time { tree(root, page: title(window), reads: reads) }
             let now = dump(nodes)
             same = now == last ? same + 1 : 0
             last = now
-            if !nodes.isEmpty, now != before, same >= 2 { return (root, nodes) }
+            if !nodes.isEmpty, now != before, same >= 2 { return nodes }
         }
         pause(0.05)
     }
@@ -225,25 +289,32 @@ func requireVM(_ what: String) {
 guard AXIsProcessTrusted() else { fail("not trusted for accessibility (System Settings > Privacy & Security > Accessibility)") }
 
 /// The elements of a window (with the window) that have a label: role | label lines, once they
-/// held still for three fetches in a row (SwiftUI makes its tree when asked first), 30 s max:
-/// a runner of the CI is slow.
-func labels(ofWindow title: String) -> [(element: AXUIElement, line: String)] {
-    func walk(_ element: AXUIElement) -> [(element: AXUIElement, line: String)] {
-        let label = [kAXDescriptionAttribute, kAXTitleAttribute].lazy.map { text(attribute(element, $0)) }.first { !$0.isEmpty }
-        return (label.map { [(element, "\(role(element)) | \($0)")] } ?? []) + children(element).flatMap(walk)
+/// held still for three fetches in a row (SwiftUI makes its tree when asked first).
+func labels(ofWindow name: String) -> [(element: AXUIElement, line: String)] {
+    let reads = Reads()
+    func read(_ window: AXUIElement) -> [(element: AXUIElement, line: String)] {
+        var out: [(element: AXUIElement, line: String)] = []
+        walk(window, page: name, attributes: [kAXDescriptionAttribute, kAXTitleAttribute], reads: reads) { element, role, values in
+            if let label = values.map(text).first(where: { !$0.isEmpty }) { out.append((element, "\(role) | \(label)")) }
+        }
+        return out
     }
-    let limit = Date().addingTimeInterval(30)
+    let limit = Date().addingTimeInterval(settleLimit)
     var last: [String] = []
     var same = 0
     while Date() < limit {
         let windows = application().flatMap { attribute($0, kAXWindowsAttribute) as? [AXUIElement] } ?? []
-        let now = windows.first { text(attribute($0, kAXTitleAttribute)) == title }.map(walk) ?? []
+        let window = windows.first { title($0) == name }
+        let now = window.map { window in reads.time { read(window) } } ?? []
         same = now.map(\.line) == last ? same + 1 : 0
         last = now.map(\.line)
-        if now.count > 1, same >= 2 { return now }
+        if now.count > 1, same >= 2 {
+            reads.noteIfSlow("window \(name)")
+            return now
+        }
         pause(0.05)
     }
-    fail("no window \(title), or it never held still")
+    fail(reads.problem("window \(name)"))
 }
 if verb == "labels", argv.count == 2 {
     print(labels(ofWindow: argv[1]).map { $0.line + "\n" }.joined(), terminator: "")
@@ -336,7 +407,9 @@ if verb == "keys", argv.count >= 2 {
     print("ok")
     exit(0)
 }
-guard let (page, nodes) = settled(timeout: 30) else { fail("no Settings window, or it never held still") }
+let reads = Reads()
+guard let nodes = settled(timeout: settleLimit, reads: reads) else { fail(reads.problem("Settings window")) }
+reads.noteIfSlow("Settings window")
 if verb == "dump" {
     print(dump(nodes), terminator: "")
     exit(0)
@@ -352,7 +425,6 @@ guard let want = wanted[verb], argv.count >= 2, let index = Int(argv[1]) else { 
 guard let control = indexed(nodes).first(where: { $0.node.role == want && $0.index == index })?.node.element else {
     fail("no control \(verb) \(index)")
 }
-_ = page
 
 func perform(_ element: AXUIElement, _ action: String) {
     let error = AXUIElementPerformAction(element, action as CFString)
@@ -374,8 +446,6 @@ func openMenu(_ popup: AXUIElement) -> AXUIElement {
     }
     fail("the pop-up button \(index) opened no menu")
 }
-
-func title(_ element: AXUIElement) -> String { text(attribute(element, kAXTitleAttribute)) }
 
 let before = dump(nodes)
 switch verb {
@@ -405,6 +475,6 @@ default:
 // The effect on screen. An action that shows nothing (none of the checks has one) is waited
 // for 2 s, then the run goes on with a note.
 if settled(changedFrom: before, timeout: 2) == nil {
-    FileHandle.standardError.write(Data("ui-ax: \(argv.joined(separator: " ")): the window showed no change\n".utf8))
+    note("\(argv.joined(separator: " ")): the window showed no change")
 }
 print("ok")

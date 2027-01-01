@@ -1371,11 +1371,16 @@ window's tab bar, `spaces-tab-drag`); `keys <chord>...` presses keys through the
 input method gets them as from a keyboard (it does not get the app's own events of `appkey:`;
 `key-sequences-input-method`); `click`, `drag` and `keys` refuse to run outside a virtual machine. It fetches a page's tree in
 one pass (each element's attributes in one request, a page in about 0.2 s, where System Events
-took 2 to 9 s), waits (10 s at most) for the Settings window and for its tree to hold still,
+took 2 to 9 s), waits (30 s at most) for the Settings window and for its tree to hold still,
 and returns from an action once the window shows its effect: the tree changed and held still
 again (an action that shows nothing is waited for 2 s and noted on stderr). The Settings write
 the config file while they handle the action, so a check reads it right after, with no fixed
-sleep. `checks.sh` keeps a page's dump until the next action (`dumped`, `texts`, `axs`). The places
+sleep. On the Keyboard Shortcuts page it reads only the visible rows of the list, because the list
+has a row for each action and a read of all rows took 6 to 14 s on a runner of the CI: a check that
+needs another row types in the Search field of the page first. When the wait for the window to hold
+still takes more than 1 s, stderr has the number and the time of the reads, the number of elements
+and, for this page, if the read used `visible rows` or `all children` of the list. The wait after an
+action is not noted this way. `checks.sh` keeps a page's dump until the next action (`dumped`, `texts`, `axs`). The places
 are indexes, so a control added to or removed from a Settings page moves the indexes of the
 controls after it: correct the `ui` calls of `checks-round2.sh`, `checks-problems.sh`,
 `checks-editors.sh` and `checks-links.sh` for that page in the same change. The app waits for

@@ -3257,7 +3257,10 @@ for __entry in "${CHECKS[@]}"; do
   [[ $__selected == *" $__name "* ]] || continue
   __current=$__name
   __start=$SECONDS
+  touch "$tmp/check-start"
   "check_${__name//-/_}"
+  # Some drivers write the messages of ui-ax to a file: its notes about slow reads go to the log.
+  find "$tmp" -maxdepth 1 -name '*.txt' -newer "$tmp/check-start" -exec grep -h 'was slow to read' {} + || true
   echo "checks: [$__name] $((SECONDS - __start)) s"
   __count=$((__count + 1))
 done
