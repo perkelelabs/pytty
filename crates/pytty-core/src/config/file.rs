@@ -87,7 +87,7 @@ impl ConfigFile {
         self.edit_document(|doc| {
             if option.kind == OptionKind::Profile
                 && let Some(name) = value.as_str()
-                && doc.get("profiles").and_then(|p| p.get(name)).is_none()
+                && !super::profiles::has_profile(doc, name)
             {
                 return Err(invalid(format!("no profile named `{name}`")));
             }
@@ -1025,6 +1025,9 @@ pub(crate) mod tests {
 
         let config = file.set("hotkey.profile", "work").unwrap();
         assert_eq!(config.hotkey.profile.as_deref(), Some("work"));
+        // The built-in profile has no table.
+        let config = file.set("hotkey.profile", "Default").unwrap();
+        assert_eq!(config.hotkey.profile.as_deref(), Some("Default"));
         // "None" repairs an option that names a missing profile.
         let config = file.set("default_profile", ConfigValue::Unset).unwrap();
         assert_eq!(config.default_profile, None);

@@ -123,6 +123,7 @@ struct CheckpointSpace {
 
 struct CheckpointWindow {
     font_size: f32,
+    profile: Option<String>,
     places: WindowPlaces,
     sidebar: Option<bool>,
     sidebar_width: Option<u32>,
@@ -705,6 +706,7 @@ fn resolve_checkpoint_job(
         saved_windows.push(SavedWindow {
             active_tab: active_tab.min(tabs.len() - 1),
             font_size: window.font_size,
+            profile: window.profile,
             state: places.home.state,
             frame: places.home.frame,
             screen: places.home.screen,
@@ -789,6 +791,9 @@ pub struct SavedHotkey {
 pub struct SavedWindow {
     pub active_tab: usize,
     pub font_size: f32,
+    /// The profile of its new tabs ([`Workspace::window_profile`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
     #[serde(default, skip_serializing_if = "is_normal")]
     pub state: WindowState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1157,6 +1162,9 @@ impl Workspace {
     /// ([`Workspace::open_hotkey_window`]).
     pub fn set_hotkey_window(&mut self, window: WindowId) {
         self.hotkey_window = Some(window);
+        if let Some(w) = self.window_mut(window) {
+            w.profile = None;
+        }
         self.mark_checkpoint_dirty();
     }
 
@@ -1313,6 +1321,7 @@ impl Workspace {
             }
             windows.push(CheckpointWindow {
                 font_size: window.font_size,
+                profile: window.profile.clone(),
                 places: window.places.clone(),
                 sidebar: window.sidebar,
                 sidebar_width: window.sidebar_width,
@@ -1820,6 +1829,7 @@ impl Workspace {
         Some(SavedWindow {
             active_tab: active_tab.min(tabs.len() - 1),
             font_size: window.font_size,
+            profile: window.profile.clone(),
             state: places.home.state,
             frame: places.home.frame,
             screen: places.home.screen.clone(),
@@ -2450,6 +2460,7 @@ impl Workspace {
             ..away
         });
         self.windows.push(Window {
+            profile: window.profile,
             places: WindowPlaces::new(home, away),
             sidebar: window.sidebar,
             sidebar_width: window
@@ -3353,6 +3364,7 @@ mod tests {
         let window = SavedWindow {
             active_tab: 0,
             font_size: 13.0,
+            profile: Some("work".into()),
             state: WindowState::Maximized,
             frame: Some(WindowFrame {
                 x: 10.0,
@@ -3952,6 +3964,7 @@ mod tests {
         let window = SavedWindow {
             active_tab: flat.active_tab,
             font_size: 13.0,
+            profile: None,
             state: WindowState::Normal,
             frame: None,
             screen: None,
@@ -4262,6 +4275,7 @@ mod tests {
             windows: vec![SavedWindow {
                 active_tab: 0,
                 font_size: cfg.font.size,
+                profile: None,
                 state: WindowState::Normal,
                 frame: None,
                 screen: None,

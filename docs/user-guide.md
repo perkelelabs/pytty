@@ -378,7 +378,11 @@ version has a menu bar.
 
 A profile is a named set of settings, such as a command, a directory, environment
 variables, colour schemes, a font or a badge, that replaces the general settings in the
-panes that use it. A setting that a profile does not set uses the general setting.
+panes that use it. A setting that a profile does not set uses the general setting. A profile
+can also set the cursor, the weight and the spacing of the font, the background image, Option
+as Alt and whether a pane closes when its program ends. The opacity, the padding and the size
+of a window and the bell are general settings only. A change of the command, the directory, the
+environment, the cursor or Option as Alt applies to new panes.
 
 Make and edit profiles on the Profiles page of the settings window (Linux; Windows and
 macOS below):
@@ -395,7 +399,7 @@ macOS below):
 
 On Windows, Settings > Profiles edits one profile at a time: select it in "Profile", or
 click "New profile". Type in "Name" to rename it; "Delete…" asks first. An empty field, a
-checkbox in its third state and "Not set" in a scheme list mean that the profile does not
+checkbox in its third state and "Not set" in a list mean that the profile does not
 set the setting. "Environment" is a box with one `NAME=value` on each line. Duplicate and
 the automatic switching rules of a profile are in the config file on Windows.
 
@@ -418,8 +422,21 @@ A profile is used in these places:
   which lists the profiles for a new tab; on Windows in the window menu
   (Alt+Space, or a right-click on the tab strip), and a right-click on the new-tab button
   (+) lists the profiles for a new tab.
-- The command palette lists each profile: select one to open a new tab with it.
+- The command palette has two rows for each profile: "New Tab with Profile: work" and "New
+  Window with Profile: work". Type the name of the profile, or words such as "window with
+  profile", to find them. The first profile there is "Default": the general settings, also
+  when "Default profile" names another profile.
 - The rules of a profile switch a pane to it automatically.
+
+A window keeps the profile that you select for it:
+
+- Each new tab of a window that you open with "New Window with Profile" has the same profile.
+  When the profile has a command, for example `ssh prod`, each new tab runs it.
+- "New Tab with Profile" selects the profile of one tab. The next new tab has the profile of
+  the window again.
+- A split has the profile of the pane that it splits.
+- A new window has the default profile, also when you open it from a window with another one.
+- Restored windows and the windows of Undo Close keep their profile.
 
 The two drop-downs only select a profile. When there is no profile, or the file names a
 profile that does not exist, their text tells what to do, and "Manage Profiles" opens the
@@ -427,10 +444,10 @@ Profiles page. A missing profile shows as "(Missing)" and a banner shows the pro
 Linux and macOS): select "None" or a profile, or create a profile with that name.
 
 A rename also changes the name in "Default profile", in the hotkey window and in the
-triggers that run only in the profile, and the open panes keep the profile. A delete asks
-first and tells what else changes: "Default profile" and the hotkey window go back to
-"None", the triggers that run only in the profile are removed, and the open panes of the
-profile use the default profile.
+triggers that run only in the profile, and the open windows and panes keep the profile. A
+delete asks first and tells what else changes: "Default profile" and the hotkey window go
+back to "None", the triggers that run only in the profile are removed, and the open windows
+and panes of the profile use the default profile.
 
 In the config file a profile is a `[profiles.<name>]` table, and the page writes there,
 with your comments kept:
@@ -1403,12 +1420,20 @@ pytty import iterm2 --dry-run   # show what would change
 pytty import iterm2             # write it
 ```
 
-This brings over your iTerm2 profiles (font, command, directory, badge, automatic
-switching rules), triggers, smart selection rules that open links, the hotkey window and
-the settings pytty has in common with iTerm2, setting the colour schemes to PyTTY Dark and
-PyTTY Light. iTerm2's own files are only read. Anything
-that could not be carried over is listed at the end with the reason. On macOS the settings
-window offers the import on first launch when it finds iTerm2's preferences.
+This brings over your iTerm2 profiles (font, cursor, Option as Alt, closing on exit, command,
+directory, badge, automatic switching rules), triggers, smart selection rules that open links,
+key bindings and the hotkey window. iTerm2's own files are only read.
+
+The import adds profiles and does not change your general settings. The default profile of iTerm2
+becomes the profile of new windows, when you have not selected one yet. To use the settings that
+pytty had before the import, select "None" in "Default profile". An iTerm2 profile with the name
+"Default" becomes "iTerm2 Default", because "Default" is the name of the general settings.
+
+Transparency, blur, the window size, the bell, copy on select and the question at quit are for
+all profiles in pytty. The import does not set them. The list at the end names each one that is
+different from yours, with the value and the page of the settings window where you can set it. It
+also names everything else that is not imported, with the reason. On macOS the settings window
+offers the import on first launch when it finds iTerm2's preferences.
 
 ## Migrating from Windows Terminal
 
@@ -1418,10 +1443,15 @@ pytty import windows-terminal             # write it
 ```
 
 This brings over your Windows Terminal profiles (command line, starting directory,
-environment, font, colour schemes), the defaults all profiles share, key bindings pytty has
-an action for, the quake window as pytty's hotkey window, and opacity, acrylic, cursor,
-padding and bell. `settings.json` is only read; anything left out is listed with the
-reason.
+environment, font, colour schemes, cursor, background image, closing on exit), key bindings
+pytty has an action for, and the quake window as pytty's hotkey window. What you set for all
+profiles in Windows Terminal (`profiles.defaults`) goes into each imported profile.
+`settings.json` is only read.
+
+The import adds profiles and does not change your general settings, as the import from iTerm2
+above. Opacity, acrylic, padding, the bell, the window size, copy on select and the light or dark
+theme are for all profiles in pytty: the list of what is not imported names the value and the
+page of the settings window where you can set it.
 
 ## Session restore and privacy
 

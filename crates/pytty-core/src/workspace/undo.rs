@@ -225,6 +225,26 @@ impl UndoClose {
         })
     }
 
+    /// The profiles of the closed panes and windows that can still come back.
+    pub(super) fn profiles(&mut self) -> impl Iterator<Item = &mut Option<String>> {
+        self.entries.iter_mut().flat_map(|entry| {
+            let (one, many, window) = match &mut entry.kind {
+                UndoKind::Pane { pane, .. } | UndoKind::PinnedPane { pane, .. } => {
+                    (Some(pane), None, None)
+                }
+                UndoKind::Tab { panes, .. } | UndoKind::Space { panes, .. } => {
+                    (None, Some(panes), None)
+                }
+                UndoKind::Window { window, panes } => {
+                    (None, Some(panes), Some(&mut window.profile))
+                }
+            };
+            let many = many.into_iter().flatten().map(|(_, pane)| pane);
+            let panes = one.into_iter().chain(many);
+            panes.map(|closed| &mut closed.pane.profile).chain(window)
+        })
+    }
+
     fn push(&mut self, entry: UndoEntry, notifier: &Notifier) {
         while self.entries.len() >= MAX_UNDO_ENTRIES {
             self.entries.remove(0).close_sessions();
@@ -880,7 +900,10 @@ impl Workspace {
         for (pane_id, pane) in panes {
             self.unpark_pane(pane_id, pane, id);
         }
-        let window = Window::new(id, layout, self.config.font.size);
+        let window = Window {
+            profile: self.started_profile(layout.focused()),
+            ..Window::new(id, layout, self.config.font.size)
+        };
         self.windows.push(window);
         self.push(WorkspaceEvent::WindowOpened(id));
         self.layout_changed(id);

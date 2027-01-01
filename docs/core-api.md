@@ -104,13 +104,14 @@ Rules:
 | `set_appearance(Appearance::Light/Dark)` | Report the system appearance (at start and on change); panes switch between `theme.dark` and `theme.light` live. |
 | `set_config(key, value)`, `font_config(window)` | Edit one option in the file and apply it; the renderer font for a window. See [Config](#config). |
 | `reload_config() -> bool` | Load the config file and the schemes it names again and apply them (`ConfigReloaded` or `ConfigFailed`). Call it after a change to a scheme file in use: the watcher sees only the config file. `false` without a file. |
-| `open_window_with(size, &SpawnOptions)`, `perform_with(action, pane, &SpawnOptions)` | Like `open_window` / `perform`, but `new_window`, `new_tab` and `split:*` start their session with `SpawnOptions { cwd, command, profile }` (scripting). Sessions get `PYTTY_PANE` (their pane id) and whatever `set_session_env` added (`PYTTY_SOCKET`). |
+| `open_window_with(size, &SpawnOptions)`, `perform_with(action, pane, &SpawnOptions)` | Like `open_window` / `perform`, but `new_window`, `new_tab` and `split:*` start their session with `SpawnOptions { cwd, command, profile }` (scripting). Without `profile`, see [The profile of a new pane](#the-profile-of-a-new-pane). Sessions get `PYTTY_PANE` (their pane id) and whatever `set_session_env` added (`PYTTY_SOCKET`). |
 | `activate_pane(pane)`, `focused_window()` | Focus a pane and emit `ActivateWindow`; the window with keyboard focus. |
 | `last_pane(current) -> Option<PaneId>`, `set_focus_history_paused(paused)` | The focus history of the app: each pane that gets the keyboard focus by any path (key, click, `focus_pane`, `activate_pane`, window activation) goes in, in all windows and the hotkey window. The pane that a window activation (`set_window_focused`) records is provisional: the next focus change in that window replaces it, unless a key press (`key`) or a click (`mouse`) went to it first. So a click that activates a window records only the clicked pane. It keeps 16 panes, each once, and drops a pane that closes or waits for Undo Close. `last_pane` is the most recent other pane, where `focus_last_pane` goes. While paused, focus changes do not go in; the end of the pause records the pane with the keyboard focus then. A mode that moves the focus through panes the user only passes ([navigation mode](#navigation-mode) with `navigation_follows`) pauses it. When such a mode ends in another window, it gives the focus back to its first pane in the old window before the end of the pause: the old window keeps the keyboard focus until the other window comes to the front. |
 | `sidebar_navigation(window) -> Option<SidebarNavigation>`, `end_sidebar_navigation()` | [Navigation mode](#navigation-mode): the selection while the mode is on in the window; end the mode where the window is now (a click on a row of the sidebar). |
 | `agents_list(window) -> Vec<AgentsListRow>`, `agent_panes(window) -> Vec<AgentPaneRow>`, `agents_sort(window) -> AgentsSort`, `agent_pane(pane) -> Option<AgentPane>`, `space_state(window, space) -> Option<AgentPaneState>`, `agent_panes_revision()` | The agents list. See [Agents list](#agents-list). |
 | `pane_in_view(pane)`, `register_notification(pane) -> Option<NotificationId>`, `take_notifications()` | Desktop notifications of a pane (ADR 0002). In view: its window has the keyboard focus (`set_window_focused`), its tab is selected and it is the focused pane; post a desktop notification only for a pane that is not in view. Before a post, `register_notification` gives the id to post it with (`None`: the pane is gone, post nothing); each notification has its own id. The core emits `WithdrawNotifications(ids)` when the pane gets the keyboard focus or closes. When the app ends, remove the ids of `take_notifications()`. |
-| `pane_profile(pane)`, `pane_font_config(pane)`, `pane_badge(pane)`, `set_pane_badge(pane, badge)` | Per-pane profile (automatic switching, see [scripting.md](scripting.md#automatic-profile-switching)), its renderer font, and the badge to draw (set by scripting or by the program with OSC 1337 SetBadgeFormat, else the profile's). Changes emit `PaneAppearanceChanged { pane }`. Frames carry the badge themselves (`Frame::badge`), with iTerm2's interpolations filled in: `\(session.hostname)`, `\(session.username)`, `\(session.path)`, `\(session.name)` (the title), `\(session.jobName)`, `\(session.columns)`, `\(session.rows)` and `\(user.<variable>)`; unknown ones are empty. |
+| `window_profile(window) -> Option<&str>` | The profile of the new tabs of the window: the one that it was opened with. `None`: `default_profile`, and for the hotkey window `hotkey.profile`. |
+| `pane_profile(pane)`, `effective_profile(pane)`, `pane_font_config(pane)`, `pane_badge(pane)`, `set_pane_badge(pane, badge)` | Per-pane profile (automatic switching, see [scripting.md](scripting.md#automatic-profile-switching)), the profile whose settings apply (`pane_profile`, else `default_profile`), the renderer font with that profile's family and size, and the badge to draw (set by scripting or by the program with OSC 1337 SetBadgeFormat, else the profile's). Changes emit `PaneAppearanceChanged { pane }`. Frames carry the badge themselves (`Frame::badge`), with iTerm2's interpolations filled in: `\(session.hostname)`, `\(session.username)`, `\(session.path)`, `\(session.name)` (the title), `\(session.jobName)`, `\(session.columns)`, `\(session.rows)` and `\(user.<variable>)`; unknown ones are empty. |
 | `composer_open(pane)`, `set_composer_open(pane, open)`, `composer_draft(pane)`, `set_composer_draft(pane, text)`, `send_composer(pane, text, submit)` | Per-pane docked composer state and draft storage. `Action::ToggleComposer` emits `WorkspaceEvent::ToggleComposer { pane }`. `send_composer` normalizes line endings, writes the text as a bracketed paste when supported (yielding 50 ms on the PTY writer thread before Enter when `submit` is true), clears the draft, and closes the composer for that pane. |
 | `session(pane) -> &Session` | The terminal behind a pane: rendering, resize, direct input. |
 | `session_handle(pane) -> Arc<Session>` | The same session as a shared handle for a render thread (below). |
@@ -670,12 +671,19 @@ plan.skipped;           // the same as data: Vec<Skipped { profile, setting, rea
 plan.apply()?;          // writes themes/*.toml and config.toml; the watcher reloads it
 ```
 
-`plan` maps every iTerm2 profile to `[profiles.<name>]` (font, colours as scheme files,
-command, directory, badge, switching rules), global settings from the default profile and
-iTerm2's preferences, triggers, the default profile's smart selection rules and the hotkey
-window; see config.md "Importing from iTerm2". Existing pytty profiles with the same name
-are left alone, and the result is validated before anything is written. The CLI is
-`pytty import iterm2 [--dry-run]`.
+`plan` maps every iTerm2 profile to `[profiles.<name>]` (font, cursor, Option as Alt, closing
+on exit, command, directory, badge, switching rules), triggers, the default profile's smart
+selection rules, key bindings and the hotkey window; see config.md "Importing from iTerm2".
+Existing pytty profiles with the same name are left alone, and the result is validated before
+anything is written. The CLI is `pytty import iterm2 [--dry-run]`.
+
+An import does not change the general settings, which are the built-in profile. `Editor` in
+`import.rs` has this rule for every importer: `set` writes only `default_profile` and
+`hotkey.*`, and `leave` lists a setting that pytty has only for all profiles, with the value and
+the page to set it on (nothing when the value is the same). `set_default_profile` keeps the
+`default_profile` of the file. `name_beside_built_in` gives an imported profile with a name of
+the built-in one the name of its terminal ("iTerm2 Default"). `add_profile` leaves out a field
+with a value that pytty does not take.
 
 Windows Terminal has the same shape, for the Windows frontend's first-launch offer:
 
@@ -687,15 +695,15 @@ let plan = windows_terminal::plan(&sources, ws.config_path().unwrap())?;
 plan.keybindings;       // also: profiles, diff(), skipped_table(), skipped, apply()
 ```
 
-It maps `profiles.defaults` to the top level, each visible profile to `[profiles.<name>]`,
-the default profile's window settings, key bindings to `[keybindings]` and the quake window
-to `[hotkey]`; see config.md "Importing from Windows Terminal". `ImportPlan`, `Skipped` and
+It maps each visible profile, with `profiles.defaults` filled in, to `[profiles.<name>]`, key
+bindings to `[keybindings]` and the quake window to `[hotkey]`; see config.md "Importing from Windows Terminal". `ImportPlan`, `Skipped` and
 `ImportError` are shared (`pytty_core::import`). The CLI is `pytty import windows-terminal
 [--settings FILE] [--dry-run]`.
 
 ## Triggers
 
-`[[triggers]]` (config.md) run per session: `config.triggers_for(profile)` goes into
+`[[triggers]]` (config.md) run per session: `config.triggers_for(profile)` (`None`:
+`default_profile`, else the built-in profile) goes into
 `SessionConfig::triggers`, and `Session::set_triggers` replaces them on reload or when a
 pane's profile changes (the workspace does both). A worker thread starts with the first
 trigger.
@@ -734,9 +742,10 @@ ws.palette_items(query) -> Vec<PaletteItem { id, title, subtitle, shortcut_label
 ws.run_palette_item(&item.id) -> Result<bool, PaletteError>
 ```
 
-One flat list of every action (with its shortcut label), open tab, profile (opens a new tab
-with it) and colour scheme (makes it `theme.dark` or `theme.light`, per the scheme's
-background), so frontends only draw a native list. `subtitle` is a human category: `Pane`,
+One flat list of every action (with its shortcut label), open tab, profile and colour scheme
+(makes it `theme.dark` or `theme.light`, per the scheme's background), so frontends only draw
+a native list. Each profile of `Config::profile_names()` has two rows with the words of the
+menus: "New Tab with Profile: work" and "New Window with Profile: work". `subtitle` is a human category: `Pane`,
 `Tab`, `Window`, `View`, `Edit`, `Find`, `Terminal`, `Configuration`, `Application` for
 actions; `Profile`; `Colour scheme, dark/light (current)`; the tab's position and directory.
 A tab has one more row (id `pane:<id>`) for each pane of its splits that has no focus in it,
@@ -764,7 +773,7 @@ first (in rank order) and the disabled ones after them (in rank order). `matched
 character indices of `title` to embolden; for a non-empty query it is empty only for a tab that
 its machine, space or directory found. Actions
 run on the focused pane of the focused window; ids are `action:<id>`, `tab:<id>`,
-`profile:<name>`, `scheme:<name>`, and `pane:<id>` for the rows of the
+`profile:<name>` (a tab), `profile-window:<name>` (a window), `scheme:<name>`, and `pane:<id>` for the rows of the
 [activity list](#activity-list). Re-query on every keystroke; it takes microseconds.
 
 For other lists (the Windows shortcut list) `palette::filter_titles(&titles, query)` gives the
@@ -772,12 +781,13 @@ indices of the matching titles, best first, by the same ranking (all indices for
 query). The search of a settings window uses `search_options` and `search_shortcuts`, which
 also search other texts ([Search of a settings window](#search-of-a-settings-window)).
 
-A `profile:<name>` item and the menus "New Tab with Profile" and "New Window with Profile"
+The two items of a profile and the menus "New Tab with Profile" and "New Window with Profile"
 call the same `ws.open_with_profile(action, target, name)`: `Action::NewTab` opens a tab
 after the pane `target`, `Action::NewWindow` a window, both with
 `SpawnOptions { profile: Some(name), .. }`; without `target` a window. It gives `Ok(false)`
 and opens nothing for a profile that the config does not have (a menu from before a
-rename or a delete) and for other actions. A menu lists `ws.config().profiles` again on
+rename or a delete) and for other actions. `name` can be the built-in profile
+([Profiles](#profiles)). A menu lists `ws.config().profiles` again on
 each `ConfigReloaded`. The C ABI call is `pytty_app_open_with_profile(app, "new_tab" |
 "new_window", pane, name)` (pane 0: a window).
 
@@ -1601,7 +1611,8 @@ Which windows are saved:
   width out of the limits back in them), `sidebar_split` (the divider that the user
   set, in parts of 1000; a restore puts a share out of the limits back in them) and
   `agents_sort` (`"spaces"` or `"priority"`: the order of the agents list that the user
-  chose in the window). The keys are absent when they are zero or none, and a window with
+  chose in the window). `profile` of a window is the profile of its new tabs
+  (`window_profile`). The keys are absent when they are zero or none, and a window with
   one space that has no name has no `spaces`: its file has the form of a file from before
   the spaces. A file with no `spaces` restores as one space. A frontend that does not
   show spaces (`set_shows_spaces`) also gets all tabs of a window in one space, and its
@@ -2435,11 +2446,49 @@ ws.config().profile_uses("work")                 // ProfileUses { default, hotke
 ```
 
 `Config::check_profile_name(name, renaming)` refuses an empty name, a space at the start or
-end, a control character, and the name of another profile in any case (`renaming` is the
-profile being renamed, so a change of case is allowed). Every other name is valid: the
+end, a control character, the name of another profile in any case (`renaming` is the
+profile being renamed, so a change of case is allowed), and the two names of the built-in
+profile. Every other name is valid: the
 file quotes a name that is not a bare TOML key (`[profiles."My Work"]`). The `ConfigFile`
 methods (`create_profile`, `duplicate_profile`, `rename_profile`, `delete_profile`,
 `set_profile_rules`) check the name again and fail with `ConfigError::Invalid`.
+
+The built-in profile is the general settings with a name. It is not in `Config::profiles`:
+
+| Call | What it gives |
+|---|---|
+| `config.built_in_profile()` | Its name: `Default`, or `PyTTY Default` while the file has a table `Default` in any case |
+| `config.is_built_in_profile(name)` | `PyTTY Default` always is, `Default` only while no table has it. The case does not matter |
+| `config.has_profile(name)` | A table or the built-in profile: what `default_profile`, `hotkey.profile`, a trigger, a window and a tab can name |
+| `config.profile_names()` | The built-in profile, then the tables in their order, for a list |
+| `config.profile(Some(name))` | `None` for the built-in profile: it changes no setting |
+
+A pane with the profile `None` follows `default_profile`. A pane with the built-in profile has
+the general settings also when `default_profile` names another one. pytty does not use a
+hand-written table `PyTTY Default`, and a config warning says so.
+
+#### The profile of a new pane
+
+`open_window_with` gives `SpawnOptions::profile` to the window, and each new pane gets its
+profile from the first row that applies:
+
+| New pane | Profile |
+|---|---|
+| With `SpawnOptions::profile` (the menus, the palette, `--profile`) | That profile, for this pane only |
+| A split | The profile that the split pane was started with, also when it is `None`. A profile that a `when` rule applied does not count |
+| A tab of the hotkey window | `hotkey.profile` |
+| Another tab, both panes of `window.new_tab_split`, and the shell that stays after a pin | `window_profile(window)`, when the config has this profile |
+| Other panes | `None`: `default_profile`, else the general settings |
+
+- A new window from a window with a profile does not get that profile.
+- A tab that becomes a window gives it the profile of its focused pane. A tab that moves to
+  a window that exists keeps its profile and does not change the window.
+- Windows that show the same tabs have a profile each. The window where the user opens the
+  tab decides.
+- A profile with a `command` runs it in each of these panes, and the directory comes from the
+  pane in focus.
+
+#### Edits of the file
 
 - Create and duplicate put the new table after the last profile; when it is the last table
   of the file, below the comments that end the file (they belong to the table above).
@@ -2450,8 +2499,9 @@ methods (`create_profile`, `duplicate_profile`, `rename_profile`, `delete_profil
 - Delete removes the table, `default_profile` and `hotkey.profile` when they name it, and
   the triggers that run only in it (they cannot run without it). Comments above the table
   stay in the file (above the next table).
-- The workspace methods also give the open panes of the profile the new name, or the
-  default profile after a delete, then apply the config (`ConfigReloaded`).
+- The workspace methods also give the open panes and windows of the profile the new name,
+  or the default profile after a delete, then apply the config (`ConfigReloaded`). The
+  panes and windows that Undo Close can bring back follow too.
 
 `Config::profile_options(name)` gives each field of the profile (all but `when`) as a
 `ConfigOption` with the key `profiles.<name>.<field>` (`profiles."My Work".cwd`,
@@ -2460,8 +2510,12 @@ methods (`create_profile`, `duplicate_profile`, `rename_profile`, `delete_profil
 `config::split_profile_key(key)` gives back the profile name and the field (`("My Work",
 "command")`), so no frontend parses the quotes. Its `section` is the group to
 show it in (`startup`: command, cwd, env; `appearance`: dark_theme, light_theme,
-font_family, font_size, badge, background_image, timestamps; `colors`: the colours of
-`[colors]`). `value` is what the profile sets (`Unset` when nothing, also for an empty
+font_family, font_size, font_weight, font_bold_weight, ligatures, font_features,
+font_variations, line_height, cell_width, badge, background_image, background_opacity,
+background_fit, cursor_style, cursor_blink, bold_is_bright, timestamps; `behavior`:
+option_as_alt, close_on_exit; `colors`: the colours of `[colors]`). The command, the
+directory, the environment, the cursor and Option as Alt go to a session when it starts
+(`Config::session_config`), as the general ones do: a change applies to new panes. `value` is what the profile sets (`Unset` when nothing, also for an empty
 table or colour list); `default` is what applies when the profile does not set the field:
 the value in effect of the general option (`theme.dark` for `dark_theme`, `font.size` for
 `font_size`), or `Unset` (badge, env, colours). `help` ends with "Not set: ..." when the
@@ -2819,7 +2873,7 @@ Other access: `Config::load(path)`, `Config::parse(text, path)`, `Config::from_t
 columns; not set, they follow `position` (`HotkeyPosition::default_size`,
 `HotkeyConfig::height_in_effect`). `hotkey_frame::hotkey_lengths(&config.hotkey, cells)`
 makes them `Length::Share` or `Length::Pixels`: `cells` (`Cells`) has the cell size of
-`ws.hotkey_font_config(window)` (the font of `hotkey.profile` at the window's zoom) at the
+`ws.hotkey_font_config(window)` (the font of `hotkey.profile`, else of `default_profile`, at the window's zoom) at the
 scale of the target screen, from `pytty_render::cell_metrics`, and what the window adds
 (the padding on both sides, a tab strip that always shows). `hotkey_frame(position, height,
 width, work, screen)` gives the frame: never more than the work area, centred along its

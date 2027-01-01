@@ -11,15 +11,17 @@
 //!   [`ConfigFile::set_profile_rules`]: edits of the file that keep its comments and keep
 //!   the references to a profile correct.
 //! - [`ProfileUses`]: what uses a profile, and what a delete changes.
+//! - [`Config::built_in_profile`]: the profile "Default", which is the general settings with a
+//!   name and has no table. [`Config::profile_names`] has it before the tables.
 
 use toml_edit::{DocumentMut, InlineTable, Item, Table, TableLike, Value};
 
 use super::diagnostic::dotted_key;
 use super::file::{edit, remove_entry, toml_keybinding_value};
-use super::schema::{SectionInfo, Setting, float};
+use super::schema::{SectionInfo, Setting, float, int};
 use super::{
-    ColorLayer, Config, ConfigError, ConfigFile, ConfigOption, ConfigValue, OptionKind, Profile,
-    ProfileRule,
+    ColorLayer, Config, ConfigError, ConfigFile, ConfigOption, ConfigValue, CursorStyleName,
+    ImageFitName, OptionAsAltName, OptionKind, Profile, ProfileRule,
 };
 use crate::action::KeyChord;
 
@@ -39,6 +41,38 @@ pub struct ProfileUses {
     pub rules: usize,
 }
 
+/// The name of the built-in profile, and its name while the file has a table `Default` (in
+/// any case), such as the one that the import makes from the first profile of iTerm2. The
+/// second name is always that of the built-in profile, also when a table has it: a reference
+/// to it stays correct when the user renames the table `Default`.
+const BUILT_IN: &str = "Default";
+const BUILT_IN_LONG: &str = "PyTTY Default";
+
+/// Whether `name` is the built-in profile, in a file with the profiles `tables`.
+fn is_built_in<'a>(tables: impl IntoIterator<Item = &'a str>, name: &str) -> bool {
+    is_reserved(name)
+        || name.eq_ignore_ascii_case(BUILT_IN)
+            && !tables.into_iter().any(|t| t.eq_ignore_ascii_case(BUILT_IN))
+}
+
+/// Whether `name` is [`BUILT_IN_LONG`]: pytty does not use a table with this name.
+pub(super) fn is_reserved(name: &str) -> bool {
+    name.eq_ignore_ascii_case(BUILT_IN_LONG)
+}
+
+/// Whether `name` is one of the two names of the built-in profile, in any case. No new profile
+/// gets such a name.
+pub(crate) fn is_built_in_name(name: &str) -> bool {
+    is_reserved(name) || name.eq_ignore_ascii_case(BUILT_IN)
+}
+
+/// Whether an option of the file `doc` can name the profile `name`: a table or the built-in
+/// profile.
+pub(super) fn has_profile(doc: &DocumentMut, name: &str) -> bool {
+    let tables = names(doc);
+    tables.contains(&name) || is_built_in(tables, name)
+}
+
 const STARTUP: SectionInfo = SectionInfo {
     key: "startup",
     title: "Startup",
@@ -46,6 +80,10 @@ const STARTUP: SectionInfo = SectionInfo {
 const APPEARANCE: SectionInfo = SectionInfo {
     key: "appearance",
     title: "Appearance",
+};
+const BEHAVIOR: SectionInfo = SectionInfo {
+    key: "behavior",
+    title: "Behavior",
 };
 const COLORS: SectionInfo = SectionInfo {
     key: "colors",
@@ -148,6 +186,69 @@ fn fields() -> Vec<Field> {
             UNSET_GENERAL,
         ),
         field(
+            "font_weight",
+            "Font weight",
+            "Weight of regular text, 100 (thin) to 900 (black); 400 is normal.",
+            int(100, 900),
+            APPEARANCE,
+            Some("font.weight"),
+            UNSET_GENERAL,
+        ),
+        field(
+            "font_bold_weight",
+            "Bold font weight",
+            "Weight of bold text, 100 (thin) to 900 (black); 700 is normal.",
+            int(100, 900),
+            APPEARANCE,
+            Some("font.bold_weight"),
+            UNSET_GENERAL,
+        ),
+        field(
+            "ligatures",
+            "Ligatures",
+            "Use the font's programming ligatures.",
+            OptionKind::Bool,
+            APPEARANCE,
+            Some("font.ligatures"),
+            UNSET_GENERAL,
+        ),
+        field(
+            "font_features",
+            "Font features",
+            "Extra OpenType features, such as `ss01`, `cv05=2` or `-zero`, in place of the general ones.",
+            OptionKind::TextList,
+            APPEARANCE,
+            Some("font.features"),
+            UNSET_GENERAL,
+        ),
+        field(
+            "font_variations",
+            "Font variations",
+            "Variable font axes for every style, such as `wdth=87.5`, in place of the general ones.",
+            OptionKind::TextList,
+            APPEARANCE,
+            Some("font.variations"),
+            UNSET_GENERAL,
+        ),
+        field(
+            "line_height",
+            "Line height",
+            "Multiplier on the font's natural line height.",
+            float(0.5, 3.0),
+            APPEARANCE,
+            Some("font.line_height"),
+            UNSET_GENERAL,
+        ),
+        field(
+            "cell_width",
+            "Cell width",
+            "Multiplier on the cell width.",
+            float(0.5, 3.0),
+            APPEARANCE,
+            Some("font.cell_width"),
+            UNSET_GENERAL,
+        ),
+        field(
             "badge",
             "Badge",
             "Text drawn large and translucent in the corner of the pane, such as PROD.",
@@ -166,12 +267,75 @@ fn fields() -> Vec<Field> {
             UNSET_GENERAL,
         ),
         field(
+            "background_opacity",
+            "Background image opacity",
+            "How much the image covers the background colour.",
+            float(0.0, 1.0),
+            APPEARANCE,
+            Some("background.opacity"),
+            UNSET_GENERAL,
+        ),
+        field(
+            "background_fit",
+            "Background image fit",
+            "How the image fills the pane.",
+            ImageFitName::KIND,
+            APPEARANCE,
+            Some("background.fit"),
+            UNSET_GENERAL,
+        ),
+        field(
+            "cursor_style",
+            "Cursor style",
+            "Cursor shape in new panes.",
+            CursorStyleName::KIND,
+            APPEARANCE,
+            Some("terminal.cursor_style"),
+            UNSET_GENERAL,
+        ),
+        field(
+            "cursor_blink",
+            "Blinking cursor",
+            "Blink the cursor in new panes.",
+            OptionKind::Bool,
+            APPEARANCE,
+            Some("terminal.cursor_blink"),
+            UNSET_GENERAL,
+        ),
+        field(
+            "bold_is_bright",
+            "Bold is bright",
+            "Bold text in colours 0-7 uses the bright variants.",
+            OptionKind::Bool,
+            APPEARANCE,
+            Some("terminal.bold_is_bright"),
+            UNSET_GENERAL,
+        ),
+        field(
             "timestamps",
             "Timestamps",
             "Show when each line was printed, in a column at the right of the pane.",
             OptionKind::Bool,
             APPEARANCE,
             Some("terminal.timestamps"),
+            UNSET_GENERAL,
+        ),
+        field(
+            "option_as_alt",
+            "Option as Alt",
+            "macOS: which Option keys act as Alt/Meta in new panes instead of typing special characters.",
+            OptionAsAltName::KIND,
+            BEHAVIOR,
+            Some("terminal.option_as_alt"),
+            UNSET_GENERAL,
+        ),
+        field(
+            "close_on_exit",
+            "Close on exit",
+            "Close a pane when its program ends.",
+            OptionKind::Bool,
+            BEHAVIOR,
+            Some("terminal.close_on_exit"),
             UNSET_GENERAL,
         ),
     ];
@@ -191,7 +355,7 @@ fn fields() -> Vec<Field> {
 
 /// The kind of field `field` of a profile (`font_size`, `colors.background`), and whether a
 /// general option applies when the profile does not set it.
-pub(super) fn field_kind(field: &str) -> Option<(OptionKind, bool)> {
+pub(crate) fn field_kind(field: &str) -> Option<(OptionKind, bool)> {
     fields()
         .into_iter()
         .find(|f| f.key == field)
@@ -209,9 +373,23 @@ fn values(profile: &Profile) -> Vec<(String, ConfigValue)> {
         colors,
         font_family,
         font_size,
+        font_weight,
+        font_bold_weight,
+        font_features,
+        font_variations,
+        ligatures,
+        line_height,
+        cell_width,
         badge,
         background_image,
+        background_opacity,
+        background_fit,
+        cursor_style,
+        cursor_blink,
+        bold_is_bright,
         timestamps,
+        option_as_alt,
+        close_on_exit,
         when: _,
         keybindings: _,
     } = profile;
@@ -223,9 +401,23 @@ fn values(profile: &Profile) -> Vec<(String, ConfigValue)> {
         ("light_theme", light_theme.to_value()),
         ("font_family", font_family.to_value()),
         ("font_size", font_size.to_value()),
+        ("font_weight", font_weight.to_value()),
+        ("font_bold_weight", font_bold_weight.to_value()),
+        ("font_features", font_features.to_value()),
+        ("font_variations", font_variations.to_value()),
+        ("ligatures", ligatures.to_value()),
+        ("line_height", line_height.to_value()),
+        ("cell_width", cell_width.to_value()),
         ("badge", badge.to_value()),
         ("background_image", background_image.to_value()),
+        ("background_opacity", background_opacity.to_value()),
+        ("background_fit", background_fit.to_value()),
+        ("cursor_style", cursor_style.to_value()),
+        ("cursor_blink", cursor_blink.to_value()),
+        ("bold_is_bright", bold_is_bright.to_value()),
         ("timestamps", timestamps.to_value()),
+        ("option_as_alt", option_as_alt.to_value()),
+        ("close_on_exit", close_on_exit.to_value()),
     ]
     .into_iter()
     .map(|(key, value)| (key.to_owned(), value))
@@ -273,7 +465,7 @@ impl Config {
     /// - `key`: `profiles.<name>.<field>`; [`Config::option`] finds it, and
     ///   [`ConfigFile::set`] writes it. `ConfigValue::Unset` removes the field.
     /// - `section` and `section_title`: the group to show it in (`startup`, `appearance`,
-    ///   `colors`).
+    ///   `behavior`, `colors`).
     /// - `value`: what the profile sets, `Unset` when it sets nothing (also for an empty
     ///   table or colour list).
     /// - `default`: what applies when the profile does not set the field: the value in
@@ -329,9 +521,46 @@ impl Config {
             .find(|o| o.key == key)
     }
 
+    /// The profile that is the general settings: each setting of the file outside
+    /// `[profiles]`. It has no table. Its name is `Default`, or `PyTTY Default` while the file
+    /// has a table `Default` (in any case).
+    pub fn built_in_profile(&self) -> &'static str {
+        if self.is_built_in_profile(BUILT_IN) {
+            BUILT_IN
+        } else {
+            BUILT_IN_LONG
+        }
+    }
+
+    /// Whether `name` is the built-in profile ([`Config::built_in_profile`]), in any case.
+    /// `PyTTY Default` always is, `Default` only while no table has the name.
+    pub fn is_built_in_profile(&self, name: &str) -> bool {
+        is_built_in(self.profiles.keys().map(String::as_str), name)
+    }
+
+    /// Whether an option, a window or a tab can use the profile `name`: a table or the
+    /// built-in profile.
+    pub fn has_profile(&self, name: &str) -> bool {
+        self.profiles.contains_key(name) || self.is_built_in_profile(name)
+    }
+
+    /// The name of each profile for a list: the built-in one, then the tables in their order.
+    pub fn profile_names(&self) -> Vec<&str> {
+        let tables = self.profiles.keys().map(String::as_str);
+        std::iter::once(self.built_in_profile())
+            .chain(tables.filter(|name| !is_reserved(name)))
+            .collect()
+    }
+
+    /// Whether `a` and `b` are names of one profile: the built-in profile has two.
+    pub(super) fn is_same_profile(&self, a: &str, b: &str) -> bool {
+        a == b || self.is_built_in_profile(a) && self.is_built_in_profile(b)
+    }
+
     /// Whether a new profile, or profile `renaming` after a rename, can be called `name`:
-    /// not empty, no space at the start or end, no control character, and no other profile
-    /// with the same name in any case. Any other character is allowed: the file quotes a
+    /// not empty, no space at the start or end, no control character, no other profile
+    /// with the same name in any case, and not a name of the built-in profile (`Default` and
+    /// `PyTTY Default`). Any other character is allowed: the file quotes a
     /// name that is not a bare TOML key (`[profiles."My Work"]`).
     pub fn check_profile_name(&self, name: &str, renaming: Option<&str>) -> Result<(), String> {
         check_name(self.profiles.keys().map(String::as_str), name, renaming)
@@ -381,6 +610,11 @@ fn check_name<'a>(
         .any(|other| Some(other) != renaming && other.to_lowercase() == lower);
     if taken {
         return Err("A profile with this name exists".into());
+    }
+    // A table `Default` of an import keeps its name, also in another case.
+    let keeps = renaming.is_some_and(|old| old.to_lowercase() == lower);
+    if !keeps && is_built_in_name(name) {
+        return Err("This name is the built-in profile".into());
     }
     Ok(())
 }
@@ -1083,6 +1317,84 @@ mod tests {
     }
 
     #[test]
+    fn the_built_in_profile_has_a_name_that_no_table_has() {
+        let config = Config::from_toml("[profiles.work]\n[profiles.home]\n").unwrap();
+        assert_eq!(config.built_in_profile(), "Default");
+        assert_eq!(config.profile_names(), ["Default", "home", "work"]);
+        for name in ["Default", "default", "PyTTY Default", "pytty default"] {
+            assert!(config.is_built_in_profile(name), "{name}");
+            assert!(config.has_profile(name), "{name}");
+            assert!(config.profile(Some(name)).is_none(), "{name}");
+        }
+        assert!(config.has_profile("work"));
+        assert!(!config.is_built_in_profile("work"));
+        assert!(!config.has_profile("Work") && !config.has_profile("gone"));
+
+        // The import makes this table from the first profile of iTerm2.
+        for table in ["Default", "default"] {
+            let text = format!("[profiles.{table}]\nbadge = \"X\"\n[profiles.work]\n");
+            let config = Config::from_toml(&text).unwrap();
+            assert_eq!(config.built_in_profile(), "PyTTY Default");
+            assert_eq!(config.profile_names(), ["PyTTY Default", table, "work"]);
+            assert!(!config.is_built_in_profile("Default"));
+            assert!(config.has_profile(table));
+            assert!(config.profile(Some(table)).is_some());
+            assert!(config.profile(Some("PyTTY Default")).is_none());
+        }
+    }
+
+    /// The name is in the file already: pytty says that it does not use the table.
+    #[test]
+    fn a_table_with_the_long_name_is_not_the_built_in_profile() {
+        let text = "[profiles.\"PyTTY Default\"]\nfont_size = 30\n\n\
+                    [profiles.\"PyTTY Default\".keybindings]\n\"ctrl+left\" = \"unbind\"\n";
+        let config = Config::from_toml(text).unwrap();
+        assert_eq!(config.profile_names(), ["Default"]);
+        assert!(config.profile(Some("PyTTY Default")).is_none());
+        let font = config.profile_font_config(Some("PyTTY Default"), 12.0);
+        assert_eq!(font.size, 12.0);
+        assert!(config.profile_send_bindings().0.is_empty());
+        let problems = config.diagnostics(crate::Platform::Linux);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].to_string().contains("rename"), "{problems:?}");
+    }
+
+    #[test]
+    fn no_profile_gets_a_name_of_the_built_in_one() {
+        let refused = Err("This name is the built-in profile".to_owned());
+        let config = Config::from_toml("[profiles.work]\n").unwrap();
+        for name in ["Default", "DEFAULT", "PyTTY Default", "pytty default"] {
+            assert_eq!(config.check_profile_name(name, None), refused, "{name}");
+            let renamed = config.check_profile_name(name, Some("work"));
+            assert_eq!(renamed, refused, "{name}");
+        }
+
+        // A table of an older import can be edited, renamed and deleted.
+        let text = "default_profile = \"Default\"\n\n[profiles.Default]\n";
+        let (dir, file) = temp_file("built-in", Some(text));
+        let config = file.load().unwrap();
+        assert_eq!(
+            config.check_profile_name("Default", Some("Default")),
+            Ok(())
+        );
+        assert_eq!(
+            config.check_profile_name("default", Some("Default")),
+            Ok(())
+        );
+        let long = config.check_profile_name("PyTTY Default", Some("Default"));
+        assert_eq!(long, refused);
+        let config = file.set("profiles.Default.font_size", 15.0).unwrap();
+        assert_eq!(config.profiles["Default"].font_size, Some(15.0));
+        assert!(file.create_profile("PyTTY Default").is_err());
+        let config = file.rename_profile("Default", "Mine").unwrap();
+        assert_eq!(config.default_profile.as_deref(), Some("Mine"));
+        assert_eq!(config.built_in_profile(), "Default");
+        assert!(file.create_profile("Default").is_err());
+        assert!(file.delete_profile("Mine").is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn the_file_refuses_bad_names_and_missing_profiles() {
         let text = "[profiles.work]\n";
         let (dir, file) = temp_file("refuse", Some(text));
@@ -1179,7 +1491,7 @@ mod tests {
         let fields: Vec<&str> = options
             .iter()
             .map(|o| o.key.rsplit("\".").next().unwrap())
-            .take(10)
+            .take(24)
             .collect();
         assert_eq!(
             fields,
@@ -1191,9 +1503,23 @@ mod tests {
                 "light_theme",
                 "font_family",
                 "font_size",
+                "font_weight",
+                "font_bold_weight",
+                "ligatures",
+                "font_features",
+                "font_variations",
+                "line_height",
+                "cell_width",
                 "badge",
                 "background_image",
-                "timestamps"
+                "background_opacity",
+                "background_fit",
+                "cursor_style",
+                "cursor_blink",
+                "bold_is_bright",
+                "timestamps",
+                "option_as_alt",
+                "close_on_exit"
             ]
         );
         // `Config::option` finds them by key.
@@ -1202,6 +1528,17 @@ mod tests {
         assert_eq!(config.option("profiles.\"My Work\".nope"), None);
         assert_eq!(config.option("profiles.nope.cwd"), None);
         assert!(config.profile_options("nope").is_empty());
+    }
+
+    #[test]
+    fn a_field_has_the_kind_of_its_general_option() {
+        let schema = Config::schema();
+        for field in fields() {
+            let Some(key) = field.general else { continue };
+            let general = schema.iter().find(|o| o.key == key);
+            let general = general.unwrap_or_else(|| panic!("{}: no option {key}", field.key));
+            assert_eq!(field.kind, general.kind, "{}", field.key);
+        }
     }
 
     #[test]

@@ -239,7 +239,8 @@ pub struct SpawnOptions {
     pub cwd: Option<PathBuf>,
     /// Program and arguments instead of the profile's command or login shell.
     pub command: Option<Vec<String>>,
-    /// Profile for the session instead of `default_profile`.
+    /// Profile for the session. `None`: for a split the profile of its pane, for a tab that
+    /// of its window, else `default_profile`.
     pub profile: Option<String>,
     /// Extra environment variables applied on top of the profile/config environment.
     pub env: Vec<(String, String)>,
@@ -591,6 +592,10 @@ struct Window {
     id: WindowId,
     layout: WindowLayout,
     font_size: f32,
+    /// The profile of its new tabs: the one it was opened with (`None`: `default_profile`).
+    /// The open tabs keep their own. Not for the hotkey window, which has `hotkey.profile`.
+    /// Saved with the session.
+    profile: Option<String>,
     focused: bool,
     /// When it last got the focus ([`Workspace::set_window_focused`]); 0: never. A save
     /// writes the windows in this order.
@@ -629,6 +634,7 @@ impl Window {
             id,
             layout,
             font_size,
+            profile: None,
             focused: false,
             focused_at: 0,
             places: WindowPlaces::default(),
@@ -1132,15 +1138,16 @@ impl Workspace {
     /// Open a new tab after `target` (`Action::NewTab`) or a new window (`Action::NewWindow`)
     /// whose session uses profile `profile`: the profiles of the command palette and the
     /// menus "New Tab with Profile" and "New Window with Profile". Without `target` both open
-    /// a window. `Ok(false)` for a profile that the config does not have (a menu from before
-    /// a rename or a delete) and for other actions.
+    /// a window. `profile` can be the built-in one ([`Config::built_in_profile`]).
+    /// `Ok(false)` for a profile that the config does not have (a menu from before a rename
+    /// or a delete) and for other actions.
     pub fn open_with_profile(
         &mut self,
         action: Action,
         target: Option<PaneId>,
         profile: &str,
     ) -> Result<bool> {
-        if !self.config.profiles.contains_key(profile)
+        if !self.config.has_profile(profile)
             || !matches!(action, Action::NewTab | Action::NewWindow)
         {
             return Ok(false);
@@ -1175,13 +1182,13 @@ impl Workspace {
     }
 
     /// Rename profile `old` in the config file and where it names the profile
-    /// ([`ConfigFile::rename_profile`]); the open panes of the profile keep it.
+    /// ([`ConfigFile::rename_profile`]); the open panes and windows of the profile keep it.
     pub fn rename_profile(&mut self, old: &str, new: &str) -> std::result::Result<(), ConfigError> {
         self.edit_profiles(|file| file.rename_profile(old, new), Some(old), Some(new))
     }
 
     /// Delete profile `name` and the references to it ([`ConfigFile::delete_profile`]);
-    /// its open panes use the default profile.
+    /// its open panes and windows use the default profile.
     pub fn delete_profile(&mut self, name: &str) -> std::result::Result<(), ConfigError> {
         self.edit_profiles(|file| file.delete_profile(name), Some(name), None)
     }
@@ -1207,13 +1214,8 @@ impl Workspace {
         let file = self.config_file.as_ref().ok_or(ConfigError::NoFile)?;
         let config = file.reset_to_defaults()?;
         let mut profile_changed = false;
-        for pane in self.panes.values_mut() {
-            if let Some(ref name) = pane.profile
-                && !config.profiles.contains_key(name)
-            {
-                pane.profile = None;
-                profile_changed = true;
-            }
+        for profile in self.stored_profiles() {
+            profile_changed |= profile.take_if(|name| !config.has_profile(name)).is_some();
         }
         self.apply_config(Ok(config));
         if profile_changed {
@@ -1262,7 +1264,14 @@ impl Workspace {
         self.edit_profiles(|file| file.move_entry(kind, from, to), None, None)
     }
 
-    /// Edit the profiles of the config file, give the open panes of profile `old` the
+    /// The profile of each pane and window, also of those that Undo Close can bring back.
+    fn stored_profiles(&mut self) -> impl Iterator<Item = &mut Option<String>> {
+        let panes = self.panes.values_mut().map(|pane| &mut pane.profile);
+        let windows = self.windows.iter_mut().map(|window| &mut window.profile);
+        panes.chain(windows).chain(self.undo.profiles())
+    }
+
+    /// Edit the profiles of the config file, give the panes and windows of profile `old` the
     /// profile `new` (`None`: the default profile), then apply the new config.
     fn edit_profiles(
         &mut self,
@@ -1274,9 +1283,9 @@ impl Workspace {
         let config = edit(file)?;
         let mut profile_changed = false;
         if let Some(old) = old {
-            for pane in self.panes.values_mut() {
-                if pane.profile.as_deref() == Some(old) {
-                    pane.profile = new.map(str::to_owned);
+            for profile in self.stored_profiles() {
+                if profile.as_deref() == Some(old) {
+                    *profile = new.map(str::to_owned);
                     profile_changed = true;
                 }
             }
@@ -1580,8 +1589,8 @@ impl Workspace {
         self.config.font_config(points)
     }
 
-    /// The renderer font for a pane: its zoom (else its window's size) with the pane's
-    /// profile's `font_family` / `font_size` (automatic profile switching).
+    /// The renderer font for a pane: its zoom (else its window's size) with the
+    /// `font_family` / `font_size` of its profile ([`Workspace::effective_profile`]).
     pub fn pane_font_config(&self, pane: PaneId) -> pytty_text::FontConfig {
         let points = self
             .panes
@@ -1594,13 +1603,13 @@ impl Workspace {
             })
             .unwrap_or(self.config.font.size);
         self.config
-            .profile_font_config(self.pane_profile(pane), points)
+            .profile_font_config(self.effective_profile(pane), points)
     }
 
     /// The renderer font of the hotkey window `window` (`None`: before it exists): the font
-    /// of `hotkey.profile` at its focused pane's zoom (else the window's). Its cells turn the
-    /// rows and columns of `hotkey.height` and `hotkey.width` into pixels
-    /// (`hotkey_frame::hotkey_lengths`).
+    /// of `hotkey.profile` (not set: of `default_profile`) at its focused pane's zoom (else
+    /// the window's). Its cells turn the rows and columns of `hotkey.height` and
+    /// `hotkey.width` into pixels (`hotkey_frame::hotkey_lengths`).
     pub fn hotkey_font_config(&self, window: Option<WindowId>) -> pytty_text::FontConfig {
         let points = window
             .and_then(|w| {
@@ -1609,8 +1618,9 @@ impl Workspace {
                     .or_else(|| self.window(w).map(|win| win.font_size))
             })
             .unwrap_or(self.config.font.size);
-        self.config
-            .profile_font_config(self.config.hotkey.profile.as_deref(), points)
+        let hotkey = self.config.hotkey.profile.as_deref();
+        let profile = hotkey.or(self.config.default_profile.as_deref());
+        self.config.profile_font_config(profile, points)
     }
 
     /// The profile in effect for a pane: one applied by a `when` rule, else the one it was
@@ -1619,6 +1629,36 @@ impl Workspace {
         self.auto_profiles
             .profile(pane)
             .or_else(|| self.panes.get(&pane)?.profile.as_deref())
+    }
+
+    /// The profile whose settings a pane has: [`Workspace::pane_profile`], else
+    /// `default_profile`. `None`: the general settings, as for the built-in profile.
+    pub fn effective_profile(&self, pane: PaneId) -> Option<&str> {
+        self.pane_profile(pane)
+            .or(self.config.default_profile.as_deref())
+    }
+
+    /// The profile of the new tabs of `window`: the one it was opened with. `None`:
+    /// `default_profile`, and for the hotkey window `hotkey.profile`.
+    pub fn window_profile(&self, window: WindowId) -> Option<&str> {
+        self.window(window)?.profile.as_deref()
+    }
+
+    /// `spawn` with the profile of a new tab in `window`, when it has none. A profile that is
+    /// gone from the file counts as none.
+    fn with_window_profile(&self, window: WindowId, spawn: &SpawnOptions) -> SpawnOptions {
+        let profile = if spawn.profile.is_some() {
+            spawn.profile.as_deref()
+        } else if self.hotkey_window == Some(window) {
+            self.config.hotkey.profile.as_deref()
+        } else {
+            self.window_profile(window)
+                .filter(|name| self.config.has_profile(name))
+        };
+        SpawnOptions {
+            profile: profile.map(str::to_owned),
+            ..spawn.clone()
+        }
     }
 
     /// Whether the pane's shell has reported a prompt (OSC 133): shell integration works.
@@ -1817,7 +1857,8 @@ impl Workspace {
         Ok(window)
     }
 
-    /// [`Workspace::open_window`] with a directory, command or profile for its session.
+    /// [`Workspace::open_window`] with a directory, command or profile for its session. The
+    /// later tabs of the window have the profile too ([`Workspace::window_profile`]).
     pub fn open_window_with(
         &mut self,
         size: Option<GridSize>,
@@ -1841,6 +1882,7 @@ impl Workspace {
         let layout = WindowLayout::from_spaces(vec![space], 0).expect("one space");
         self.windows.push(Window {
             focused: true,
+            profile: spawn.profile.clone(),
             ..Window::new(window, layout, self.config.font.size)
         });
         self.remember_machine_space(window);
@@ -1853,9 +1895,9 @@ impl Workspace {
     }
 
     /// The tab that `new_tab` makes for `window`, with its first pane: one pane, or the two
-    /// panes of `window.new_tab_split`, in the directory of `pane` when `spawn` has none.
-    /// The tab is in no layout yet. It starts on `machine`, and there is an error when that
-    /// does not answer. `None` when `pane` is gone.
+    /// panes of `window.new_tab_split`, in the directory of `pane` and with the profile of
+    /// `window` when `spawn` has none. The tab is in no layout yet. It starts on `machine`,
+    /// and there is an error when that does not answer. `None` when `pane` is gone.
     fn spawn_tab(
         &mut self,
         machine: Option<String>,
@@ -1867,6 +1909,7 @@ impl Workspace {
             return Ok(None);
         };
         let size = session.pane_size();
+        let spawn = &self.with_window_profile(window, spawn);
         let split_axis = if spawn.command.is_some() || spawn.session.is_some() {
             None
         } else {
@@ -2134,7 +2177,7 @@ impl Workspace {
                 || GridSize::new(self.config.window.columns, self.config.window.rows),
                 Session::size,
             );
-            let spawn = SpawnOptions::default();
+            let spawn = self.with_window_profile(window, &SpawnOptions::default());
             let machine = self.machine_of_split(pane, &spawn);
             Some(self.spawn_pane(machine, window, size, Some(pane), &spawn)?)
         } else {
@@ -2611,6 +2654,7 @@ impl Workspace {
             layout.take_tab(from)?
         };
         let panes = moved.panes();
+        let profile = self.started_profile(moved.focused());
         let to = to.and_then(|(w, at)| Some((self.windows.iter().position(|x| x.id == w)?, at)));
         let destination = match to {
             Some((i, at)) => {
@@ -2625,6 +2669,7 @@ impl Workspace {
                 let layout = WindowLayout::from_spaces(vec![space], 0)?;
                 self.windows.push(Window {
                     focused: true,
+                    profile,
                     ..Window::new(id, layout, font_size)
                 });
                 self.push(WorkspaceEvent::WindowOpened(id));
@@ -3244,7 +3289,7 @@ impl Workspace {
     /// profile first (`[profiles.<prof>.keybindings]`), then global `[keybindings]` and
     /// platform defaults. Returns `None` if explicitly unbound or not bound to a send action.
     fn resolve_send_binding(&self, pane: PaneId, event: &KeyEvent) -> Option<&SendBinding> {
-        if let Some(profile) = self.pane_profile(pane)
+        if let Some(profile) = self.effective_profile(pane)
             && let Some(table) = self.profile_send_bindings.get(profile)
             && let Some(entry) = table.lookup(event)
         {
@@ -5121,14 +5166,6 @@ impl Workspace {
             }
             _ => PaneId::new(),
         };
-        // The tabs and splits of the hotkey window use its profile.
-        let hotkey_profile = (spawn.profile.is_none() && self.hotkey_window == Some(window))
-            .then(|| self.config.hotkey.profile.clone())
-            .flatten();
-        let spawn = &SpawnOptions {
-            profile: spawn.profile.clone().or(hotkey_profile),
-            ..spawn.clone()
-        };
         let profile = spawn.profile.as_deref();
         let mut config = self.config.session_config(profile, self.appearance, size);
         let is_remote_tyttyy = spawn.host.as_deref().is_some_and(|h| h != "local");
@@ -5751,7 +5788,13 @@ impl Drop for Workspace {
 }
 
 impl Workspace {
-    /// Split `target` in `dir`, starting the new pane with `spawn`.
+    /// The profile that `pane` was started with, whatever a `when` rule applied to it.
+    fn started_profile(&self, pane: PaneId) -> Option<String> {
+        self.panes.get(&pane)?.profile.clone()
+    }
+
+    /// Split `target` in `dir`, starting the new pane with `spawn`, and with the profile of
+    /// `target` when `spawn` has none.
     pub(super) fn split_pane(
         &mut self,
         target: PaneId,
@@ -5771,6 +5814,11 @@ impl Workspace {
             return Ok(None);
         };
         let machine = self.machine_of_split(target, spawn);
+        let profile = spawn.profile.clone();
+        let spawn = &SpawnOptions {
+            profile: profile.or_else(|| self.started_profile(target)),
+            ..spawn.clone()
+        };
         let pane = self.spawn_pane(machine, window, half(size, dir), Some(target), spawn)?;
         self.change_layout(window, |layout| layout.split(target, dir, pane));
         Ok(Some(pane))
@@ -6259,6 +6307,41 @@ mod tests {
         ws.perform(Action::IncreaseFontSize, pane).unwrap();
         // The window is at 13 points of 12: the profile's 18 points become 19.5.
         assert_eq!(ws.hotkey_font_config(Some(window)).size, 19.5);
+    }
+
+    /// A pane with no profile of its own has the font of `default_profile`, as it has its
+    /// colours, and so has the hotkey window without `hotkey.profile`.
+    #[test]
+    fn a_pane_has_the_font_of_the_default_profile() {
+        let mut config = Config::from_toml(
+            "default_profile = \"work\"\n[font]\nfamily = \"Base\"\nsize = 12\n\
+             [profiles.work]\nfont_family = \"Work\"\nfont_size = 18\n\
+             [profiles.home]\nfont_size = 24\n",
+        )
+        .unwrap();
+        config.terminal.command = vec!["/bin/sh".into(), "-c".into(), "read x".into()];
+        let (mut ws, _) = Workspace::new(config.clone(), Arc::new(|_| {}));
+        let window = ws.open_window(None).unwrap();
+        let pane = ws.focused_pane(window).unwrap();
+        assert_eq!(ws.pane_profile(pane), None);
+        assert_eq!(ws.effective_profile(pane), Some("work"));
+        let font = ws.pane_font_config(pane);
+        assert_eq!((font.families[0].as_str(), font.size), ("Work", 18.0));
+        assert_eq!(ws.hotkey_font_config(None).size, 18.0);
+        // The window is at 13 points of 12: the profile's 18 points become 19.5.
+        ws.perform(Action::IncreaseFontSize, pane).unwrap();
+        assert_eq!(ws.pane_font_config(pane).size, 19.5);
+        ws.perform(Action::ResetFontSize, pane).unwrap();
+
+        // The open pane follows a change, and the font of `[font]` comes back.
+        config.default_profile = Some("home".into());
+        ws.apply_config(Ok(config.clone()));
+        let font = ws.pane_font_config(pane);
+        assert_eq!((font.families[0].as_str(), font.size), ("Base", 24.0));
+        config.default_profile = None;
+        ws.apply_config(Ok(config));
+        assert_eq!(ws.effective_profile(pane), None);
+        assert_eq!(ws.pane_font_config(pane).size, 12.0);
     }
 
     /// The hotkey window opens with `hotkey.profile`, its new tabs use it too, and another

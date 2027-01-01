@@ -62,7 +62,7 @@ pub unsafe extern "C" fn pytty_app_warm_up(app: *mut PyTTYApp, scale: f32) {
     let config = unsafe { self::app(app) }.ws.config();
     // The work goes on without the handle.
     drop(pytty_render::warm_up(
-        &config.font_config(config.font.size),
+        &config.profile_font_config(config.default_profile.as_deref(), config.font.size),
         scale,
     ));
 }

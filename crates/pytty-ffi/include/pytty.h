@@ -462,7 +462,7 @@ typedef enum {
 typedef enum {
   PYTTY_PALETTE_KIND_ACTION,
   /**
-   * Opens a new tab with the profile.
+   * Opens a new tab or a new window with the profile.
    */
   PYTTY_PALETTE_KIND_PROFILE,
   /**

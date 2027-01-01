@@ -4,6 +4,11 @@
 //! Each importer reads its terminal's files and maps them onto an [`Editor`]: the config
 //! document plus the colour scheme files to write and what was skipped. The result is an
 //! [`ImportPlan`] that is shown (diff, skipped table) before anything is written.
+//!
+//! The settings of a terminal go only to `[profiles.<name>]`. The general settings are the
+//! built-in profile "Default", and an import does not change it. [`Editor`] has the rule for
+//! every importer: [`Editor::set`] writes `default_profile` and `[hotkey]`, and lists any
+//! other general setting as not imported, with the page where the user can set it.
 
 pub mod iterm2;
 pub mod windows_terminal;
@@ -14,9 +19,13 @@ use std::path::{Path, PathBuf};
 use toml_edit::{ArrayOfTables, DocumentMut, Item, Table};
 
 use crate::config::file::{edit, toml_keybinding_value, write_atomically};
-use crate::config::schema::{ConfigValue, validate};
+use crate::config::profiles::{field_kind, is_built_in_name};
+use crate::config::schema::{ConfigValue, OptionKind, validate};
 use crate::config::schemes::find_scheme;
-use crate::config::{ColorLayer, Config, ConfigDiagnostic, ConfigError, ConfigFile, TEMPLATE};
+use crate::config::{
+    ColorLayer, Config, ConfigDiagnostic, ConfigError, ConfigFile, ConfigOption, TEMPLATE,
+    settings_page_for_option,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ImportError {
@@ -142,6 +151,8 @@ pub(crate) struct Editor {
     pub(crate) doc: DocumentMut,
     config_path: PathBuf,
     old_text: String,
+    /// The general settings of the file, which the import does not change.
+    general: Vec<ConfigOption>,
     themes_dir: PathBuf,
     scheme_files: Vec<(PathBuf, String)>,
     pub(crate) profiles: Vec<String>,
@@ -164,8 +175,10 @@ impl Editor {
                 crate::config::ConfigDiagnostic::new(err.to_string()).in_file(Some(config_path)),
             )
         })?;
+        let general = Config::parse(&old_text, Some(config_path))?.options();
         Ok(Self {
             doc,
+            general,
             config_path: config_path.to_owned(),
             old_text,
             themes_dir: Config::themes_dir(config_path),
@@ -255,27 +268,75 @@ impl Editor {
         }
     }
 
-    /// Set a schema option (validated) in the document.
-    pub(crate) fn set(&mut self, profile: Option<&str>, key: &str, value: impl Into<ConfigValue>) {
-        let Some(option) = Config::schema().into_iter().find(|o| o.key == key) else {
-            self.skip(profile, key, "pytty has no such setting");
+    /// Set an option of the whole app (validated) in the document: `default_profile` or one of
+    /// `[hotkey]`. Any other option is a general setting: see [`Editor::leave`].
+    pub(crate) fn set(&mut self, key: &str, value: impl Into<ConfigValue>) {
+        if key != "default_profile" && !key.starts_with("hotkey.") {
+            self.leave(None, key, key, value);
+            return;
+        }
+        let Some(option) = self.general.iter().find(|o| o.key == key) else {
+            self.skip(None, key, "pytty has no such setting");
             return;
         };
         match validate(option.kind, value.into()) {
             Ok(value) => {
                 let keys: Vec<&str> = key.split('.').collect();
                 if let Err(message) = edit(&mut self.doc, &keys, value.to_toml()) {
-                    self.skip(profile, key, message);
+                    self.skip(None, key, message);
                 }
             }
-            Err(message) => self.skip(profile, key, message),
+            Err(message) => self.skip(None, key, message),
         }
     }
 
-    /// Set a value the schema has no option for (an entry of a table option).
-    pub(crate) fn set_raw(&mut self, keys: &[&str], value: toml_edit::Value) {
-        if let Err(message) = edit(&mut self.doc, keys, Some(value)) {
-            self.skip(None, &keys.join("."), message);
+    /// List `setting` of the other terminal as not imported: pytty has it only as the general
+    /// option `key`, which an import does not change. The reason names the page and the
+    /// `value` to set there. Nothing to tell when the option has this value already.
+    pub(crate) fn leave(
+        &mut self,
+        profile: Option<&str>,
+        setting: &str,
+        key: &str,
+        value: impl Into<ConfigValue>,
+    ) {
+        let Some(option) = self.general.iter().find(|o| o.key == key) else {
+            self.skip(profile, setting, "pytty has no such setting");
+            return;
+        };
+        let reason = match validate(option.kind, value.into()) {
+            Ok(value) => {
+                let now = match &option.value {
+                    ConfigValue::Unset => &option.default,
+                    value => value,
+                };
+                if *now == value {
+                    return;
+                }
+                let page = settings_page_for_option(key, option.section)
+                    .map_or(option.section_title, |page| page.title);
+                format!(
+                    "the same for all profiles in pytty; set \"{}\" to {} in Settings > {page}",
+                    option.title,
+                    shown(option.kind, &value)
+                )
+            }
+            Err(message) => message,
+        };
+        self.skip(profile, setting, reason);
+    }
+
+    /// Make the imported profile `name` the one for new windows, unless the file names one:
+    /// that is a choice of the user.
+    pub(crate) fn set_default_profile(&mut self, name: &str) {
+        match self.doc.get("default_profile") {
+            None => self.set("default_profile", name),
+            Some(item) if item.as_str() == Some(name) => {}
+            Some(_) => self.skip(
+                Some(name),
+                "default profile",
+                "your configuration selects the profile for new windows; left as it is",
+            ),
         }
     }
 
@@ -300,8 +361,22 @@ impl Editor {
             .is_some_and(|t| t.contains_key(name))
     }
 
-    /// Add `[profiles.<name>]`.
-    pub(crate) fn add_profile(&mut self, name: &str, table: Table) {
+    /// Add `[profiles.<name>]`, without the fields whose value pytty does not take (a font size
+    /// that is out of its range): they go to the skipped list.
+    pub(crate) fn add_profile(&mut self, name: &str, mut table: Table) {
+        let bad: Vec<(String, String)> = table
+            .iter()
+            .filter_map(|(field, item)| {
+                let (kind, _) = field_kind(field)?;
+                let value = ConfigValue::from_toml(item.as_value()?)?;
+                let message = validate(kind, value).err()?;
+                Some((field.to_owned(), message))
+            })
+            .collect();
+        for (field, message) in bad {
+            table.remove(&field);
+            self.skip(Some(name), &field, message);
+        }
         let profiles = self.doc.entry("profiles").or_insert_with(|| {
             let mut t = Table::new();
             t.set_implicit(true);
@@ -359,6 +434,32 @@ impl Editor {
         array.push(table);
         true
     }
+}
+
+/// A value as a settings window shows it: "on", `0.9`, `"Dark"`.
+fn shown(kind: OptionKind, value: &ConfigValue) -> String {
+    match (kind, value) {
+        (_, ConfigValue::Bool(on)) => if *on { "on" } else { "off" }.to_owned(),
+        (OptionKind::Choice(choices), ConfigValue::Text(text)) => {
+            let label = choices.iter().find(|c| c.value == text).map(|c| c.label);
+            format!("\"{}\"", label.unwrap_or(text))
+        }
+        _ => value.to_string(),
+    }
+}
+
+/// The name of the imported profile `name`, when it is a name of the built-in profile: the
+/// name of its terminal goes before it ("iTerm2 Default"). `taken` are the names of all
+/// profiles of the import.
+pub(crate) fn name_beside_built_in(terminal: &str, name: &str, taken: &[String]) -> Option<String> {
+    is_built_in_name(name).then(|| {
+        let base = format!("{terminal} {name}");
+        let free = |name: &String| !taken.contains(name);
+        std::iter::once(base.clone())
+            .chain((2..).map(|n| format!("{base} {n}")))
+            .find(free)
+            .unwrap_or(base)
+    })
 }
 
 /// Give new tables positions after the existing ones, in the order they were added
@@ -456,6 +557,40 @@ pub(crate) fn regex_problem(err: &regex::Error) -> String {
     last.trim().trim_start_matches("error: ").to_owned()
 }
 
+/// For the tests of each importer.
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::*;
+
+    /// A file with general settings of the user, which no import changes.
+    pub(crate) const GENERAL: &str = "[font]\nfamily = \"Iosevka\"\nsize = 15.0\nligatures = true\n\n\
+        [theme]\ndark = \"nord\"\nlight = \"nord-light\"\nappearance = \"system\"\n\n\
+        [colors]\nbackground = \"#101820\"\n\n\
+        [background]\nimage = \"~/mine.png\"\nopacity = 0.2\n\n\
+        [window]\ncolumns = 90\npadding = 3\nopacity = 0.8\nconfirm_close = true\n\n\
+        [terminal]\ncommand = [\"fish\"]\ncwd = \"~/mine\"\ncursor_style = \"underline\"\nenv = { MINE = \"1\" }\n\n\
+        [notifications]\nbell = \"both\"\n\n[clipboard]\ncopy_on_select = false\n";
+
+    /// The built-in profile is the same after the import `plan`: each option but those that
+    /// are for the whole app.
+    pub(crate) fn assert_general_settings_stay(plan: &ImportPlan) {
+        let options = |text: &str| -> Vec<(String, ConfigValue)> {
+            Config::from_toml(text)
+                .unwrap()
+                .options()
+                .into_iter()
+                .filter(|o| {
+                    o.key != "default_profile"
+                        && !["hotkey", "keybindings", "links"].contains(&o.section)
+                })
+                .map(|o| (o.key, o.value))
+                .collect()
+        };
+        assert!(!plan.profiles.is_empty());
+        assert_eq!(options(&plan.old_text), options(&plan.new_text));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -512,9 +647,115 @@ mod tests {
     fn finish_allows_preexisting_missing_scheme_in_config() {
         let (dir, config) = temp_config("preexisting-missing", Some("[theme]\ndark = \"gone\"\n"));
         let mut editor = Editor::open(&config).unwrap();
-        editor.set(None, "window.columns", 120_i64);
+        editor.set("hotkey.animation_ms", 120_i64);
 
         editor.finish().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The rule for every importer, also one that does not exist yet.
+    #[test]
+    fn only_options_of_the_whole_app_are_written() {
+        let text = "[window]\npadding = 8\n";
+        let (dir, config) = temp_config("rule", Some(text));
+        let mut editor = Editor::open(&config).unwrap();
+        for option in Config::schema() {
+            if option.key == "default_profile" || option.key.starts_with("hotkey.") {
+                continue;
+            }
+            editor.set(
+                &option.key,
+                crate::config::file::tests::other_value(&option),
+            );
+        }
+        editor.leave(Some("a"), "padding", "window.padding", 8_i64);
+        editor.leave(Some("a"), "opacity", "window.opacity", 0.9);
+        editor.leave(Some("a"), "theme", "theme.appearance", "light");
+        editor.leave(Some("a"), "blur", "window.blur", true);
+        editor.leave(Some("a"), "rows", "window.rows", 100_000_i64);
+
+        let plan = editor.finish().unwrap();
+
+        assert_eq!(plan.new_text, text, "nothing written");
+        let reasons: Vec<(&str, &str)> = plan
+            .skipped
+            .iter()
+            .filter(|s| s.profile.is_some())
+            .map(|s| (s.setting.as_str(), s.reason.as_str()))
+            .collect();
+        let set = "the same for all profiles in pytty; set";
+        assert_eq!(
+            reasons,
+            [
+                (
+                    "opacity",
+                    format!("{set} \"Opacity\" to 0.9 in Settings > Window").as_str()
+                ),
+                (
+                    "theme",
+                    format!("{set} \"Appearance\" to \"Light\" in Settings > Appearance").as_str()
+                ),
+                (
+                    "blur",
+                    format!("{set} \"Blur background\" to on in Settings > Window").as_str()
+                ),
+                ("rows", "100000 is outside 4..=500"),
+            ],
+            "the padding has the value already"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_bad_field_of_a_profile_does_not_stop_the_import() {
+        let (dir, config) = temp_config("bad-field", None);
+        let mut editor = Editor::open(&config).unwrap();
+        let mut table = Table::new();
+        table["font_size"] = toml_edit::value(200.0);
+        table["line_height"] = toml_edit::value(1.5);
+        editor.add_profile("big", table);
+
+        let plan = editor.finish().unwrap();
+
+        let config = Config::from_toml(&plan.new_text).unwrap();
+        assert_eq!(config.profiles["big"].font_size, None);
+        assert_eq!(config.profiles["big"].line_height, Some(1.5));
+        assert_eq!(plan.skipped.len(), 1, "{:?}", plan.skipped);
+        assert_eq!(plan.skipped[0].setting, "font_size");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_profile_for_new_windows_is_a_choice_of_the_user() {
+        for (text, expected, told) in [
+            (None, "theirs", false),
+            (Some("default_profile = \"Default\"\n"), "Default", true),
+            (Some("default_profile = \"theirs\"\n"), "theirs", false),
+        ] {
+            let (dir, config) = temp_config("default-profile", text);
+            let mut editor = Editor::open(&config).unwrap();
+            editor.add_profile("theirs", Table::new());
+            editor.set_default_profile("theirs");
+            let plan = editor.finish().unwrap();
+            let config = Config::from_toml(&plan.new_text).unwrap();
+            assert_eq!(config.default_profile.as_deref(), Some(expected));
+            assert_eq!(!plan.skipped.is_empty(), told, "{:?}", plan.skipped);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn a_name_of_the_built_in_profile_gets_the_name_of_the_terminal() {
+        let name = |name: &str, taken: &[&str]| {
+            let taken: Vec<String> = taken.iter().map(|t| (*t).to_owned()).collect();
+            name_beside_built_in("iTerm2", name, &taken)
+        };
+        assert_eq!(name("Work", &["Work"]), None);
+        assert_eq!(name("Default", &["Default"]).unwrap(), "iTerm2 Default");
+        assert_eq!(name("PyTTY Default", &[]).unwrap(), "iTerm2 PyTTY Default");
+        assert_eq!(
+            name("Default", &["Default", "iTerm2 Default"]).unwrap(),
+            "iTerm2 Default 2"
+        );
     }
 }

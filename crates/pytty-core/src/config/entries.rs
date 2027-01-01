@@ -680,11 +680,7 @@ impl Config {
         let problems = match kind {
             EntryKind::Trigger => table.try_into::<TriggerConfig>().map(|trigger| {
                 let mut problems = Vec::new();
-                compile_one(
-                    &trigger,
-                    &|name| self.profiles.contains_key(name),
-                    &mut problems,
-                );
+                compile_one(&trigger, &|name| self.has_profile(name), &mut problems);
                 problems
             }),
             EntryKind::LinkRule => table

@@ -2,19 +2,21 @@
 //! commas) from the packaged (Store, Preview, Canary) or unpackaged (Scoop, Chocolatey)
 //! install. It is only read, never written.
 //!
-//! Every profile becomes a `[profiles.<name>]` table and the default one `default_profile`:
-//! command line, starting directory, environment, font, colour scheme (built-in schemes
-//! included) and colour overrides. Settings pytty keeps for all sessions (cursor, opacity,
-//! acrylic, padding, bell...) come from the default profile. Key bindings whose action
-//! pytty has become `[keybindings]`; the quake window (`quakeMode`, `globalSummon` of
-//! `_quake`) becomes `[hotkey]`. Everything else is listed in [`ImportPlan::skipped`].
+//! Every profile becomes a `[profiles.<name>]` table with its settings and those that it gets
+//! from `profiles.defaults`: command line, starting directory, environment, font, colour
+//! scheme (built-in schemes included), colour overrides, cursor, background image and closing
+//! on exit. The default one becomes `default_profile`. Key bindings whose action pytty has
+//! become `[keybindings]`; the quake window (`quakeMode`, `globalSummon` of `_quake`) becomes
+//! `[hotkey]`. The general settings of pytty stay as they are: what pytty has only there
+//! (opacity, acrylic, padding, bell, window size...) is listed in [`ImportPlan::skipped`]
+//! with everything else that is not imported.
 
 use std::path::{Path, PathBuf};
 
 use serde_json::Value as Json;
 use toml_edit::{Array, InlineTable, Table};
 
-use super::{Editor, read_error, slug};
+use super::{Editor, name_beside_built_in, read_error, slug};
 pub use super::{ImportError, ImportPlan, Skipped};
 use crate::action::KeyChord;
 use crate::config::ColorLayer;
@@ -28,6 +30,9 @@ const BUILTIN_SCHEMES: &str = include_str!("windows_terminal/schemes.jsonc");
 
 /// The scheme a profile without `colorScheme` uses.
 const DEFAULT_SCHEME: &str = "Campbell";
+
+/// The name of the terminal, in the name of a profile that cannot have its own.
+const TERMINAL: &str = "Windows Terminal";
 
 /// How `profiles.defaults` shows in the skipped table.
 const DEFAULTS: &str = "(all profiles)";
@@ -99,11 +104,11 @@ fn plan_with_env(
     let path = sources
         .settings
         .as_deref()
-        .ok_or(ImportError::Nothing("Windows Terminal"))?;
+        .ok_or(ImportError::Nothing(TERMINAL))?;
     let root = read_jsonc(path)?;
     let (defaults, profiles) = profiles(&root);
     if profiles.is_empty() {
-        return Err(ImportError::Nothing("Windows Terminal"));
+        return Err(ImportError::Nothing(TERMINAL));
     }
     let mut import = Import {
         editor: Editor::open(config_path)?,
@@ -132,8 +137,33 @@ fn parse_jsonc(text: &str) -> Result<Object, String> {
 
 /// A profile as written, and with `profiles.defaults` filled in.
 struct Profile {
+    /// Its name in pytty. The one in `own` can be a name of pytty's built-in profile.
+    name: String,
     own: Object,
     merged: Object,
+}
+
+impl Profile {
+    /// The profile as Windows Terminal names it.
+    fn original_name(&self) -> &str {
+        text(&self.own, "name").unwrap_or_default().trim()
+    }
+
+    /// Who sets `key`, for the skipped table: a setting of `profiles.defaults` shows one time,
+    /// not for each profile.
+    fn label(&self, key: &str) -> &str {
+        if self.own.contains_key(key) {
+            &self.name
+        } else {
+            DEFAULTS
+        }
+    }
+
+    /// A font setting: `font.<key>`, or the pre-1.10 `font<Key>`. Its own one wins, in either
+    /// form.
+    fn font(&self, key: &str, legacy: &str) -> Option<&Json> {
+        font(&self.own, key, legacy).or_else(|| font(&self.merged, key, legacy))
+    }
 }
 
 /// `profiles.defaults` and the profiles (`profiles.list`, or `profiles` as a plain list).
@@ -150,11 +180,24 @@ fn profiles(root: &Object) -> (Object, Vec<Profile>) {
         _ => (None, &[][..]),
     };
     let defaults = defaults.cloned().unwrap_or_default();
-    let list = list
+    let list: Vec<&Object> = list
         .iter()
         .filter_map(Json::as_object)
         .filter(|p| p.get("name").and_then(Json::as_str).is_some())
-        .map(|own| {
+        .collect();
+    let mut names: Vec<String> = list
+        .iter()
+        .map(|p| text(p, "name").unwrap_or_default().trim().to_owned())
+        .collect();
+    for index in 0..names.len() {
+        if let Some(name) = name_beside_built_in(TERMINAL, &names[index], &names) {
+            names[index] = name;
+        }
+    }
+    let list = list
+        .into_iter()
+        .zip(names)
+        .map(|(own, name)| {
             let mut merged = defaults.clone();
             for (key, value) in own {
                 // The font's settings inherit one by one.
@@ -168,6 +211,7 @@ fn profiles(root: &Object) -> (Object, Vec<Profile>) {
                 }
             }
             Profile {
+                name,
                 own: own.clone(),
                 merged,
             }
@@ -196,11 +240,7 @@ fn text<'a>(object: &'a Object, key: &str) -> Option<&'a str> {
     object.get(key)?.as_str()
 }
 
-fn name(profile: &Object) -> &str {
-    text(profile, "name").unwrap_or_default().trim()
-}
-
-/// A font setting: `font.<key>`, or the pre-1.10 `font<Key>`.
+/// A font setting of `profile`, in either form ([`Profile::font`]).
 fn font<'a>(profile: &'a Object, key: &str, legacy: &str) -> Option<&'a Json> {
     profile
         .get("font")
@@ -238,17 +278,57 @@ impl std::ops::DerefMut for Import<'_> {
     }
 }
 
-/// Profile settings pytty has once for all sessions: taken from the default profile.
-const GLOBAL_FROM_DEFAULT: &[&str] = &[
-    "cursorShape",
-    "opacity",
-    "useAcrylic",
-    "padding",
-    "closeOnExit",
-    "bellStyle",
-    "intenseTextStyle",
-    "backgroundImage",
-];
+/// The settings of a profile (or of `profiles.defaults`) that belong to a window in pytty, with
+/// its option and the value: (`padding`, `window.padding`, 8).
+fn window_settings(profile: &Object) -> Vec<(&'static str, &'static str, ConfigValue)> {
+    let mut settings = Vec::new();
+    let acrylic = profile.get("useAcrylic").and_then(Json::as_bool);
+    // `acrylicOpacity` (0 to 1) before version 1.12, `opacity` (0 to 100) since.
+    let opacity = match profile.get("opacity").and_then(Json::as_f64) {
+        Some(percent) => Some(percent / 100.0),
+        None => profile
+            .get("acrylicOpacity")
+            .and_then(Json::as_f64)
+            .filter(|_| acrylic == Some(true)),
+    };
+    if let Some(opacity) = opacity {
+        let opacity = (opacity * 100.0).round() / 100.0;
+        settings.push(("opacity", "window.opacity", opacity.into()));
+    }
+    if let Some(acrylic) = acrylic {
+        settings.push(("useAcrylic", "window.blur", acrylic.into()));
+    }
+    let sides: Vec<f64> = match profile.get("padding") {
+        Some(Json::Number(n)) => n.as_f64().into_iter().collect(),
+        Some(Json::String(s)) => s.split(',').filter_map(|p| p.trim().parse().ok()).collect(),
+        _ => Vec::new(),
+    };
+    // pytty pads all sides alike: the largest. Points in pytty, pixels at 96 DPI in Windows
+    // Terminal: the same on Windows.
+    if let Some(max) = sides.iter().copied().reduce(f64::max) {
+        let padding = max.round() as i64;
+        settings.push(("padding", "window.padding", padding.into()));
+    }
+    if let Some(bell) = profile.get("bellStyle") {
+        let styles: Vec<&str> = match bell {
+            Json::String(s) => vec![s.as_str()],
+            Json::Array(list) => list.iter().filter_map(Json::as_str).collect(),
+            _ => Vec::new(),
+        };
+        let sound = styles.iter().any(|s| matches!(*s, "audible" | "all"));
+        let visual = styles
+            .iter()
+            .any(|s| matches!(*s, "visual" | "window" | "taskbar" | "all"));
+        let mode = match (sound, visual) {
+            (true, true) => "both",
+            (true, false) => "sound",
+            (false, true) => "visual",
+            (false, false) => "none",
+        };
+        settings.push(("bellStyle", "notifications.bell", mode.into()));
+    }
+    settings
+}
 
 /// Profile settings pytty does not have, and why.
 const UNSUPPORTED: &[(&str, &str)] = &[
@@ -289,13 +369,17 @@ impl Import<'_> {
             .and_then(|wanted| {
                 visible.iter().copied().find(|p| {
                     text(&p.own, "guid").is_some_and(|g| same_guid(g, wanted))
-                        || name(&p.own) == wanted
+                        || p.original_name() == wanted
                 })
             })
             .or(visible.first().copied());
-        self.defaults(defaults);
+        self.unsupported(DEFAULTS, defaults);
+        let shared = window_settings(defaults);
+        for (setting, option, value) in &shared {
+            self.leave(Some(DEFAULTS), setting, option, value.clone());
+        }
         for profile in profiles {
-            let name = name(&profile.own);
+            let name = profile.name.as_str();
             if !visible.iter().any(|p| std::ptr::eq(*p, profile)) {
                 self.skip(
                     Some(name),
@@ -312,74 +396,48 @@ impl Import<'_> {
                 );
                 continue;
             }
-            let table = self.session(Some(name), &profile.own);
+            let table = self.session(profile);
             self.add_profile(name, table);
-            match default {
-                Some(d) if std::ptr::eq(d, profile) => self.global_from_default(&profile.merged),
-                Some(d) => self.note_differences(&profile.merged, &d.merged),
-                None => {}
+            self.unsupported(name, &profile.own);
+            for (setting, option, value) in window_settings(&profile.merged) {
+                if !shared.contains(&(setting, option, value.clone())) {
+                    self.leave(Some(name), setting, option, value);
+                }
             }
         }
-        if let Some(default) = default.map(|d| name(&d.own).to_owned())
-            && self.profiles.contains(&default)
+        if let Some(default) = default
+            && self.profiles.contains(&default.name)
         {
-            self.set(None, "default_profile", default.as_str());
+            self.set_default_profile(&default.name);
         }
         self.globals(root);
-        let merged: Vec<&Object> = profiles.iter().map(|p| &p.merged).collect();
-        self.keybindings(root, &merged);
+        let names: Vec<&str> = profiles.iter().map(|p| p.name.as_str()).collect();
+        self.keybindings(root, &names);
     }
 
-    /// `profiles.defaults`: what every session gets, as pytty's top-level settings.
-    fn defaults(&mut self, defaults: &Object) {
-        let table = self.session(None, defaults);
-        for (key, item) in table.iter() {
-            let Some(value) = item.as_value() else {
-                continue;
-            };
-            let global = match key {
-                "font_family" => "font.family",
-                "font_size" => "font.size",
-                "dark_theme" => "theme.dark",
-                "light_theme" => "theme.light",
-                "command" => "terminal.command",
-                "cwd" => "terminal.cwd",
-                "colors" | "env" => {
-                    let Some(entries) = value.as_inline_table() else {
-                        continue;
-                    };
-                    for (name, value) in entries.iter() {
-                        if key == "colors" {
-                            let value = ConfigValue::from_toml(value).unwrap_or_default();
-                            self.set(None, &format!("colors.{name}"), value);
-                        } else {
-                            self.set_raw(&["terminal", "env", name], value.clone());
-                        }
-                    }
-                    continue;
-                }
-                _ => continue,
-            };
-            self.set(
-                None,
-                global,
-                ConfigValue::from_toml(value).unwrap_or_default(),
-            );
+    /// The settings of `object` that pytty does not have, for the skipped table.
+    fn unsupported(&mut self, label: &str, object: &Object) {
+        for (key, reason) in UNSUPPORTED {
+            if object.get(*key).is_some_and(|v| !v.is_null()) {
+                self.skip(Some(label), key, *reason);
+            }
         }
     }
 
-    /// What a profile (`name`) or `profiles.defaults` (`None`) sets for its sessions, as a
-    /// `[profiles.<name>]` table; writes the colour schemes it uses.
-    fn session(&mut self, name: Option<&str>, profile: &Object) -> Table {
-        let label = name.unwrap_or(DEFAULTS);
+    /// What `profile` and `profiles.defaults` set for its sessions, as a `[profiles.<name>]`
+    /// table; writes the colour schemes it uses.
+    fn session(&mut self, profile: &Profile) -> Table {
+        let merged = &profile.merged;
         let mut table = Table::new();
-        if let Some(face) = font(profile, "face", "fontFace").and_then(Json::as_str) {
+        if let Some(face) = profile.font("face", "fontFace").and_then(Json::as_str) {
             // Fallback faces after a comma are what `font.fallback` is for.
             let mut faces = face.split(',').map(str::trim).filter(|f| !f.is_empty());
             if let Some(first) = faces.next() {
                 table["font_family"] = toml_edit::value(first);
             }
             if faces.next().is_some() {
+                let own = font(&profile.own, "face", "fontFace").is_some();
+                let label = if own { &profile.name } else { DEFAULTS };
                 self.skip(
                     Some(label),
                     "font.face",
@@ -387,12 +445,13 @@ impl Import<'_> {
                 );
             }
         }
-        if let Some(size) = font(profile, "size", "fontSize").and_then(Json::as_f64) {
+        if let Some(size) = profile.font("size", "fontSize").and_then(Json::as_f64) {
             table["font_size"] = toml_edit::value(size);
         }
+        font_details(profile, &mut table);
 
         // Only a scheme chosen in settings.json: pytty's own stays the default.
-        let (dark, light) = match profile.get("colorScheme") {
+        let (dark, light) = match merged.get("colorScheme") {
             Some(Json::Object(pair)) => (
                 text(pair, "dark").unwrap_or(DEFAULT_SCHEME),
                 text(pair, "light").unwrap_or(DEFAULT_SCHEME),
@@ -402,30 +461,34 @@ impl Import<'_> {
         };
         for (key, scheme) in [("dark_theme", dark), ("light_theme", light)] {
             if !scheme.is_empty()
-                && let Some(file) = self.scheme(label, scheme)
+                && let Some(file) = self.scheme(profile.label("colorScheme"), scheme)
             {
                 table[key] = toml_edit::value(file);
             }
         }
-        let overrides = colors_table(&windows_terminal_colors(profile));
+        let overrides = colors_table(&windows_terminal_colors(merged));
         if !overrides.is_empty() {
             table["colors"] = toml_edit::value(overrides);
         }
 
-        if let Some(command) = self.command(name, profile) {
+        if let Some(command) = self.command(profile) {
             table["command"] = toml_edit::value(command);
         }
-        if let Some(dir) = text(profile, "startingDirectory").filter(|d| !d.is_empty()) {
+        if let Some(dir) = text(merged, "startingDirectory").filter(|d| !d.is_empty()) {
             let dir = match dir.strip_prefix("%USERPROFILE%") {
                 Some(rest) => format!("~{rest}"),
-                None => self.expand(label, "startingDirectory", dir),
+                None => {
+                    let key = "startingDirectory";
+                    self.expand(profile.label(key), key, dir)
+                }
             };
             table["cwd"] = toml_edit::value(dir);
         }
-        if let Some(Json::Object(vars)) = profile.get("environment") {
+        if let Some(Json::Object(vars)) = merged.get("environment") {
             let mut env = InlineTable::new();
             for (key, value) in vars {
                 if let Some(value) = value.as_str() {
+                    let label = profile.label("environment");
                     env.insert(key, self.expand(label, "environment", value).into());
                 }
             }
@@ -433,10 +496,24 @@ impl Import<'_> {
                 table["env"] = toml_edit::value(env);
             }
         }
-        for (key, reason) in UNSUPPORTED {
-            if profile.get(*key).is_some_and(|v| !v.is_null()) {
-                self.skip(Some(label), key, *reason);
-            }
+        self.cursor(profile, &mut table);
+        match text(merged, "intenseTextStyle") {
+            Some("bright" | "all") => table["bold_is_bright"] = toml_edit::value(true),
+            Some("bold" | "none") => table["bold_is_bright"] = toml_edit::value(false),
+            _ => {}
+        }
+        self.background(profile, &mut table);
+        let close = match merged.get("closeOnExit") {
+            Some(Json::Bool(close)) => Some(*close),
+            Some(Json::String(mode)) => match mode.as_str() {
+                "never" => Some(false),
+                "always" | "graceful" | "automatic" => Some(true),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(close) = close {
+            table["close_on_exit"] = toml_edit::value(close);
         }
         table
     }
@@ -462,31 +539,40 @@ impl Import<'_> {
         Some(file)
     }
 
-    /// The profile's program and arguments.
-    fn command(&mut self, name: Option<&str>, profile: &Object) -> Option<Array> {
-        let label = name.unwrap_or(DEFAULTS);
-        let words: Vec<String> = match text(profile, "commandline").filter(|c| !c.trim().is_empty())
-        {
-            Some(line) => winsplit::split(line)
+    /// The profile's program and arguments. The program that Windows Terminal generates for a
+    /// profile (`source`) wins over the one of `profiles.defaults`.
+    fn command(&mut self, profile: &Profile) -> Option<Array> {
+        let line = |object| text(object, "commandline").filter(|c| !c.trim().is_empty());
+        let source = text(&profile.own, "source");
+        let (line, label) = match (line(&profile.own), source) {
+            (Some(line), _) => (Some(line), profile.name.as_str()),
+            (None, Some(_)) => (None, profile.name.as_str()),
+            (None, None) => (line(&profile.merged), DEFAULTS),
+        };
+        let words: Vec<String> = match (line, source) {
+            (Some(line), _) => winsplit::split(line)
                 .iter()
                 .map(|word| self.expand(label, "commandline", word))
                 .collect(),
-            // Profiles Windows Terminal generates have no command line in the file.
-            None => match text(profile, "source") {
-                Some("Windows.Terminal.Wsl" | "Microsoft.WSL") => {
-                    vec!["wsl.exe".into(), "-d".into(), label.into()]
-                }
-                Some("Windows.Terminal.PowershellCore") => vec!["pwsh.exe".into()],
-                Some(source) => {
-                    self.skip(
-                        Some(label),
-                        "source",
-                        format!("profiles generated by \"{source}\" have no command line to import; set `command`"),
-                    );
-                    return None;
-                }
-                None => return None,
-            },
+            // Profiles Windows Terminal generates have no command line in the file. The one of
+            // a Linux distribution has the name of the distribution.
+            (None, Some("Windows.Terminal.Wsl" | "Microsoft.WSL")) => {
+                vec![
+                    "wsl.exe".into(),
+                    "-d".into(),
+                    profile.original_name().into(),
+                ]
+            }
+            (None, Some("Windows.Terminal.PowershellCore")) => vec!["pwsh.exe".into()],
+            (None, Some(source)) => {
+                self.skip(
+                    Some(label),
+                    "source",
+                    format!("profiles generated by \"{source}\" have no command line to import; set `command`"),
+                );
+                return None;
+            }
+            (None, None) => return None,
         };
         (!words.is_empty()).then(|| words.iter().map(String::as_str).collect())
     }
@@ -519,161 +605,32 @@ impl Import<'_> {
         out
     }
 
-    /// Settings pytty keeps for all sessions, from the default profile.
-    fn global_from_default(&mut self, profile: &Object) {
-        let name = Some(name(profile));
-        match text(profile, "cursorShape") {
-            Some("bar") => self.set(name, "terminal.cursor_style", "bar"),
-            Some("filledBox") => self.set(name, "terminal.cursor_style", "block"),
-            Some("vintage" | "underscore" | "doubleUnderscore") => {
-                self.set(name, "terminal.cursor_style", "underline")
-            }
+    fn cursor(&mut self, profile: &Profile, table: &mut Table) {
+        let style = match text(&profile.merged, "cursorShape") {
+            Some("bar") => "bar",
+            Some("filledBox") => "block",
+            Some("vintage" | "underscore" | "doubleUnderscore") => "underline",
             Some("emptyBox") => {
-                self.set(name, "terminal.cursor_style", "block");
                 self.skip(
-                    name,
+                    Some(profile.label("cursorShape")),
                     "cursorShape",
                     "an empty box shows as a block (it is hollow while unfocused)",
                 );
+                "block"
             }
-            _ => {}
-        }
-        let acrylic = profile.get("useAcrylic").and_then(Json::as_bool);
-        // `acrylicOpacity` (0 to 1) before version 1.12, `opacity` (0 to 100) since.
-        let opacity = match profile.get("opacity").and_then(Json::as_f64) {
-            Some(percent) => Some(percent / 100.0),
-            None => profile
-                .get("acrylicOpacity")
-                .and_then(Json::as_f64)
-                .filter(|_| acrylic == Some(true)),
+            _ => return,
         };
-        if let Some(opacity) = opacity {
-            self.set(name, "window.opacity", (opacity * 100.0).round() / 100.0);
-        }
-        if let Some(acrylic) = acrylic {
-            self.set(name, "window.blur", acrylic);
-        }
-        if let Some(padding) = profile.get("padding") {
-            let sides: Vec<f64> = match padding {
-                Json::Number(n) => n.as_f64().into_iter().collect(),
-                Json::String(s) => s.split(',').filter_map(|p| p.trim().parse().ok()).collect(),
-                _ => Vec::new(),
-            };
-            if let Some(max) = sides.iter().copied().reduce(f64::max) {
-                // Points in pytty, pixels at 96 DPI in Windows Terminal: the same on Windows.
-                self.set(name, "window.padding", max.round() as i64);
-                if sides.iter().any(|s| *s != max) {
-                    self.skip(
-                        name,
-                        "padding",
-                        "pytty pads all sides alike; the largest was used",
-                    );
-                }
-            }
-        }
-        match profile.get("closeOnExit") {
-            Some(Json::Bool(close)) => self.set(name, "terminal.close_on_exit", *close),
-            Some(Json::String(mode)) => match mode.as_str() {
-                "never" => self.set(name, "terminal.close_on_exit", false),
-                "always" | "graceful" | "automatic" => {
-                    self.set(name, "terminal.close_on_exit", true)
-                }
-                _ => {}
-            },
-            _ => {}
-        }
-        if let Some(bell) = profile.get("bellStyle") {
-            let styles: Vec<&str> = match bell {
-                Json::String(s) => vec![s.as_str()],
-                Json::Array(list) => list.iter().filter_map(Json::as_str).collect(),
-                _ => Vec::new(),
-            };
-            let sound = styles.iter().any(|s| matches!(*s, "audible" | "all"));
-            let visual = styles
-                .iter()
-                .any(|s| matches!(*s, "visual" | "window" | "taskbar" | "all"));
-            let mode = match (sound, visual) {
-                (true, true) => "both",
-                (true, false) => "sound",
-                (false, true) => "visual",
-                (false, false) => "none",
-            };
-            self.set(name, "notifications.bell", mode);
-        }
-        match text(profile, "intenseTextStyle") {
-            Some("bright" | "all") => self.set(name, "terminal.bold_is_bright", true),
-            Some("bold" | "none") => self.set(name, "terminal.bold_is_bright", false),
-            _ => {}
-        }
-        self.font_details(profile);
-        self.background(profile);
+        table["cursor_style"] = toml_edit::value(style);
     }
 
-    /// Weight, OpenType features and axes: global in pytty.
-    fn font_details(&mut self, profile: &Object) {
-        let name = Some(name(profile));
-        let weight = match font(profile, "weight", "fontWeight") {
-            Some(Json::Number(n)) => n.as_i64(),
-            Some(Json::String(w)) => match w.as_str() {
-                "thin" => Some(100),
-                "extra-light" => Some(200),
-                "light" | "semi-light" => Some(300),
-                "normal" => Some(400),
-                "medium" => Some(500),
-                "semi-bold" => Some(600),
-                "bold" => Some(700),
-                "extra-bold" => Some(800),
-                "black" | "extra-black" => Some(900),
-                _ => None,
-            },
-            _ => None,
-        };
-        if let Some(weight) = weight {
-            self.set(name, "font.weight", weight.clamp(100, 900));
-        }
-        // `{"ss01": 1, "liga": 0}` as `["ss01", "-liga"]`; `{"wght": 450}` as `["wght=450"]`.
-        let pairs = |key: &str| -> Vec<(String, f64)> {
-            profile
-                .get("font")
-                .and_then(Json::as_object)
-                .and_then(|f| f.get(key))
-                .and_then(Json::as_object)
-                .map(|m| {
-                    m.iter()
-                        .filter_map(|(k, v)| Some((k.clone(), v.as_f64()?)))
-                        .collect()
-                })
-                .unwrap_or_default()
-        };
-        let features: Vec<String> = pairs("features")
-            .into_iter()
-            .map(|(tag, value)| match value {
-                0.0 => format!("-{tag}"),
-                1.0 => tag,
-                n => format!("{tag}={n}"),
-            })
-            .collect();
-        if !features.is_empty() {
-            self.set(name, "font.features", features);
-        }
-        let axes: Vec<String> = pairs("axes")
-            .into_iter()
-            .map(|(tag, value)| format!("{tag}={value}"))
-            .collect();
-        if !axes.is_empty() {
-            self.set(name, "font.variations", axes);
-        }
-    }
-
-    fn background(&mut self, profile: &Object) {
-        let profile_name = name(profile);
-        let name = Some(profile_name);
-        let Some(image) = text(profile, "backgroundImage").filter(|i| !i.is_empty()) else {
+    fn background(&mut self, profile: &Profile, table: &mut Table) {
+        let merged = &profile.merged;
+        let Some(image) = text(merged, "backgroundImage").filter(|i| !i.is_empty()) else {
             return;
         };
         if image == "desktopWallpaper" {
             self.skip(
-                name,
+                Some(profile.label("backgroundImage")),
                 "backgroundImage",
                 "the desktop wallpaper as background is not supported",
             );
@@ -692,41 +649,32 @@ impl Import<'_> {
             // Since 1.24, relative to settings.json.
             local(image)
         };
-        let path = self.expand(profile_name, "backgroundImage", &path.to_string_lossy());
-        self.set(name, "background.image", path);
-        if let Some(opacity) = profile.get("backgroundImageOpacity").and_then(Json::as_f64) {
-            self.set(name, "background.opacity", opacity);
+        let path = self.expand(
+            profile.label("backgroundImage"),
+            "backgroundImage",
+            &path.to_string_lossy(),
+        );
+        table["background_image"] = toml_edit::value(path);
+        if let Some(opacity) = merged.get("backgroundImageOpacity").and_then(Json::as_f64) {
+            table["background_opacity"] = toml_edit::value(opacity);
         }
-        match text(profile, "backgroundImageStretchMode") {
-            Some("fill") => self.set(name, "background.fit", "stretch"),
-            Some("uniform") => self.set(name, "background.fit", "contain"),
-            Some("uniformToFill") => self.set(name, "background.fit", "cover"),
+        match text(merged, "backgroundImageStretchMode") {
+            Some("fill") => table["background_fit"] = toml_edit::value("stretch"),
+            Some("uniform") => table["background_fit"] = toml_edit::value("contain"),
+            Some("uniformToFill") => table["background_fit"] = toml_edit::value("cover"),
             Some("none") => self.skip(
-                name,
+                Some(profile.label("backgroundImageStretchMode")),
                 "backgroundImageStretchMode",
                 "images are always scaled to the pane",
             ),
             _ => {}
         }
-        if text(profile, "backgroundImageAlignment").is_some_and(|a| a != "center") {
+        if text(merged, "backgroundImageAlignment").is_some_and(|a| a != "center") {
             self.skip(
-                name,
+                Some(profile.label("backgroundImageAlignment")),
                 "backgroundImageAlignment",
                 "images are centred in the pane",
             );
-        }
-    }
-
-    /// Global settings another profile sets differently than the default one.
-    fn note_differences(&mut self, profile: &Object, default: &Object) {
-        for key in GLOBAL_FROM_DEFAULT {
-            if profile.get(*key).is_some() && profile.get(*key) != default.get(*key) {
-                self.skip(
-                    Some(name(profile)),
-                    key,
-                    "pytty has this once for all profiles; the default profile's was used",
-                );
-            }
         }
     }
 
@@ -734,34 +682,37 @@ impl Import<'_> {
         let int = |key: &str| root.get(key).and_then(Json::as_i64);
         let flag = |key: &str| root.get(key).and_then(Json::as_bool);
         if let Some(columns) = int("initialCols") {
-            self.set(None, "window.columns", columns);
+            self.leave(None, "initialCols", "window.columns", columns);
         }
         if let Some(rows) = int("initialRows") {
-            self.set(None, "window.rows", rows);
+            self.leave(None, "initialRows", "window.rows", rows);
         }
         if let Some(copy) = flag("copyOnSelect") {
-            self.set(None, "clipboard.copy_on_select", copy);
+            self.leave(None, "copyOnSelect", "clipboard.copy_on_select", copy);
         }
-        match (
-            flag("confirmCloseAllTabs"),
-            text(root, "warning.confirmOnClose"),
-        ) {
-            (_, Some("never")) | (Some(false), None) => {
-                self.set(None, "window.confirm_close", false)
+        let confirm = match text(root, "warning.confirmOnClose") {
+            Some(mode) => Some(("warning.confirmOnClose", mode != "never")),
+            None => flag("confirmCloseAllTabs").map(|on| ("confirmCloseAllTabs", on)),
+        };
+        if let Some((setting, confirm)) = confirm {
+            self.leave(None, setting, "window.confirm_close", confirm);
+        }
+        let appearance = match text(root, "theme") {
+            Some("dark" | "legacyDark") => Some("dark"),
+            Some("light" | "legacyLight") => Some("light"),
+            Some("system" | "legacySystem") => Some("system"),
+            Some(other) => {
+                self.skip(
+                    None,
+                    &format!("theme \"{other}\""),
+                    "window themes are not supported",
+                );
+                None
             }
-            (_, Some(_)) | (Some(true), None) => self.set(None, "window.confirm_close", true),
-            (None, None) => {}
-        }
-        match text(root, "theme") {
-            Some("dark" | "legacyDark") => self.set(None, "theme.appearance", "dark"),
-            Some("light" | "legacyLight") => self.set(None, "theme.appearance", "light"),
-            Some("system" | "legacySystem") => self.set(None, "theme.appearance", "system"),
-            Some(other) => self.skip(
-                None,
-                &format!("theme \"{other}\""),
-                "window themes are not supported",
-            ),
-            None => {}
+            None => None,
+        };
+        if let Some(appearance) = appearance {
+            self.leave(None, "theme", "theme.appearance", appearance);
         }
         for (key, reason) in [
             (
@@ -784,7 +735,7 @@ impl Import<'_> {
     }
 
     /// `actions` and `keybindings`: key bindings to pytty actions and the quake window.
-    fn keybindings(&mut self, root: &Object, profiles: &[&Object]) {
+    fn keybindings(&mut self, root: &Object, profiles: &[&str]) {
         let entries: Vec<&Object> = ["actions", "keybindings"]
             .iter()
             .filter_map(|key| root.get(*key)?.as_array())
@@ -847,16 +798,16 @@ impl Import<'_> {
 
     /// The quake window as pytty's hotkey window: full width at the top.
     fn quake(&mut self, chord: &str, args: &Object) {
-        self.set(None, "hotkey.shortcut", chord);
-        self.set(None, "hotkey.position", "top");
-        self.set(None, "hotkey.height", "50%");
+        self.set("hotkey.shortcut", chord);
+        self.set("hotkey.position", "top");
+        self.set("hotkey.height", "50%");
         let duration = args.get("dropdownDuration").and_then(Json::as_i64);
         if let Some(ms) = duration {
-            self.set(None, "hotkey.animation_ms", ms.clamp(0, 1000));
+            self.set("hotkey.animation_ms", ms.clamp(0, 1000));
         }
         match text(args, "monitor") {
-            Some("toMouse") => self.set(None, "hotkey.screen", "pointer"),
-            Some("toCurrent") => self.set(None, "hotkey.screen", "focused"),
+            Some("toMouse") => self.set("hotkey.screen", "pointer"),
+            Some("toCurrent") => self.set("hotkey.screen", "focused"),
             Some("any") => self.skip(
                 None,
                 "globalSummon monitor",
@@ -865,10 +816,66 @@ impl Import<'_> {
             _ => {}
         }
         match text(args, "desktop") {
-            Some("toCurrent") => self.set(None, "hotkey.all_workspaces", true),
-            Some("any" | "onCurrent") => self.set(None, "hotkey.all_workspaces", false),
+            Some("toCurrent") => self.set("hotkey.all_workspaces", true),
+            Some("any" | "onCurrent") => self.set("hotkey.all_workspaces", false),
             _ => {}
         }
+    }
+}
+
+/// Weight, OpenType features and axes of the font.
+fn font_details(profile: &Profile, table: &mut Table) {
+    let weight = match profile.font("weight", "fontWeight") {
+        Some(Json::Number(n)) => n.as_i64(),
+        Some(Json::String(w)) => match w.as_str() {
+            "thin" => Some(100),
+            "extra-light" => Some(200),
+            "light" | "semi-light" => Some(300),
+            "normal" => Some(400),
+            "medium" => Some(500),
+            "semi-bold" => Some(600),
+            "bold" => Some(700),
+            "extra-bold" => Some(800),
+            "black" | "extra-black" => Some(900),
+            _ => None,
+        },
+        _ => None,
+    };
+    if let Some(weight) = weight {
+        table["font_weight"] = toml_edit::value(weight.clamp(100, 900));
+    }
+    // `{"ss01": 1, "liga": 0}` as `["ss01", "-liga"]`; `{"wght": 450}` as `["wght=450"]`.
+    let pairs = |key: &str| -> Vec<(String, f64)> {
+        profile
+            .merged
+            .get("font")
+            .and_then(Json::as_object)
+            .and_then(|f| f.get(key))
+            .and_then(Json::as_object)
+            .map(|m| {
+                m.iter()
+                    .filter_map(|(k, v)| Some((k.clone(), v.as_f64()?)))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let features: Array = pairs("features")
+        .into_iter()
+        .map(|(tag, value)| match value {
+            0.0 => format!("-{tag}"),
+            1.0 => tag,
+            n => format!("{tag}={n}"),
+        })
+        .collect();
+    if !features.is_empty() {
+        table["font_features"] = toml_edit::value(features);
+    }
+    let axes: Array = pairs("axes")
+        .into_iter()
+        .map(|(tag, value)| format!("{tag}={value}"))
+        .collect();
+    if !axes.is_empty() {
+        table["font_variations"] = toml_edit::value(axes);
     }
 }
 
@@ -899,7 +906,7 @@ enum Mapped {
 }
 
 /// A command (`"paste"` or `{"action": "splitPane", "split": "right"}`) as a pytty action.
-fn mapped(command: &Json, profiles: &[&Object]) -> Mapped {
+fn mapped(command: &Json, profiles: &[&str]) -> Mapped {
     let (action, args) = match command {
         Json::Null => return Mapped::Unbind,
         Json::String(action) => (action.as_str(), Object::new()),
@@ -931,7 +938,7 @@ fn mapped(command: &Json, profiles: &[&Object]) -> Mapped {
         "newTab" if args.contains_key("profile") || index.is_some() => {
             let which = arg("profile").map(str::to_owned).or_else(|| {
                 let i = usize::try_from(index?).ok()?;
-                profiles.get(i).map(|p| name(p).to_owned())
+                profiles.get(i).map(|&name| name.to_owned())
             });
             return Mapped::Skip(format!(
                 "new tabs with a chosen profile ({}) are not supported",

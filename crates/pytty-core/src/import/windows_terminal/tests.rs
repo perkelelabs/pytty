@@ -1,7 +1,8 @@
 use std::path::{Path, PathBuf};
 
 use super::*;
-use crate::config::Config;
+use crate::config::{Config, CursorStyleName, ImageFitName};
+use crate::import::testing::{GENERAL, assert_general_settings_stay};
 
 /// Synthetic settings (no real user data): three profiles and a hidden one, a custom
 /// scheme, 1.21-style actions with ids and old-style bindings.
@@ -57,15 +58,28 @@ fn imports_profiles_schemes_and_settings() {
         )
     );
     assert_eq!(ps.cwd.as_deref(), Some(r"~\src"));
-    assert_eq!(ps.font_family, None, "profiles.defaults is the top level");
-    assert_eq!(ps.dark_theme, None);
+    // The font and the scheme of profiles.defaults are in each profile.
+    assert_eq!(ps.font_family.as_deref(), Some("Cascadia Code"));
+    assert_eq!(ps.font_size, Some(11.0));
+    assert_eq!(ps.font_features, Some(vec!["-liga".into(), "ss01".into()]));
+    assert_eq!(ps.dark_theme.as_deref(), Some("wt-tango-dark"));
+    assert_eq!(ps.light_theme.as_deref(), Some("wt-tango-dark"));
+    assert_eq!(ps.cursor_style, Some(CursorStyleName::Block));
+    assert_eq!(ps.background_image, None);
 
     let ubuntu = &config.profiles["Ubuntu"];
     assert_eq!(
         ubuntu.command.as_deref(),
         Some(&["wsl.exe".to_owned(), "-d".to_owned(), "Ubuntu".to_owned()][..])
     );
-    assert_eq!(ubuntu.font_size, Some(12.5));
+    assert_eq!(ubuntu.font_size, Some(12.5), "its own size wins");
+    assert_eq!(ubuntu.font_family.as_deref(), Some("Cascadia Code"));
+    let image = ubuntu.background_image.as_deref().unwrap();
+    assert!(
+        Path::new(image).ends_with("windows-terminal/ubuntu.png"),
+        "ms-appdata:///Local is next to settings.json: {image}"
+    );
+    assert_eq!(ubuntu.background_fit, Some(ImageFitName::Contain));
     assert_eq!(ubuntu.dark_theme.as_deref(), Some("wt-one-half-dark"));
     assert_eq!(ubuntu.light_theme.as_deref(), Some("wt-one-half-light"));
 
@@ -86,6 +100,7 @@ fn imports_profiles_schemes_and_settings() {
         prod.colors.as_ref().unwrap().background.as_deref(),
         Some("#200000")
     );
+    assert_eq!(prod.cursor_style, Some(CursorStyleName::Bar));
     assert_eq!(prod.env["TERM_PROGRAM"], "pytty");
     assert_eq!(
         prod.env["WORK"], r"%NOT_SET_ANYWHERE%\x",
@@ -115,37 +130,9 @@ fn imports_profiles_schemes_and_settings() {
     assert_eq!(red.colors.palette.len(), 16);
     assert_eq!(red.colors.palette[13], "#ff55ff");
 
-    // profiles.defaults as the top level.
-    assert_eq!(config.font.family.as_deref(), Some("Cascadia Code"));
-    assert_eq!(config.font.size, 11.0);
-    assert_eq!(config.theme.dark, "wt-tango-dark");
-    assert_eq!(config.theme.light, "wt-tango-dark");
-
-    // Global settings from the default profile (Ubuntu, with the defaults) and the root.
+    assert_general_settings_stay(&plan);
     let text = std::fs::read_to_string(&config_path).unwrap();
     let doc: toml_edit::DocumentMut = text.parse().unwrap();
-    assert_eq!(doc["terminal"]["cursor_style"].as_str(), Some("block"));
-    assert_eq!(doc["window"]["opacity"].as_float(), Some(0.9));
-    assert_eq!(doc["window"]["blur"].as_bool(), Some(true));
-    assert_eq!(doc["window"]["padding"].as_integer(), Some(8));
-    assert_eq!(doc["window"]["columns"].as_integer(), Some(140));
-    assert_eq!(doc["window"]["rows"].as_integer(), Some(40));
-    assert_eq!(doc["notifications"]["bell"].as_str(), Some("visual"));
-    assert_eq!(doc["clipboard"]["copy_on_select"].as_bool(), Some(true));
-    let image = doc["background"]["image"].as_str().unwrap();
-    assert!(
-        Path::new(image).ends_with("windows-terminal/ubuntu.png"),
-        "ms-appdata:///Local is next to settings.json: {image}"
-    );
-    assert_eq!(doc["background"]["fit"].as_str(), Some("contain"));
-    assert_eq!(doc["theme"]["appearance"].as_str(), Some("dark"));
-    let features: Vec<&str> = doc["font"]["features"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|v| v.as_str())
-        .collect();
-    assert_eq!(features, ["-liga", "ss01"], "in tag order");
 
     // The quake window.
     assert_eq!(doc["hotkey"]["shortcut"].as_str(), Some("super+grave"));
@@ -201,12 +188,29 @@ fn imports_profiles_schemes_and_settings() {
             .unwrap()
             .contains("%NOT_SET_ANYWHERE%")
     );
-    assert!(
-        skipped(&plan, "cursorShape")
-            .unwrap()
-            .contains("default profile"),
-        "Prod SSH's bar cursor differs from the default profile's"
-    );
+    // What pytty has only for all profiles, with the page to set it on.
+    for (setting, value) in [
+        ("opacity", "\"Opacity\" to 0.9 in Settings > Window"),
+        (
+            "useAcrylic",
+            "\"Blur background\" to on in Settings > Window",
+        ),
+        ("padding", "\"Padding\" to 8 in Settings > Window"),
+        ("initialCols", "\"Columns\" to 140 in Settings > Window"),
+        ("initialRows", "\"Rows\" to 40 in Settings > Window"),
+    ] {
+        let reasons: Vec<&str> = plan
+            .skipped
+            .iter()
+            .filter(|s| s.setting == setting)
+            .map(|s| s.reason.as_str())
+            .collect();
+        assert_eq!(reasons.len(), 1, "{setting}: {reasons:?}");
+        assert!(reasons[0].contains(value), "{setting}: {reasons:?}");
+    }
+    for setting in ["theme", "copyOnSelect"] {
+        assert!(skipped(&plan, setting).is_none(), "{setting}: the default");
+    }
 }
 
 #[test]
@@ -225,6 +229,7 @@ fn dry_run_writes_nothing_and_keeps_the_users_file() {
         plan.diff()
     );
     assert!(plan.diff().contains("wt-pytty-red.toml (new colour scheme"));
+    assert_general_settings_stay(&plan);
     assert!(plan.new_text.starts_with("# my settings\n"));
     assert_eq!(
         skipped(&plan, "profile").as_deref(),
@@ -263,7 +268,9 @@ fn reads_old_and_odd_settings_files() {
         doc["profiles"]["cmd"]["font_family"].as_str(),
         Some("Consolas")
     );
-    assert_eq!(doc["window"]["opacity"].as_float(), Some(0.75));
+    assert_general_settings_stay(&plan);
+    let opacity = skipped(&plan, "opacity").unwrap();
+    assert!(opacity.contains("to 0.75"), "{opacity}");
     assert_eq!(doc["hotkey"]["shortcut"].as_str(), Some("ctrl+grave"));
     assert_eq!(doc["hotkey"]["animation_ms"].as_integer(), Some(200));
 
@@ -400,4 +407,133 @@ fn send_input_maps_escape_and_text_bindings() {
 
     let empty = serde_json::json!({ "action": "sendInput", "input": "" });
     assert!(matches!(mapped(&empty, &[]), Mapped::Skip(_)));
+}
+
+/// Plans the import of `settings` into a file with the text `config`.
+fn plan_of(name: &str, settings: &str, config: Option<&str>) -> ImportPlan {
+    let dir = temp_dir(name);
+    let path = dir.join("settings.json");
+    std::fs::write(&path, settings).unwrap();
+    let config_path = dir.join("config.toml");
+    if let Some(text) = config {
+        std::fs::write(&config_path, text).unwrap();
+    }
+    let sources = Sources {
+        settings: Some(path),
+    };
+    let plan = plan_with_env(&sources, &config_path, &env).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    plan
+}
+
+/// The goal: "Default" is the same before and after an import.
+#[test]
+fn the_general_settings_stay() {
+    for (name, text) in [
+        ("stay-empty", None),
+        ("stay-blank", Some("")),
+        ("stay-general", Some(GENERAL)),
+    ] {
+        let dir = temp_dir(name);
+        let config_path = dir.join("config.toml");
+        if let Some(text) = text {
+            std::fs::write(&config_path, text).unwrap();
+        }
+        let plan = plan_with_env(&fixture(), &config_path, &env).unwrap();
+        assert_general_settings_stay(&plan);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// Each setting of `profiles.defaults` that a profile of pytty can have.
+#[test]
+fn the_defaults_go_to_each_profile_and_its_own_settings_win() {
+    let plan = plan_of(
+        "defaults",
+        r##"{"profiles": {
+            "defaults": {
+                "commandline": "cmd.exe /k hi", "startingDirectory": "C:\\all",
+                "environment": {"ALL": "1"}, "foreground": "#111111",
+                "font": {"face": "Consolas", "weight": "light", "axes": {"wdth": 90}},
+                "cursorShape": "vintage", "closeOnExit": "never", "intenseTextStyle": "bright",
+                "backgroundImage": "C:\\all.png", "backgroundImageOpacity": 0.3, "padding": 8
+            },
+            "list": [
+                {"name": "plain"},
+                {"name": "own", "commandline": "pwsh.exe", "fontFace": "Hack", "fontWeight": 600,
+                 "cursorShape": "bar", "closeOnExit": true, "intenseTextStyle": "bold",
+                 "backgroundImageOpacity": 0.6, "padding": 12},
+                {"name": "Debian", "source": "Windows.Terminal.Wsl"}
+            ]}}"##,
+        None,
+    );
+    assert_general_settings_stay(&plan);
+    let config = Config::from_toml(&plan.new_text).unwrap();
+    let command = |name: &str| config.profiles[name].command.clone().unwrap().join(" ");
+
+    let plain = &config.profiles["plain"];
+    assert_eq!(command("plain"), "cmd.exe /k hi");
+    assert_eq!(plain.cwd.as_deref(), Some(r"C:\all"));
+    assert_eq!(plain.env["ALL"], "1");
+    let colors = plain.colors.as_ref().unwrap();
+    assert_eq!(colors.foreground.as_deref(), Some("#111111"));
+    assert_eq!(plain.font_family.as_deref(), Some("Consolas"));
+    assert_eq!(plain.font_weight, Some(300));
+    assert_eq!(plain.font_variations, Some(vec!["wdth=90".into()]));
+    assert_eq!(plain.cursor_style, Some(CursorStyleName::Underline));
+    assert_eq!(plain.close_on_exit, Some(false));
+    assert_eq!(plain.bold_is_bright, Some(true));
+    assert_eq!(plain.background_image.as_deref(), Some(r"C:\all.png"));
+    assert_eq!(plain.background_opacity, Some(0.3));
+
+    let own = &config.profiles["own"];
+    assert_eq!(command("own"), "pwsh.exe");
+    assert_eq!(own.font_family.as_deref(), Some("Hack"), "the old form");
+    assert_eq!(own.font_weight, Some(600));
+    assert_eq!(own.cursor_style, Some(CursorStyleName::Bar));
+    assert_eq!(own.close_on_exit, Some(true));
+    assert_eq!(own.bold_is_bright, Some(false));
+    assert_eq!(own.background_image.as_deref(), Some(r"C:\all.png"));
+    assert_eq!(own.background_opacity, Some(0.6));
+
+    assert_eq!(
+        command("Debian"),
+        "wsl.exe -d Debian",
+        "the generated program wins over the one of the defaults"
+    );
+    let padding: Vec<Option<&str>> = plan
+        .skipped
+        .iter()
+        .filter(|s| s.setting == "padding")
+        .map(|s| s.profile.as_deref())
+        .collect();
+    assert_eq!(padding, [Some(DEFAULTS), Some("own")]);
+}
+
+/// The name in pytty changes, the name of the Linux distribution does not.
+#[test]
+fn a_profile_with_the_name_of_the_built_in_one_gets_another_name() {
+    let settings = r#"{"defaultProfile": "Default", "profiles": {"list": [
+        {"name": "cmd", "commandline": "cmd.exe"},
+        {"name": "Default", "source": "Windows.Terminal.Wsl"}]}}"#;
+    let plan = plan_of("reserved", settings, None);
+    assert_eq!(plan.profiles, ["cmd", "Windows Terminal Default"]);
+    let config = Config::from_toml(&plan.new_text).unwrap();
+    assert_eq!(config.built_in_profile(), "Default");
+    assert_eq!(
+        config.default_profile.as_deref(),
+        Some("Windows Terminal Default")
+    );
+    let command = config.profiles["Windows Terminal Default"].command.as_ref();
+    assert_eq!(command.unwrap().join(" "), "wsl.exe -d Default");
+
+    // The user selected Default in pytty: it stays.
+    let plan = plan_of(
+        "selected",
+        settings,
+        Some("default_profile = \"Default\"\n"),
+    );
+    let config = Config::from_toml(&plan.new_text).unwrap();
+    assert_eq!(config.default_profile.as_deref(), Some("Default"));
+    assert!(skipped(&plan, "default profile").is_some());
 }

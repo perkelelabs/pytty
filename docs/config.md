@@ -476,6 +476,14 @@ triggers that run only in it. A profile name can be any text without a control c
 or a space at the start or end, and two profiles cannot have names that differ only in
 case. A name that is not a bare TOML key is quoted: `[profiles."My Work"]`.
 
+The settings outside `[profiles]` are a profile too. Its name is `Default`, and it has no
+table. `default_profile`, `hotkey.profile` and the `profile` of a trigger can name it: with
+`hotkey.profile = "Default"` the hotkey window uses the general settings also when
+`default_profile` names another profile. A new profile cannot have the name `Default` or
+`PyTTY Default`, in any case. When the file already has a table `[profiles.Default]`, which
+an import from iTerm2 of an earlier version can make, the table keeps its name and the
+built-in profile is `PyTTY Default`. An import does not change the general settings.
+
 ```toml
 [profiles.work]
 command = ["/bin/bash", "-l"]      # instead of terminal.command
@@ -486,15 +494,33 @@ light_theme = "nord-light"         # instead of theme.light
 colors = { background = "#101820" } # over all other colours
 font_family = "Iosevka"
 font_size = 14.0                    # scaled by the zoom of the pane
+font_weight = 500                   # instead of font.weight
+font_bold_weight = 800              # instead of font.bold_weight
+ligatures = false                   # instead of font.ligatures
+font_features = ["ss01"]            # instead of font.features
+font_variations = ["wdth=87.5"]     # instead of font.variations
+line_height = 1.1                   # instead of font.line_height
+cell_width = 1.0                    # instead of font.cell_width
 badge = "WORK"                      # large translucent label in the pane
+background_image = "~/work.png"     # instead of background.image
+background_opacity = 0.3            # instead of background.opacity
+background_fit = "contain"          # instead of background.fit
+cursor_style = "bar"                # instead of terminal.cursor_style
+cursor_blink = true                 # instead of terminal.cursor_blink
+bold_is_bright = true               # instead of terminal.bold_is_bright
 timestamps = true                   # instead of terminal.timestamps
+option_as_alt = "left"              # instead of terminal.option_as_alt (macOS)
+close_on_exit = false               # instead of terminal.close_on_exit
 when = [{ host = "*.corp.example.com" }, { cwd = "~/work/**", command = "*vim" }]
 ```
 
 `when` switches panes to the profile automatically while a rule matches and back when none
 does: every field set in a rule must match (`host`, `user`, `cwd`, `command`; globs). The
-profile's colours, schemes, font, badge, timestamps, and per-profile keybindings then apply
-to the pane. Details in [scripting.md](scripting.md#automatic-profile-switching).
+profile's colours, schemes, font, badge, background image, timestamps, bold colours, closing
+on exit and per-profile keybindings then apply to the pane. The command, the directory, the
+environment, the cursor and Option as Alt apply only to a pane that starts with the profile,
+and a change of them in the file applies to new panes. Details in
+[scripting.md](scripting.md#automatic-profile-switching).
 
 `[profiles.<name>.keybindings]` overrides or unbinds send-to-terminal keybindings for panes
 using that profile (single chords only; `send_escape:`, `send_text:`, `send_hex:` with
@@ -597,22 +623,26 @@ its stderr. If it ended programs before that, it can print the answer with `back
 keeping your comments; `--dry-run` prints the diff instead, `--plist`, `--dynamic-profiles`
 and `--config` pick other files. iTerm2's files are only read.
 
-- Every profile becomes `[profiles.<name>]`: font family and size, command, working directory,
-  badge and automatic profile switching rules (`when`); the default profile becomes
-  `default_profile`.
-- `[theme]` is set to `pytty-dark` and `pytty-light`.
-- From the default profile: cursor, Option-as-Alt, transparency and blur, window size,
-  ligatures and spacing, bell, closing on exit; its smart selection rules that open a URL or
-  file become `[[links.rules]]`.
+- Every profile becomes `[profiles.<name>]`: font family and size, ligatures and spacing,
+  cursor, Option-as-Alt, closing on exit, command, working directory, badge and automatic
+  profile switching rules (`when`). A profile with the name `Default` becomes
+  `[profiles."iTerm2 Default"]`, because `Default` is the built-in profile.
+- The default profile becomes `default_profile`, when this file does not have it yet.
+- The general settings do not change. Transparency and blur, window size, bell, copy on
+  select, confirm quit and the undo time are for all profiles in pytty: the list at the end
+  names the value and the page of the settings window to set it on.
+- The smart selection rules of the default profile that open a URL or file become
+  `[[links.rules]]`.
 - Triggers (highlight, notification, send text, mark) become `[[triggers]]`, scoped to their
   profile.
 - `GlobalKeyMap` entries that send escape sequences, text, or hex bytes (or ignore a pytty
   default) become `[keybindings]`, and each profile's `Keyboard Map` becomes
   `[profiles.<name>.keybindings]` (dropping profile entries shadowed by `GlobalKeyMap`).
-- The hotkey window profile becomes `[hotkey]`; copy on select and confirm quit carry over.
+- The hotkey window profile becomes `[hotkey]`.
 
-Everything else is listed at the end, with the reason. Fonts are stored by PostScript name
-in iTerm2; check the guessed family names the report mentions.
+Key bindings, the hotkey window, link rules and the triggers of the default profile apply to
+all profiles of pytty. Everything else is listed at the end, with the reason. Fonts are stored
+by PostScript name in iTerm2; check the guessed family names the report mentions.
 
 ## Importing from Windows Terminal
 
@@ -623,23 +653,26 @@ and Canary) or an unpackaged install (`%LOCALAPPDATA%\Microsoft\Windows Terminal
 `--settings` picks another file, `--dry-run` prints the diff, `--config` picks the pytty
 file. `settings.json` is only read.
 
-- `profiles.defaults` becomes the top level (`[font]`, `[theme]`, `[colors]`, `[terminal]`
-  command, directory and environment); every visible profile becomes `[profiles.<name>]`
-  with what it sets itself: command line, starting directory (`%USERPROFILE%` as `~`, other
-  `%VARIABLES%` expanded), environment, font face and size, colour scheme (light and dark
-  pairs too) and colour overrides. Schemes are written to `themes/wt-<name>.toml`, the
-  built-in ones (Campbell, One Half Dark...) included. WSL and PowerShell profiles that
-  Windows Terminal generates get `wsl.exe -d <name>` and `pwsh.exe`.
-- From the default profile: cursor shape, opacity and acrylic (`window.blur`), padding,
-  closing on exit, bell, bright bold text, font weight, features and axes, background image.
+- Every visible profile becomes `[profiles.<name>]` with what it sets and what it gets from
+  `profiles.defaults`; its own settings win. These are the command line, starting directory
+  (`%USERPROFILE%` as `~`, other `%VARIABLES%` expanded), environment, font face, size,
+  weight, features and axes, colour scheme (light and dark pairs too), colour overrides,
+  cursor shape, bright bold text, background image and closing on exit. Schemes are written to
+  `themes/wt-<name>.toml`, the built-in ones (Campbell, One Half Dark...) included. WSL and
+  PowerShell profiles that Windows Terminal generates get `wsl.exe -d <name>` and `pwsh.exe`.
+- A profile with the name `Default` becomes `[profiles."Windows Terminal Default"]`, because
+  `Default` is the built-in profile.
+- The default profile becomes `default_profile`, when this file does not have it yet.
+- The general settings do not change. Opacity and acrylic, padding, bell, window size, copy on
+  select, confirm close and the light/dark theme are for all profiles in pytty: the list at the
+  end names the value and the page of the settings window to set it on.
 - Key bindings (`actions` and `keybindings`, also the 1.21 form with ids) whose command
   pytty has — including `sendInput` — become `[keybindings]`, unbound keys `"unbind"`.
 - The quake window (`quakeMode` or `globalSummon` of `_quake`) becomes `[hotkey]`: its key,
   at the top, half the screen, its dropdown duration, monitor and desktop.
-- Window size, copy on select, confirm close and the light/dark theme carry over.
 
-Everything else is listed at the end, with the reason. Only what `settings.json` says is
-imported: a scheme or quake key you never set stays pytty's default.
+Key bindings and the hotkey window apply to all profiles of pytty. Everything else is listed at
+the end, with the reason. Only what `settings.json` says is imported: a scheme or quake key you never set stays pytty's default.
 
 ## Keybindings
 

@@ -16,7 +16,7 @@ use crate::workspace::Workspace;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PaletteKind {
     Action,
-    /// Opens a new tab with the profile.
+    /// Opens a new tab or a new window with the profile.
     Profile,
     /// Switches to an open tab.
     Tab,
@@ -30,7 +30,8 @@ pub enum PaletteKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PaletteItem {
     /// Pass to [`Workspace::run_palette_item`]: `action:<id>`, `tab:<id>`,
-    /// `pane:<id>`, `profile:<name>` or `scheme:<name>`.
+    /// `pane:<id>`, `profile:<name>` (a tab), `profile-window:<name>` (a window) or
+    /// `scheme:<name>`.
     pub id: String,
     pub title: String,
     pub subtitle: String,
@@ -109,11 +110,15 @@ impl Workspace {
                 self.select_tab(window, tab);
                 Ok(self.activate_pane(pane))
             }
-            "profile" => {
-                if !self.config().profiles.contains_key(rest) {
+            "profile" | "profile-window" => {
+                if !self.config().has_profile(rest) {
                     return Err(unknown());
                 }
-                Ok(self.open_with_profile(Action::NewTab, target, rest)?)
+                let action = match kind {
+                    "profile" => Action::NewTab,
+                    _ => Action::NewWindow,
+                };
+                Ok(self.open_with_profile(action, target, rest)?)
             }
             "scheme" => {
                 let themes = self.config_path().map(crate::config::Config::themes_dir);
@@ -261,13 +266,19 @@ impl Workspace {
                 }
             }
         }
-        for name in self.config().profiles.keys() {
-            items.push(item(
-                format!("profile:{name}"),
-                name.clone(),
-                "Profile".into(),
-                PaletteKind::Profile,
-            ));
+        // With the words of the menus, so that a search for them finds the rows too.
+        for name in self.config().profile_names() {
+            for (kind, title) in [
+                ("profile", "New Tab with Profile"),
+                ("profile-window", "New Window with Profile"),
+            ] {
+                items.push(item(
+                    format!("{kind}:{name}"),
+                    format!("{title}: {name}"),
+                    "Profile".into(),
+                    PaletteKind::Profile,
+                ));
+            }
         }
         let themes = self.config_path().map(crate::config::Config::themes_dir);
         let theme = &self.config().theme;
@@ -677,6 +688,52 @@ mod tests {
         let found = ws.palette_items("solar light");
         assert_eq!(found[0].id, "scheme:solarized-light");
         assert!(ws.palette_items("zzzzqqq").is_empty());
+    }
+
+    /// Two rows for each profile, the built-in one first. They do not hide the actions.
+    #[cfg(unix)]
+    #[test]
+    fn opens_a_tab_or_a_window_with_each_profile() {
+        let mut ws = workspace("default_profile = \"work\"\n[profiles.work]\n");
+        let window = ws.open_window(None).unwrap();
+        let rows: Vec<(String, String)> = ws
+            .palette_items("")
+            .into_iter()
+            .filter(|i| i.kind == PaletteKind::Profile)
+            .map(|i| (i.id, i.title))
+            .collect();
+        let row = |id: &str, title: &str| (id.to_owned(), title.to_owned());
+        assert_eq!(
+            rows,
+            [
+                row("profile:Default", "New Tab with Profile: Default"),
+                row("profile-window:Default", "New Window with Profile: Default"),
+                row("profile:work", "New Tab with Profile: work"),
+                row("profile-window:work", "New Window with Profile: work"),
+            ]
+        );
+
+        let first = |query: &str| ws.palette_items(query)[0].id.clone();
+        assert_eq!(first("new tab"), "action:new_tab");
+        assert_eq!(first("new window"), "action:new_window");
+        assert_eq!(first("new tab with profile"), "profile:Default");
+        assert_eq!(first("new window with profile"), "profile-window:Default");
+        assert_eq!(first("work"), "profile:work");
+        assert_eq!(first("window work"), "profile-window:work");
+
+        assert!(ws.run_palette_item("profile:Default").unwrap());
+        assert_eq!(ws.snapshot(window).unwrap().tabs.len(), 2);
+        let pane = ws.focused_pane(window).unwrap();
+        assert_eq!(ws.pane_profile(pane), Some("Default"));
+        assert!(ws.run_palette_item("profile-window:work").unwrap());
+        let windows = ws.windows();
+        assert_eq!(windows.len(), 2);
+        let pane = ws.focused_pane(windows[1]).unwrap();
+        assert_eq!(ws.pane_profile(pane), Some("work"));
+        assert!(matches!(
+            ws.run_palette_item("profile-window:nope"),
+            Err(PaletteError::Unknown(_))
+        ));
     }
 
     /// An action with only a key sequence shows the sequence; with no prefix it shows none.

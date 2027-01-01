@@ -414,6 +414,8 @@ impl ListLabels {
         let item = match key {
             "terminal.command" => return Self::COMMAND,
             _ if is_profile_command => return Self::COMMAND,
+            _ if key.starts_with("profiles.") && key.ends_with(".font_features") => "Feature",
+            _ if key.starts_with("profiles.") && key.ends_with(".font_variations") => "Variation",
             "font.fallback" => "Family",
             "font.features" | "shell_integration.features" => "Feature",
             "font.files" => "File",
