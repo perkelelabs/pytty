@@ -4,13 +4,13 @@ use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, WPARAM};
 use windows::Win32::UI::Controls::{
     TASKDIALOG_BUTTON, TASKDIALOG_NOTIFICATIONS, TASKDIALOGCONFIG, TASKDIALOGCONFIG_0,
     TD_ERROR_ICON, TD_INFORMATION_ICON, TD_WARNING_ICON, TDCBF_CANCEL_BUTTON, TDCBF_OK_BUTTON,
-    TDF_ALLOW_DIALOG_CANCELLATION, TDF_ENABLE_HYPERLINKS, TDF_POSITION_RELATIVE_TO_WINDOW,
-    TDN_HYPERLINK_CLICKED, TaskDialogIndirect,
+    TDF_ALLOW_DIALOG_CANCELLATION, TDF_CALLBACK_TIMER, TDF_ENABLE_HYPERLINKS,
+    TDF_POSITION_RELATIVE_TO_WINDOW, TDN_HYPERLINK_CLICKED, TDN_TIMER, TaskDialogIndirect,
 };
-use windows::Win32::UI::WindowsAndMessaging::IDCANCEL;
+use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IDCANCEL, SetForegroundWindow};
 use windows::core::{HRESULT, PCWSTR};
 
-use super::util::{log, pcwstr, wide};
+use super::util::{log, no_activate, pcwstr, wide};
 
 const ID_CLOSE: i32 = 100;
 const ID_IMPORT: i32 = 101;
@@ -29,6 +29,15 @@ fn show(mut config: TASKDIALOGCONFIG) -> Option<i32> {
     // By value: TASKDIALOGCONFIG is packed, `|=` would borrow the field unaligned.
     let flags = config.dwFlags;
     config.dwFlags = flags | TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW;
+    let callback = config.pfCallback;
+    if no_activate() && callback.is_none() {
+        // Windows gives the focus to a new dialog: the callback gives it back at once.
+        let flags = config.dwFlags;
+        config.dwFlags = flags | TDF_CALLBACK_TIMER;
+        config.pfCallback = Some(give_focus_back);
+        // SAFETY: plain query.
+        config.lpCallbackData = unsafe { GetForegroundWindow() }.0 as isize;
+    }
     let mut pressed = 0;
     // SAFETY: modal dialog; the caller's strings and buttons and `title` outlive the call.
     match unsafe { TaskDialogIndirect(&config, Some(&mut pressed), None, None) } {
@@ -38,6 +47,24 @@ fn show(mut config: TASKDIALOGCONFIG) -> Option<i32> {
             None
         }
     }
+}
+
+/// The task dialog callback of a debug script that must not take the focus. `data`: the window
+/// that had it.
+unsafe extern "system" fn give_focus_back(
+    hwnd: HWND,
+    msg: TASKDIALOG_NOTIFICATIONS,
+    _wparam: WPARAM,
+    _lparam: LPARAM,
+    data: isize,
+) -> HRESULT {
+    // SAFETY: plain calls with a window handle; one that is gone gives an error.
+    unsafe {
+        if msg == TDN_TIMER && GetForegroundWindow() == hwnd {
+            let _ = SetForegroundWindow(HWND(data as _));
+        }
+    }
+    HRESULT(0)
 }
 
 /// "Delete “<name>”?" with what else the delete changes (`ProfileUses::delete_text`). True

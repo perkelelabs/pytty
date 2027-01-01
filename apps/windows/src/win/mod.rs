@@ -20,6 +20,7 @@ mod name_dialog;
 mod notify;
 mod paint;
 mod palette;
+mod relaunch;
 mod render;
 mod send_dialog;
 mod settings;

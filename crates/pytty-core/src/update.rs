@@ -3,14 +3,12 @@
 //!
 //! 1. A sign that the installed files changed, stable for [`SETTLE`]: a package replaces a
 //!    file by a rename, so the app executable or the daemon gets another device and inode
-//!    than at the start; Flatpak writes `/app/.updated` into the old deployment. The sign is
-//!    cheap, and a thread looks for it each [`INTERVAL`].
+//!    than at the start (on Windows another file index, because pytty-setup renames the whole
+//!    install folder, ADR 0045); Flatpak writes `/app/.updated` into the old deployment. The
+//!    sign is cheap, and a thread looks for it each [`INTERVAL`].
 //! 2. The `build-info` of the installed build (docs/building.md#version), read from the
 //!    package, or on the host for a Flatpak.
 //! 3. The rule of [`notice_due`]: a newer release, or any change of a development build.
-//!
-//! Windows has no sign yet. Setup can replace pytty while it runs (`--replace-running`), but
-//! [`FileId::of`] gives nothing there.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -87,7 +85,8 @@ fn is_changed_tree_of(describe: &str, release: &semver::Version) -> bool {
         .is_some_and(|commit| !commit.is_empty() && commit.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
-/// The identity of a file: device, inode, size and change time. A package manager replaces
+/// The identity of a file: device, inode, size and change time. On Windows: the serial number
+/// of the volume, the file index, the size and the last write time. A package manager replaces
 /// a file by a rename, so the file of a new build has another one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct FileId {
@@ -110,7 +109,43 @@ impl FileId {
         })
     }
 
-    #[cfg(not(unix))]
+    /// The file is open only for the query, and with full sharing. Setup renames the install
+    /// folder, and Windows refuses this while a file in the folder is open: setup then tries
+    /// again for some seconds.
+    #[cfg(windows)]
+    pub(crate) fn of(path: &Path) -> Option<Self> {
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::Storage::FileSystem::{
+            BY_HANDLE_FILE_INFORMATION, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
+            FILE_SHARE_WRITE, GetFileInformationByHandle,
+        };
+        let file = std::fs::OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES.0)
+            .share_mode((FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE).0)
+            .open(path)
+            .ok()?;
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: the handle is open, and `info` is a valid place for the answer.
+        unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) }.ok()?;
+        drop(file);
+        let join = |high: u32, low: u32| u64::from(high) << 32 | u64::from(low);
+        // In units of 100 ns.
+        let written = info.ftLastWriteTime;
+        let written = join(written.dwHighDateTime, written.dwLowDateTime);
+        Some(Self {
+            device: u64::from(info.dwVolumeSerialNumber),
+            inode: join(info.nFileIndexHigh, info.nFileIndexLow),
+            size: join(info.nFileSizeHigh, info.nFileSizeLow),
+            changed: (
+                (written / 10_000_000).cast_signed(),
+                (written % 10_000_000 * 100).cast_signed(),
+            ),
+        })
+    }
+
+    #[cfg(not(any(unix, windows)))]
     pub(crate) fn of(_path: &Path) -> Option<Self> {
         None
     }
@@ -155,11 +190,9 @@ pub struct Watch {
 }
 
 impl Watch {
-    /// The watch for the running app, with the daemon at `daemon`. `None` on Windows.
+    /// The watch for the running app, with the daemon at `daemon`. `None` when the system does
+    /// not give the path of the app.
     pub fn for_this_app(daemon: Option<&Path>) -> Option<Self> {
-        if cfg!(windows) {
-            return None;
-        }
         #[cfg(target_os = "linux")]
         if Path::new("/.flatpak-info").exists() {
             let files = pytty_pty::flatpak::installed_files_on_host();
@@ -171,8 +204,12 @@ impl Watch {
                 info: InfoSource::Host(info.unwrap_or_default()),
             });
         }
+        // On Windows this is the path of the start, also when setup renamed the folder of this
+        // process later: there the new build is.
         let exe = std::env::current_exe().ok()?;
-        let resources = if cfg!(target_os = "macos") {
+        let resources = if cfg!(windows) {
+            "build-info"
+        } else if cfg!(target_os = "macos") {
             "../Resources/build-info"
         } else {
             "../share/pytty/build-info"
@@ -228,6 +265,9 @@ fn read_on_host(_path: &Path) -> Option<String> {
 enum Sign {
     /// The files are those of the start.
     None,
+    /// A file of the start is gone, and no file is new: an uninstall, or setup is between its
+    /// two renames.
+    Gone,
     /// They changed: look again when they were the same for [`SETTLE`].
     Settling,
     /// They changed and stay the same: these are their identities.
@@ -256,14 +296,16 @@ impl Detector {
     /// Step 1 at `now`: a change is stable when it stayed the same for `settle`.
     fn sign(&mut self, now: Instant, settle: Duration) -> Sign {
         let state = self.watch.state();
-        // A file that is gone (an uninstall) is no sign; a marker that appeared is.
+        // A file that is gone is no new build; a marker that appeared is one.
         let changed = state.iter().zip(&self.start).any(|(now, start)| match now {
             Some(now) => start.is_none_or(|start| !now.same_file(start)),
             None => false,
         });
         if !changed {
             self.seen = None;
-            return Sign::None;
+            let gone =
+                (state.iter().zip(&self.start)).any(|(now, start)| *now != *start && now.is_none());
+            return if gone { Sign::Gone } else { Sign::None };
         }
         match &self.seen {
             Some((at, seen)) if *seen == state && now.duration_since(*at) >= settle => {
@@ -418,7 +460,7 @@ impl Updates {
             return false;
         };
         let before = self.shown();
-        self.installed = Some(found);
+        self.installed = found;
         self.shown() != before
     }
 
@@ -442,7 +484,9 @@ impl Updates {
             log::info!("the installed build changes now: the relaunch waits for it");
             self.installed = None;
             if let Some(watcher) = &self.watcher {
-                watcher.wake(false);
+                // Also the build that it reported last can come back: setup puts it back after
+                // a failure.
+                watcher.look_again();
             }
         }
         stay
@@ -499,10 +543,13 @@ impl Updates {
 /// What the thread shares with the workspace.
 #[derive(Default)]
 struct Shared {
-    /// What the last check found, until the workspace takes it.
-    found: Option<Installed>,
+    /// What the last check found, until the workspace takes it. `Some(None)`: the files of the
+    /// start are back.
+    found: Option<Option<Installed>>,
     /// Look at once (`true`: without the wait for a stable sign).
     wake: Option<bool>,
+    /// Report the installed build again, also when it is the one of the last report.
+    report_again: bool,
     stop: bool,
 }
 
@@ -530,12 +577,23 @@ impl Watcher {
                     if shared.stop {
                         return;
                     }
+                    if std::mem::take(&mut shared.report_again) {
+                        last = None;
+                    }
                     shared.wake.take().unwrap_or(false)
                 };
                 let settle = if forced { Duration::ZERO } else { SETTLE };
                 wait = INTERVAL;
                 let state = match detector.sign(Instant::now(), settle) {
-                    Sign::None => continue,
+                    Sign::None => {
+                        // Setup put the running build back after a failure: nothing waits.
+                        if last.take().is_some() {
+                            theirs.0.lock().found = Some(None);
+                            notify();
+                        }
+                        continue;
+                    }
+                    Sign::Gone => continue,
                     Sign::Settling => {
                         wait = SETTLE;
                         continue;
@@ -554,7 +612,7 @@ impl Watcher {
                     continue;
                 }
                 last = Some((state, installed.clone()));
-                theirs.0.lock().found = Some(installed);
+                theirs.0.lock().found = Some(Some(installed));
                 notify();
             }
         };
@@ -573,7 +631,13 @@ impl Watcher {
         ready.notify_one();
     }
 
-    fn take(&self) -> Option<Installed> {
+    /// Look at once, and report the build also when it is the one of the last report.
+    fn look_again(&self) {
+        self.shared.0.lock().report_again = true;
+        self.wake(false);
+    }
+
+    fn take(&self) -> Option<Option<Installed>> {
         self.shared.0.lock().found.take()
     }
 }
@@ -715,7 +779,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(windows, ignore = "Windows has no watch")]
     fn the_sign_is_a_replaced_file_that_stays_the_same() {
         let dir = temp("sign");
         let (app, daemon) = (dir.join("pytty"), dir.join("pytty-ptyd"));
@@ -752,7 +815,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(windows, ignore = "Windows has no watch")]
     fn a_removed_file_is_no_sign_and_a_check_now_does_not_wait() {
         let dir = temp("removed");
         let app = dir.join("pytty");
@@ -768,7 +830,7 @@ mod tests {
         // new file.
         let _running = std::fs::File::open(&app).unwrap();
         std::fs::remove_file(&app).unwrap();
-        assert_eq!(detector.sign(Instant::now(), SETTLE), Sign::None);
+        assert_eq!(detector.sign(Instant::now(), SETTLE), Sign::Gone);
         replace(&app, "b");
         let Sign::Stable(state) = detector.sign(Instant::now(), Duration::ZERO) else {
             panic!("a check now does not wait");
@@ -780,7 +842,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(windows, ignore = "Windows has no watch")]
     fn the_flatpak_marker_is_a_sign() {
         let dir = temp("marker");
         let marker = dir.join(".updated");
@@ -800,8 +861,82 @@ mod tests {
     }
 
     #[test]
-    fn windows_has_no_watch() {
-        assert_eq!(Watch::for_this_app(None).is_none(), cfg!(windows));
+    fn the_watch_of_this_app_is_its_executable_and_its_build_info() {
+        let watch = Watch::for_this_app(None).unwrap();
+        let exe = std::env::current_exe().unwrap();
+        assert_eq!(watch.files, std::slice::from_ref(&exe));
+        assert!(watch.state()[0].is_some(), "the file has an identity");
+        let InfoSource::File(info) = watch.info else {
+            panic!("a file of this system");
+        };
+        assert!(info.ends_with("build-info"));
+        // In the Windows packages the file is next to pytty.exe.
+        assert_eq!(info.parent() == exe.parent(), cfg!(windows));
+    }
+
+    /// As `pytty-setup --replace-running` does it: the whole folder gets another name, then the
+    /// new one takes its place, and after a failure the old one comes back. The thread must not
+    /// take a moment without files for a new build, and its look must not stop a rename.
+    #[test]
+    fn the_rename_of_the_whole_folder_is_a_sign_and_its_undo_takes_the_notice_back() {
+        let dir = temp("folder");
+        let install = dir.join("pytty");
+        let fill = |folder: &Path, version: &str| {
+            std::fs::create_dir_all(folder).unwrap();
+            std::fs::write(folder.join("pytty.exe"), version).unwrap();
+            let info = format!("version = \"{version}\"\nbuild = \"1\"\n");
+            std::fs::write(folder.join("build-info"), info).unwrap();
+        };
+        fill(&install, "1.2.3");
+        let watch = Watch {
+            files: vec![install.join("pytty.exe")],
+            marker: None,
+            info: InfoSource::File(install.join("build-info")),
+        };
+        let (sender, notified) = std::sync::mpsc::channel();
+        let mut updates = Updates::default();
+        updates.start("1.2.3", watch, Some(dir.clone()), move || {
+            let _ = sender.send(());
+        });
+        let quiet = Duration::from_millis(300);
+        let soon = Duration::from_secs(10);
+
+        // Between the two renames.
+        std::fs::rename(&install, dir.join("old")).unwrap();
+        updates.check_now();
+        assert!(notified.recv_timeout(quiet).is_err(), "no file, no build");
+
+        fill(&dir.join("new"), "1.2.4");
+        std::fs::rename(dir.join("new"), &install).unwrap();
+        updates.check_now();
+        notified.recv_timeout(soon).unwrap();
+        assert!(updates.take_found());
+        let text = updates.notice(false).unwrap().text;
+        assert!(
+            text.starts_with("New version v1.2.4 is installed."),
+            "{text}"
+        );
+
+        // A second install is between its renames while the user selects the relaunch. It fails
+        // and puts 1.2.4 back: the notice of the same build comes again.
+        std::fs::rename(&install, dir.join("newer")).unwrap();
+        assert!(!updates.files_stay());
+        assert!(!updates.waits());
+        std::fs::rename(dir.join("newer"), &install).unwrap();
+        updates.check_now();
+        notified.recv_timeout(soon).unwrap();
+        assert!(updates.take_found());
+        assert!(updates.files_stay() && updates.notice(false).is_some());
+
+        // The running build comes back: nothing to relaunch any more.
+        std::fs::rename(&install, dir.join("failed")).unwrap();
+        std::fs::rename(dir.join("old"), &install).unwrap();
+        updates.check_now();
+        notified.recv_timeout(soon).unwrap();
+        assert!(updates.take_found());
+        assert!(!updates.waits() && updates.notice(false).is_none());
+        drop(updates);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn installed(version: &str, build: &str) -> Installed {
@@ -858,7 +993,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(windows, ignore = "Windows has no watch")]
     fn the_thread_reports_a_new_build_once() {
         let dir = temp("thread");
         let app = dir.join("pytty");

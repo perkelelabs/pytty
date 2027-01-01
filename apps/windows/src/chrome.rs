@@ -2,10 +2,12 @@
 //! Windows Terminal does it (tabs from the left, a new-tab button, free drag space, then
 //! a settings button and minimize / maximize / close at the right edge), and below it the config problem banner
 //! while the config has problems (`ProblemBanner`: the first problem, the button of its fix
-//! and a second button). Pure layout and hit testing; drawing is in `win::paint`, the Win32
-//! hit-test mapping in `win::frame`.
+//! and a second button), and then the row of a newer installed build (`UpdateNotice`). Pure
+//! layout and hit testing; drawing is in `win::paint`, the Win32 hit-test mapping in
+//! `win::frame`.
 
 use pytty_core::config::ProblemBanner;
+use pytty_core::update::UpdateNotice;
 
 use crate::geometry::{Rect, Scale};
 
@@ -24,6 +26,14 @@ const BANNER_BUTTON_HEIGHT: f32 = 28.0;
 const BANNER_CHAR_WIDTH: f32 = 7.0;
 const BANNER_LABEL_SPACE: f32 = 24.0;
 const BANNER_BUTTON_MIN_WIDTH: f32 = 80.0;
+/// The height that each more line of controls adds to the row of a newer build, in DIPs.
+const NOTICE_MORE_LINE: f32 = 36.0;
+/// The width of a character of a 12 DIP text, about.
+const NOTICE_CHAR_WIDTH: f32 = 6.5;
+/// The text of the row has room for two lines. So it can share its line with the controls when
+/// they leave this part of its length.
+const NOTICE_TEXT_SHARE: f32 = 0.6;
+const CHECK_BOX: f32 = 16.0;
 /// Windows 11 caption button size in DIPs.
 pub const CAPTION_BUTTON_WIDTH: f32 = 46.0;
 const TAB_TOP: f32 = 8.0;
@@ -66,6 +76,14 @@ pub enum ChromeHit {
     BannerFix,
     /// The second button of the banner: "Open Configuration" or "Show Problems".
     BannerButton,
+    /// The row of a newer installed build outside its controls: does nothing.
+    Notice,
+    /// Its check box "Do not show again for this version", with the label.
+    NoticeDecline,
+    /// "Dismiss".
+    NoticeDismiss,
+    /// "Relaunch to Update".
+    NoticeRelaunch,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -101,6 +119,42 @@ impl BannerButtons {
     }
 }
 
+/// The row of a newer installed build: an information icon, the text, a check box with its
+/// label, and two buttons. A narrow window puts the controls below the text.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NoticeLayout {
+    pub rect: Rect,
+    pub icon: Rect,
+    pub text: Rect,
+    /// The check box and its label: the part that takes a click.
+    pub decline: Rect,
+    pub check_box: Rect,
+    pub decline_label: Rect,
+    pub dismiss: Rect,
+    pub relaunch: Rect,
+}
+
+/// The widths of the texts of the row, in DIPs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NoticeWidths {
+    pub text: f32,
+    pub decline: f32,
+    pub dismiss: f32,
+    pub relaunch: f32,
+}
+
+impl NoticeWidths {
+    pub fn of(notice: &UpdateNotice) -> Self {
+        let text = |text: &str| NOTICE_CHAR_WIDTH * text.chars().count() as f32;
+        Self {
+            text: text(&notice.text),
+            decline: CHECK_BOX + BANNER_PADDING + text(UpdateNotice::DECLINE),
+            dismiss: label_width(UpdateNotice::DISMISS),
+            relaunch: label_width(UpdateNotice::RELAUNCH),
+        }
+    }
+}
+
 /// The width of a banner button with `label`, in DIPs.
 pub fn label_width(label: &str) -> f32 {
     let text = BANNER_CHAR_WIDTH * label.chars().count() as f32;
@@ -117,6 +171,7 @@ pub struct ChromeLayout {
     /// Minimize, maximize, close (left to right); empty when the window has no buttons.
     pub buttons: Vec<(CaptionButton, Rect)>,
     pub banner: Option<BannerLayout>,
+    pub notice: Option<NoticeLayout>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -134,6 +189,8 @@ pub struct ChromeParams {
     /// The config has problems: the banner with these buttons shows below the strip, also in
     /// fullscreen.
     pub banner: Option<BannerButtons>,
+    /// A newer build is installed: its row shows below the banner, also in fullscreen.
+    pub notice: Option<NoticeWidths>,
 }
 
 impl ChromeLayout {
@@ -150,6 +207,10 @@ impl ChromeLayout {
                 p.scale,
                 buttons,
             ));
+        }
+        if let Some(widths) = p.notice {
+            let top = layout.height();
+            layout.notice = Some(NoticeLayout::compute(p.width, top, p.scale, widths));
         }
         layout
     }
@@ -231,15 +292,17 @@ impl ChromeLayout {
             settings,
             buttons,
             banner: None,
+            notice: None,
         }
     }
 
-    /// Where the terminal starts: below the strip and the banner.
+    /// Where the terminal starts: below the strip, the banner and the row of a newer build.
     pub fn height(&self) -> f32 {
-        self.strip.h + self.banner.map_or(0.0, |b| b.rect.h)
+        let banner = self.banner.map_or(0.0, |b| b.rect.h);
+        self.strip.h + banner + self.notice.map_or(0.0, |n| n.rect.h)
     }
 
-    /// The tab strip alone, without the banner below it.
+    /// The tab strip alone, without the rows below it.
     pub fn strip_height(&self) -> f32 {
         self.strip.h
     }
@@ -273,6 +336,17 @@ impl ChromeLayout {
                 ChromeHit::BannerFix
             } else {
                 ChromeHit::Banner
+            };
+        }
+        if let Some(notice) = self.notice.filter(|n| n.rect.contains(x, y)) {
+            return if notice.relaunch.contains(x, y) {
+                ChromeHit::NoticeRelaunch
+            } else if notice.dismiss.contains(x, y) {
+                ChromeHit::NoticeDismiss
+            } else if notice.decline.contains(x, y) {
+                ChromeHit::NoticeDecline
+            } else {
+                ChromeHit::Notice
             };
         }
         if !self.strip.contains(x, y) {
@@ -332,6 +406,65 @@ impl BannerLayout {
     }
 }
 
+impl NoticeLayout {
+    /// The row across a window `width` wide, at `top`. The text and the controls share one line
+    /// when they fit, else the controls are on a second line, and in a window at its smallest
+    /// width the buttons are on a third one. A still narrower window (the hotkey window) keeps
+    /// "Relaunch to Update" the longest.
+    fn compute(width: f32, top: f32, s: Scale, widths: NoticeWidths) -> Self {
+        let pad = s.px(BANNER_PADDING);
+        let (line, more) = (s.px(BANNER_HEIGHT), s.px(NOTICE_MORE_LINE));
+        let button_h = s.px(BANNER_BUTTON_HEIGHT);
+        let icon = Rect::new(pad, top, s.px(BANNER_ICON), line);
+        let left = icon.right() + pad;
+        let right = (width - pad).max(0.0);
+        let buttons = s.px(widths.dismiss) + pad + s.px(widths.relaunch);
+        let controls = s.px(widths.decline) + pad + buttons;
+        let text_w = s.px(widths.text * NOTICE_TEXT_SHARE);
+        let lines = if left + text_w + pad + controls <= right {
+            1
+        } else if left + controls <= right {
+            2
+        } else {
+            3
+        };
+        // The top of a control on line `n`, from 0.
+        let y = |n: u8| top + (line - button_h) / 2.0 + f32::from(n) * more;
+
+        let button = |label: f32, right: f32, y: f32| {
+            let w = s.px(label).min((right - pad).max(0.0));
+            Rect::new((right - w).max(0.0), y, w, button_h)
+        };
+        let relaunch = button(widths.relaunch, right, y(lines - 1));
+        let dismiss = button(widths.dismiss, relaunch.x - pad, y(lines - 1));
+        let decline_w = s.px(widths.decline);
+        let (x, end) = match lines {
+            1 => (dismiss.x - pad - decline_w, dismiss.x - pad),
+            2 => (left, dismiss.x - pad),
+            _ => (left, right),
+        };
+        let decline_y = y(u8::from(lines > 1));
+        let decline = Rect::new(x, decline_y, decline_w.min((end - x).max(0.0)), button_h);
+        let size = s.px(CHECK_BOX);
+        let check_box = Rect::new(x, decline_y + (button_h - size) / 2.0, size, size);
+        let label_x = check_box.right() + pad;
+        let label_w = (decline.right() - label_x).max(0.0);
+        let decline_label = Rect::new(label_x, decline_y, label_w, button_h);
+
+        let text_end = if lines == 1 { decline.x - pad } else { right };
+        Self {
+            rect: Rect::new(0.0, top, width, line + f32::from(lines - 1) * more),
+            icon,
+            text: Rect::new(left, top, (text_end - left).max(0.0), line),
+            decline,
+            check_box,
+            decline_label,
+            dismiss,
+            relaunch,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -346,6 +479,7 @@ mod tests {
             show_buttons: true,
             visible: true,
             banner: None,
+            notice: None,
         }
     }
 
@@ -583,5 +717,84 @@ mod tests {
                 more: label_width("Show Problems"),
             }
         );
+    }
+
+    fn with_notice(width: f32) -> ChromeParams {
+        let notice = UpdateNotice {
+            version: Some("git-229e5a7640".into()),
+            text: "New build (git-229e5a7640) is installed. \
+                   Relaunching ends programs in the panes."
+                .into(),
+        };
+        ChromeParams {
+            notice: Some(NoticeWidths::of(&notice)),
+            ..params(width, 1)
+        }
+    }
+
+    #[test]
+    fn the_row_of_a_newer_build_is_below_the_banner() {
+        let mut p = with_notice(1200.0);
+        let l = ChromeLayout::compute(&p);
+        let notice = l.notice.unwrap();
+        assert_eq!(notice.rect, Rect::new(0.0, 40.0, 1200.0, 40.0));
+        assert_eq!(l.height(), 80.0);
+
+        p.banner = with_fix(1200.0).banner;
+        let l = ChromeLayout::compute(&p);
+        let (banner, notice) = (l.banner.unwrap(), l.notice.unwrap());
+        assert_eq!(notice.rect.y, banner.rect.bottom());
+        assert_eq!(l.height(), notice.rect.bottom());
+        let hit = |rect: Rect| l.hit(rect.center().0, rect.center().1);
+        assert_eq!(hit(notice.relaunch), ChromeHit::NoticeRelaunch);
+        assert_eq!(hit(notice.dismiss), ChromeHit::NoticeDismiss);
+        assert_eq!(hit(notice.check_box), ChromeHit::NoticeDecline);
+        assert_eq!(hit(notice.decline_label), ChromeHit::NoticeDecline);
+        assert_eq!(hit(notice.text), ChromeHit::Notice);
+        assert_eq!(hit(banner.button), ChromeHit::BannerButton);
+        assert_eq!(hit(banner.fix.unwrap()), ChromeHit::BannerFix);
+        assert_eq!(l.hit(10.0, l.height()), ChromeHit::None);
+
+        p.visible = false;
+        let l = ChromeLayout::compute(&p);
+        assert_eq!(l.banner.unwrap().rect.y, 0.0, "the rows stay in fullscreen");
+        assert_eq!(l.notice.unwrap().rect.y, 40.0);
+    }
+
+    /// At each width and scale: inside the window, in order, with no overlap.
+    #[test]
+    fn the_row_of_a_newer_build_fits_each_width() {
+        let mut heights = Vec::new();
+        for scale in [1.0, 1.25, 1.5, 2.0, 3.0] {
+            for width in (0..=2000).step_by(20) {
+                let mut p = with_notice(width as f32 * scale);
+                p.scale = Scale(scale);
+                let n = ChromeLayout::compute(&p).notice.unwrap();
+                let at = format!("{width} at {scale}: {n:?}");
+                for part in [n.text, n.decline, n.dismiss, n.relaunch] {
+                    assert!(part.w >= 0.0 && part.x >= 0.0, "{at}");
+                    assert!(part.w == 0.0 || part.right() <= p.width, "{at}");
+                    assert!(part.bottom() <= n.rect.bottom(), "{at}");
+                }
+                if width >= 260 {
+                    assert!(n.relaunch.w > 0.0 && n.dismiss.w > 0.0, "{at}");
+                    assert!(n.relaunch.w == Scale(scale).px(150.0), "{at}");
+                    assert!(n.dismiss.right() <= n.relaunch.x, "{at}");
+                    for a in [n.dismiss, n.relaunch] {
+                        assert_eq!(a.intersection(&n.decline), None, "{at}");
+                        assert_eq!(a.intersection(&n.text), None, "{at}");
+                    }
+                    assert_eq!(n.text.intersection(&n.decline), None, "{at}");
+                }
+                if scale == 1.0 && heights.last() != Some(&n.rect.h) {
+                    heights.push(n.rect.h);
+                }
+            }
+        }
+        // Three lines, two, one: a wider window never has a higher row.
+        assert_eq!(heights, [112.0, 76.0, 40.0]);
+        // The smallest normal window, and a maximized one.
+        let height = |width| ChromeLayout::compute(&with_notice(width)).height();
+        assert_eq!((height(480.0), height(1920.0)), (152.0, 80.0));
     }
 }

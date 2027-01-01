@@ -2866,6 +2866,7 @@ dependencies = [
  "pytty-core",
  "pytty-ipc",
  "pytty-render",
+ "pytty-version",
  "pytty-web",
  "windows",
  "windows-core",

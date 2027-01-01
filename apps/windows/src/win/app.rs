@@ -30,11 +30,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{MOD_NOREPEAT, RegisterHotKey, 
 use windows::Win32::UI::Shell::{ITaskbarList3, ShellExecuteW, TaskbarList};
 use windows::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DispatchMessageW,
-    GWLP_USERDATA, GetMessageW, GetWindowLongPtrW, HWND_MESSAGE, IDC_ARROW, IDOK, IsDialogMessageW,
-    KillTimer, LoadCursorW, LoadIconW, MB_DEFBUTTON2, MB_ICONERROR, MB_ICONWARNING, MB_OK,
-    MB_OKCANCEL, MSG, MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassExW, SW_SHOWNORMAL,
-    SetTimer, SetWindowLongPtrW, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP,
-    WM_HOTKEY, WM_NCCREATE, WM_TIMER, WNDCLASSEXW,
+    GWLP_USERDATA, GetForegroundWindow, GetMessageW, GetWindowLongPtrW, HWND_MESSAGE, IDC_ARROW,
+    IDOK, IsDialogMessageW, KillTimer, LoadCursorW, LoadIconW, MB_DEFBUTTON2, MB_ICONERROR,
+    MB_ICONWARNING, MB_OK, MB_OKCANCEL, MSG, MessageBoxW, PostMessageW, PostQuitMessage,
+    RegisterClassExW, SW_SHOWNORMAL, SetTimer, SetWindowLongPtrW, TranslateMessage,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_HOTKEY, WM_NCCREATE, WM_TIMER, WNDCLASSEXW,
 };
 use windows::core::{PCWSTR, Result, w};
 
@@ -42,6 +42,7 @@ use super::clipboard::{self, Content};
 use super::compositor::Gpu;
 use super::hotkey;
 use super::notify::{self, Toaster};
+use super::relaunch::{self, Failure, Started};
 use super::render::RenderThread;
 use super::settings::Settings;
 use super::theme;
@@ -54,6 +55,8 @@ const MESSAGE_CLASS: PCWSTR = w!("PyTTYMessages");
 const WM_APP_NOTIFY: u32 = WM_APP + 1;
 /// Posted once the first window is up: offer to import Windows Terminal's settings.
 const WM_APP_OFFER_IMPORT: u32 = WM_APP + 2;
+/// The installed build of Relaunch to Update answered, or it did not start (`App::start_relaunch`).
+const WM_APP_RELAUNCH: u32 = WM_APP + 3;
 const HOTKEY_DROPDOWN: i32 = 1;
 const TIMER_SMOKE_EXIT: usize = 1;
 const TIMER_CLOSE_REQUESTS: usize = 2;
@@ -110,7 +113,12 @@ pub struct App {
     sidebar_revision: Cell<u64>,
     /// A notice about a machine that does not answer shows.
     machine_notice: Cell<bool>,
+    /// Relaunch to Update: the installed build starts on a thread, which puts its result here.
+    /// `None`: no relaunch is on its way.
+    relaunch: RefCell<Option<RelaunchResult>>,
 }
+
+type RelaunchResult = Arc<std::sync::Mutex<Option<std::result::Result<Started, Failure>>>>;
 
 impl App {
     fn new(smoke: bool) -> Result<Rc<Self>> {
@@ -143,6 +151,7 @@ impl App {
             servers_revision: Cell::new(0),
             sidebar_revision: Cell::new(0),
             machine_notice: Cell::new(false),
+            relaunch: RefCell::new(None),
         });
         notify::register(hinstance);
         app.register_classes()?;
@@ -185,6 +194,7 @@ impl App {
             Ok(server) => *self.ipc.borrow_mut() = Some(server),
             Err(err) => log!("scripting server unavailable: {err}"),
         }
+        workspace.watch_installed_build(pytty_version::VERSION);
         *self.workspace.borrow_mut() = Some(workspace);
         self.set_config_problems(&diagnostics);
     }
@@ -320,14 +330,16 @@ impl App {
     }
 
     /// Restore the last session's windows (`Workspace::restore_on_launch` applies
-    /// `[restore]`); whether any came back. Debug-script runs always start fresh.
-    fn restore_session(&self) -> bool {
-        if std::env::var_os("PYTTY_DEBUG_SCRIPT").is_some() {
+    /// `[restore]`); whether any came back. Debug-script runs always start fresh, except
+    /// after a relaunch.
+    fn restore_session(&self, relaunched: bool) -> bool {
+        if !relaunched && std::env::var_os("PYTTY_DEBUG_SCRIPT").is_some() {
             return false;
         }
         let restored = self.ws().restore_on_launch();
         match restored {
-            Ok(windows) => !windows.is_empty(),
+            // A relaunch with only the hotkey window opens no other one.
+            Ok(windows) => !windows.is_empty() || self.ws().waiting_hotkey_window().is_some(),
             Err(err) => {
                 log!("session restore failed: {err}");
                 false
@@ -358,6 +370,98 @@ impl App {
         let proceed = super::dialogs::confirm_close(owner, &prompt);
         self.ws().confirm_close(id, proceed);
         self.pump();
+    }
+
+    /// Relaunch to Update, after the question about running programs: starts the installed
+    /// build on a thread. Nothing closes before it answers (`relaunch_answered`). A second
+    /// request in this time does nothing.
+    fn start_relaunch(&self) {
+        if self.relaunch.borrow().is_some() {
+            return;
+        }
+        let result = RelaunchResult::default();
+        *self.relaunch.borrow_mut() = Some(result.clone());
+        let target = self.message_hwnd.get().0 as isize;
+        // The path of the start: there setup put the new build.
+        let exe = std::env::current_exe();
+        let run = {
+            let result = result.clone();
+            move || {
+                let started = exe
+                    .map_err(|err| Failure::Start("pytty.exe".into(), err))
+                    .and_then(|exe| relaunch::start(&exe, relaunch::ANSWER_LIMIT));
+                *lock(&result) = Some(started);
+                post(target, WM_APP_RELAUNCH);
+            }
+        };
+        let thread = std::thread::Builder::new()
+            .name("pytty-relaunch".into())
+            .spawn(run);
+        if let Err(err) = thread {
+            *lock(&result) = Some(Err(Failure::Start("pytty.exe".into(), err)));
+            post(target, WM_APP_RELAUNCH);
+        }
+    }
+
+    /// The installed build answered and waits for the end of this process: save the session and
+    /// close. When it did not start, or the save fails, the windows stay and the user sees why.
+    fn relaunch_answered(&self) {
+        let Some(result) = self.relaunch.take() else {
+            return;
+        };
+        let Some(started) = lock(&result).take() else {
+            return;
+        };
+        let failure = match started {
+            Ok(started) => match self.save_for_relaunch() {
+                Ok(()) => {
+                    log!("relaunch: the installed build takes over");
+                    started.allow_foreground();
+                    return self.quit(0);
+                }
+                Err(err) => {
+                    started.stop();
+                    Failure::Save(err)
+                }
+            },
+            Err(failure) => failure,
+        };
+        self.ws().cancel_restart();
+        let text = failure.text();
+        log!("relaunch failed: {text}");
+        // SAFETY: plain query.
+        let front = self.window_by_hwnd(unsafe { GetForegroundWindow() });
+        if let Some(window) = front.or_else(|| self.live_windows().into_iter().next()) {
+            super::dialogs::notice(window.hwnd(), Failure::HEADING, &text, true);
+        }
+    }
+
+    /// The installed build starts now: the button of the row does nothing.
+    pub fn relaunching(&self) -> bool {
+        self.relaunch.borrow().is_some()
+    }
+
+    fn save_for_relaunch(&self) -> std::io::Result<()> {
+        let hotkey = self.dropdown.borrow().as_ref().and_then(Weak::upgrade);
+        let shown = hotkey.is_some_and(|window| window.is_shown());
+        let mut ws = self.ws();
+        ws.set_hotkey_window_shown(shown);
+        ws.save_for_restart()
+    }
+
+    /// Shows or removes the row of a newer installed build in each window, the hotkey window
+    /// too, and the item of the window menu.
+    fn update_notice_changed(&self) {
+        let notice = self.ws().update_notice();
+        for window in self.live_windows() {
+            window.show_update_notice(notice.clone());
+        }
+    }
+
+    /// "Dismiss" of that row, in each window.
+    pub fn dismiss_update_notice(&self, never_again: bool) {
+        self.ws().dismiss_update_notice(never_again);
+        self.update_notice_changed();
     }
 
     pub fn take_debug_script(&self) -> Option<window::Script> {
@@ -432,7 +536,7 @@ impl App {
         }
     }
 
-    fn live_windows(&self) -> Vec<Rc<Window>> {
+    pub fn live_windows(&self) -> Vec<Rc<Window>> {
         self.windows
             .borrow()
             .iter()
@@ -449,7 +553,7 @@ impl App {
         self.window(id)
     }
 
-    fn toggle_dropdown(self: &Rc<Self>) {
+    pub fn toggle_dropdown(self: &Rc<Self>) {
         let existing = self.dropdown.borrow().as_ref().and_then(Weak::upgrade);
         if let Some(window) = existing {
             window.toggle_dropdown();
@@ -697,9 +801,7 @@ impl App {
                     window.insert_path_ready(pane);
                 }
             }
-            // Windows does not watch for an installed build (setup does not replace a
-            // running pytty).
-            WorkspaceEvent::UpdateInstalled => {}
+            WorkspaceEvent::UpdateInstalled => self.update_notice_changed(),
             WorkspaceEvent::PrefixPending {
                 window, pending, ..
             } => {
@@ -744,6 +846,9 @@ impl App {
             WorkspaceEvent::ActivateWindow(id) => {
                 if let Some(window) = self.window(id) {
                     window.activate();
+                } else if self.ws().waiting_hotkey_window() == Some(id) {
+                    // The hotkey window of a relaunch, before its first show.
+                    self.toggle_dropdown();
                 }
             }
             WorkspaceEvent::ToggleFullscreen(id) => {
@@ -773,6 +878,7 @@ impl App {
                 }
             }
             // The core already asked (`AppUi::ConfirmClose`) when programs were running.
+            WorkspaceEvent::Quit if self.ws().restarting() => self.start_relaunch(),
             WorkspaceEvent::Quit => {
                 self.save_session();
                 self.quit(0);
@@ -1349,6 +1455,7 @@ unsafe extern "system" fn message_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                     .map(|w| w.hwnd());
                 app.import_windows_terminal(owner, true);
             }
+            WM_APP_RELAUNCH => app.relaunch_answered(),
             WM_HOTKEY if wp.0 as i32 == HOTKEY_DROPDOWN => app.toggle_dropdown(),
             WM_TIMER if wp.0 == TIMER_CLOSE_REQUESTS => app.close_requested(),
             WM_TIMER if wp.0 == TIMER_SMOKE_EXIT => {
@@ -1369,6 +1476,18 @@ pub fn run(launch: crate::launch::Launch) -> std::result::Result<i32, String> {
 
 fn run_app(launch: crate::launch::Launch) -> Result<i32> {
     crate::old_versions::leave_install_folder();
+    let relaunched = launch.relaunched_from.is_some();
+    if let Some(old) = launch.relaunched_from {
+        // Before the first thread, and before the scripting pipe, the session and the hotkey,
+        // which the two processes share.
+        window::take_second_script();
+        if std::env::var_os("PYTTY_DEBUG_SCRIPT").is_some() {
+            super::util::capture_logs();
+        }
+        if !relaunch::wait_for_old(old, relaunch::END_LIMIT, relaunch::ask_to_wait) {
+            return Ok(1);
+        }
+    }
     crate::old_versions::remove();
     // SAFETY: process/thread initialisation before any window exists.
     unsafe {
@@ -1408,7 +1527,7 @@ fn run_app(launch: crate::launch::Launch) -> Result<i32> {
             ..Default::default()
         };
         app.ws().open_window_with(None, &options).map(drop)
-    } else if app.restore_session() {
+    } else if app.restore_session(relaunched) {
         Ok(())
     } else {
         app.ws().open_window(None).map(drop)
@@ -1421,6 +1540,12 @@ fn run_app(launch: crate::launch::Launch) -> Result<i32> {
         return Ok(1);
     }
     app.pump();
+    // After the other windows opened. A hotkey window that was hidden at the relaunch waits for
+    // the hotkey.
+    let hotkey_shows = app.ws().hotkey_was_shown();
+    if hotkey_shows {
+        app.toggle_dropdown();
+    }
     if let Err(err) = app.ws().finish_startup() {
         log!("startup command: {err}");
     }
@@ -1457,6 +1582,18 @@ fn run_app(launch: crate::launch::Launch) -> Result<i32> {
     // SAFETY: balances OleInitialize on this thread.
     unsafe { OleUninitialize() };
     Ok(code)
+}
+
+fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Posts a message without parameters to the message window `target`, from any thread.
+fn post(target: isize, message: u32) {
+    // SAFETY: a post to a window of the UI thread; after its end the post just fails.
+    let _ = unsafe { PostMessageW(Some(HWND(target as _)), message, WPARAM(0), LPARAM(0)) };
 }
 
 pub fn fatal(message: &str) {

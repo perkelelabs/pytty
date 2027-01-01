@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use pytty_core::config::{BannerMore, ProblemBanner};
 use pytty_core::frame_types::Rgb;
 use pytty_core::hotkey_frame::{Cells, hotkey_lengths};
+use pytty_core::update::UpdateNotice;
 use pytty_core::workspace::{ServerPick, WindowState};
 use pytty_core::{
     CellPoint, DividerRect, Frame, GridSize, KeyCode, KeyEvent, Mods, MouseAction, MouseButton,
@@ -55,9 +56,13 @@ use super::render::{self, PaneRender, SharedPane, WM_APP_PANE_STATE};
 use super::shortcuts_overlay::ShortcutsOverlay;
 use super::theme::{Color, Theme};
 use super::uia;
-use super::util::{hiword, log, loword, lparam_point, pcwstr, wide, wparam_hiword_signed};
+use super::util::{
+    hiword, log, loword, lparam_point, no_activate, pcwstr, wide, wparam_hiword_signed,
+};
 use super::{clipboard, dialogs, frame};
-use crate::chrome::{BannerButtons, CaptionButton, ChromeHit, ChromeLayout, ChromeParams};
+use crate::chrome::{
+    BannerButtons, CaptionButton, ChromeHit, ChromeLayout, ChromeParams, NoticeWidths,
+};
 use crate::dropdown::{self, Foreground};
 use crate::geometry::{Rect, Scale};
 use crate::insert_path_model::{self, Nav, Row};
@@ -72,7 +77,7 @@ use windows::Win32::UI::Accessibility::{
 mod debug;
 mod sidebar;
 
-pub use debug::Script;
+pub use debug::{Script, take_second_script};
 
 pub const CLASS_NAME: PCWSTR = windows::core::w!("PyTTYWindow");
 const DEFAULT_SIZE_DIP: (f32, f32) = (1024.0, 640.0);
@@ -98,6 +103,7 @@ const IDM_ACTIVITY: usize = 0x0030;
 const IDM_SERVERS: usize = 0x0040;
 const IDM_NEW_SPACE: usize = 0x0050;
 const IDM_SIDEBAR: usize = 0x0060;
+const IDM_RELAUNCH: usize = 0x0070;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WindowKind {
@@ -215,6 +221,10 @@ struct State {
     /// The config problem banner (`ProblemBanner::of` the config problems); `None`: no
     /// banner.
     banner: Option<ProblemBanner>,
+    /// The notice of a newer installed build (`Workspace::update_notice`); `None`: no row.
+    notice: Option<UpdateNotice>,
+    /// The check box of its row is on: "Dismiss" hides the notice of this build for good.
+    notice_declined: bool,
     /// Physical pixel height reserved at the bottom of `composer_pane` (`0.0`: hidden).
     composer_height: f32,
     /// Client-area rectangle where the docked composer popup sits (pane-scoped).
@@ -262,6 +272,7 @@ impl State {
             show_buttons: self.show_tab_bar_buttons,
             visible: self.fullscreen.is_none(),
             banner: self.banner.as_ref().map(BannerButtons::of),
+            notice: self.notice.as_ref().map(NoticeWidths::of),
         });
         // The sidebar is below the chrome, whose height just changed.
         let height = (self.size.1 as f32 - self.chrome.height()).max(0.0);
@@ -372,6 +383,7 @@ impl Window {
         // Each `ws()` borrow ends with its own statement: two in one expression panic.
         let theme = Theme::from_config(app.ws().config(), kind == WindowKind::Quake);
         let show_tab_bar_buttons = app.ws().config().window.tab_bar_buttons;
+        let notice = app.ws().update_notice();
         let window = Rc::new(Self {
             app: app.clone(),
             kind,
@@ -427,6 +439,8 @@ impl Window {
                 dropdown_hiding: false,
                 fit_pending: kind == WindowKind::Normal,
                 banner: app.config_banner(),
+                notice,
+                notice_declined: false,
                 composer_height: 0.0,
                 composer_rect: None,
             }),
@@ -541,6 +555,7 @@ impl Window {
                         AppendMenuW(menu, MF_STRING, IDM_ACTIVITY, windows::core::w!("Activity"));
                     let _ =
                         AppendMenuW(menu, MF_STRING, IDM_SETTINGS, windows::core::w!("Settings"));
+                    window.update_relaunch_menu();
                 }
                 // A tab dragged out of another window: put the new window's first tab under
                 // the pointer.
@@ -585,6 +600,11 @@ impl Window {
                 let show = match state {
                     WindowState::Maximized => SW_SHOWMAXIMIZED,
                     _ => SW_SHOWDEFAULT,
+                };
+                let show = if no_activate() {
+                    SW_SHOWNOACTIVATE
+                } else {
+                    show
                 };
                 let _ = ShowWindow(hwnd, show);
                 if state == WindowState::Fullscreen {
@@ -710,6 +730,79 @@ impl Window {
         }
         self.sync_panes();
         self.invalidate();
+    }
+
+    /// Show the row of a newer installed build below the config problem banner, or remove it
+    /// for `None`. The row takes its height from the panes.
+    pub fn show_update_notice(&self, notice: Option<UpdateNotice>) {
+        self.update_relaunch_menu();
+        {
+            let mut st = self.state.borrow_mut();
+            if st.notice == notice {
+                return;
+            }
+            st.notice = notice;
+            // The check box is for one build.
+            st.notice_declined = false;
+            st.relayout_chrome(self.kind);
+        }
+        self.sync_panes();
+        self.invalidate();
+    }
+
+    /// "Relaunch to Update" is in the window menu, above Settings, while a newer build waits:
+    /// also after a dismiss of the row. The hotkey window has no window menu.
+    fn update_relaunch_menu(&self) {
+        if self.kind != WindowKind::Normal {
+            return;
+        }
+        let title = {
+            let ws = self.app.ws();
+            (ws.update_waits()).then(|| ws.action_title(pytty_core::Action::RelaunchToUpdate))
+        };
+        // SAFETY: menu calls on our own window's system menu, on the UI thread. To delete an
+        // item that is not there does nothing.
+        unsafe {
+            let menu = GetSystemMenu(self.hwnd(), false);
+            if menu.is_invalid() {
+                return;
+            }
+            let _ = DeleteMenu(menu, IDM_RELAUNCH as u32, MF_BYCOMMAND);
+            if let Some(title) = title {
+                let title = wide(&title);
+                let _ = InsertMenuW(
+                    menu,
+                    IDM_SETTINGS as u32,
+                    MF_BYCOMMAND | MF_STRING,
+                    IDM_RELAUNCH,
+                    pcwstr(&title),
+                );
+            }
+        }
+    }
+
+    fn relaunch_to_update(&self) {
+        // Not a second question while the installed build starts.
+        if !self.app.relaunching() {
+            self.perform("relaunch_to_update", None);
+        }
+    }
+
+    /// A click on the row of a newer build.
+    fn notice_clicked(&self, hit: ChromeHit) {
+        self.invalidate();
+        match hit {
+            ChromeHit::NoticeDecline => {
+                let mut st = self.state.borrow_mut();
+                st.notice_declined = !st.notice_declined;
+            }
+            ChromeHit::NoticeDismiss => {
+                let never_again = self.state.borrow().notice_declined;
+                self.app.dismiss_update_notice(never_again);
+            }
+            ChromeHit::NoticeRelaunch => self.relaunch_to_update(),
+            _ => {}
+        }
     }
 
     /// What a pane's programs report changed: redraw its tab's status dot.
@@ -1361,6 +1454,8 @@ impl Window {
                 palette: &palette,
                 indicators: &indicators,
                 banner: st.banner.as_ref(),
+                notice: st.notice.as_ref(),
+                notice_declined: st.notice_declined,
             };
             gfx.tree.chrome.draw(gpu, w, strip_h as u32, |dc| {
                 paint::chrome(dc, &gpu.d2d_factory, &gfx.fonts, &view)
@@ -1597,8 +1692,12 @@ impl Window {
         }
         // SAFETY: as above.
         unsafe {
-            let _ = ShowWindow(hwnd, SW_SHOW);
-            let _ = SetForegroundWindow(hwnd);
+            if no_activate() {
+                let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            } else {
+                let _ = ShowWindow(hwnd, SW_SHOW);
+                let _ = SetForegroundWindow(hwnd);
+            }
         }
         match away {
             Some(away) => self.slide(away, true, cfg.animation_ms),
@@ -1634,6 +1733,12 @@ impl Window {
             extra_height: padding + scale.px(crate::chrome::STRIP_HEIGHT) as u32,
             scale: 1.0,
         }
+    }
+
+    /// The hotkey window is on the screen, and does not slide out now.
+    pub fn is_shown(&self) -> bool {
+        // SAFETY: plain query.
+        unsafe { IsWindowVisible(self.hwnd()) }.as_bool() && !self.state.borrow().dropdown_hiding
     }
 
     fn hide_dropdown(&self) {
@@ -2640,7 +2745,9 @@ impl Window {
             if IsIconic(hwnd).as_bool() {
                 let _ = ShowWindow(hwnd, SW_RESTORE);
             }
-            let _ = SetForegroundWindow(hwnd);
+            if !no_activate() {
+                let _ = SetForegroundWindow(hwnd);
+            }
         }
     }
 
@@ -2858,7 +2965,10 @@ impl Window {
                 | ChromeHit::NewTab
                 | ChromeHit::Settings
                 | ChromeHit::BannerFix
-                | ChromeHit::BannerButton => {
+                | ChromeHit::BannerButton
+                | ChromeHit::NoticeDecline
+                | ChromeHit::NoticeDismiss
+                | ChromeHit::NoticeRelaunch => {
                     self.state.borrow_mut().pressed = hit;
                     self.invalidate();
                     return;
@@ -3195,6 +3305,10 @@ impl Window {
                         _ => self.perform("open_config", None),
                     };
                 }
+                (
+                    ChromeHit::NoticeDecline | ChromeHit::NoticeDismiss | ChromeHit::NoticeRelaunch,
+                    _,
+                ) if pressed == hit => return self.notice_clicked(hit),
                 (ChromeHit::None, _) => {}
                 _ => return self.invalidate(),
             }
@@ -3234,7 +3348,11 @@ impl Window {
             | ChromeHit::TabClose(_)
             | ChromeHit::NewTab
             | ChromeHit::Settings => hit,
-            ChromeHit::BannerFix | ChromeHit::BannerButton => hit,
+            ChromeHit::BannerFix
+            | ChromeHit::BannerButton
+            | ChromeHit::NoticeDecline
+            | ChromeHit::NoticeDismiss
+            | ChromeHit::NoticeRelaunch => hit,
             _ => ChromeHit::None,
         });
         // A selection that a pane started goes on over the sidebar.
@@ -3852,7 +3970,18 @@ impl Window {
                 {
                     self.hide_dropdown();
                 }
+                // The user comes back, maybe from an install: look for a newer build now. The
+                // thread of the core does it.
+                if loword(wp.0) as u32 != WA_INACTIVE
+                    && let Some(ws) = self.app.try_ws()
+                {
+                    ws.check_installed_build();
+                }
                 None
+            }
+            WM_SYSCOMMAND if wp.0 & 0xFFF0 == IDM_RELAUNCH => {
+                self.relaunch_to_update();
+                Some(LRESULT(0))
             }
             WM_SYSCOMMAND if wp.0 & 0xFFF0 == IDM_SETTINGS => {
                 self.app.open_settings();

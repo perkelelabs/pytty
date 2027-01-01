@@ -48,6 +48,12 @@ pub fn capturing_logs() -> bool {
         .is_some()
 }
 
+/// A debug script with `PYTTY_DEBUG_NO_ACTIVATE` set: its windows show behind the window of the
+/// user and do not take the focus.
+pub fn no_activate() -> bool {
+    capturing_logs() && std::env::var_os("PYTTY_DEBUG_NO_ACTIVATE").is_some()
+}
+
 /// Whether a captured log line matches.
 pub fn logged(matches: impl Fn(&str) -> bool) -> bool {
     CAPTURED
@@ -58,7 +64,9 @@ pub fn logged(matches: impl Fn(&str) -> bool) -> bool {
 }
 
 /// Debug output to the debugger (DebugView, VS, `WINEDEBUG=+debugstr`) and stderr.
-/// Release builds print to stderr only while a debug script runs (their self-test log).
+/// Release builds print to stderr only while a debug script runs (their self-test log). Then
+/// `PYTTY_DEBUG_LOG=<file>` also gets each line: after Relaunch to Update the new process has
+/// no stderr of the test, and the two processes write to one file.
 pub fn log_line(msg: &str) {
     let capturing = match CAPTURED
         .lock()
@@ -76,6 +84,15 @@ pub fn log_line(msg: &str) {
     unsafe { OutputDebugStringW(pcwstr(&line)) };
     if cfg!(debug_assertions) || capturing {
         eprintln!("pytty: {msg}");
+    }
+    if capturing && let Some(path) = std::env::var_os("PYTTY_DEBUG_LOG") {
+        use std::io::Write;
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path);
+        let line = format!("pytty {}: {msg}\n", std::process::id());
+        let _ = file.and_then(|mut file| file.write_all(line.as_bytes()));
     }
 }
 

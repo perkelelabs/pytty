@@ -274,6 +274,10 @@ pub fn nc_hit_test(hwnd: HWND, wp: WPARAM, lp: LPARAM, p: HitParams<'_>) -> LRES
         | ChromeHit::Banner
         | ChromeHit::BannerFix
         | ChromeHit::BannerButton
+        | ChromeHit::Notice
+        | ChromeHit::NoticeDecline
+        | ChromeHit::NoticeDismiss
+        | ChromeHit::NoticeRelaunch
         | ChromeHit::None => HTCLIENT,
     };
     LRESULT(code as isize)

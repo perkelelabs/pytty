@@ -24,7 +24,8 @@ elevation):
    Then the failures, with the old pytty still there: in the middle (a locked shortcut), a
    shell in the install folder and an open file, also in the dialog. Each leaves the installed
    version as it was and says how to correct the problem. The uninstaller refuses while an old
-   pytty runs. The next pytty removes the old versions.
+   pytty runs. The next pytty removes the old versions. Then test-relaunch.ps1: the row
+   "Relaunch to Update" and the relaunch.
 9. The uninstall entry's QuietUninstallString, with one old version left: everything above
    must be gone, the user PATH exactly as in step 1, and the uninstaller must have deleted
    itself.
@@ -281,7 +282,7 @@ try {
     foreach ($round in 1, 2) {
         $stamp = (Get-Item $app).LastWriteTimeUtc
         Invoke-Setup $Setup @('--quiet', '--replace-running') "replace-$round.log"
-        Check-Log "replace-$round.log" 'pytty still runs (', 'quit it and start it again'
+        Check-Log "replace-$round.log" 'pytty still runs (', 'select Relaunch to Update in its window, or quit it and start it again'
         Check (-not $old.HasExited) "pytty still runs after install $round"
         Check ((Get-Item $app).LastWriteTimeUtc -ne $stamp) "install $round replaced pytty.exe"
         Check ((Get-Content $mine) -eq 'not from setup') "install $round kept the file of the user"
@@ -342,6 +343,12 @@ try {
     $next = Start-Pytty $env:USERPROFILE
     Wait-Until { @(Get-OldVersion).Count -eq 0 } 'the next pytty removes the old versions' 30
     'ok: the next pytty removed the old versions'
+    $next.Kill($true)
+    $null = $next.WaitForExit(10000)
+
+    # Relaunch to Update, with settings and state of its own.
+    & (Join-Path $PSScriptRoot '../scripts/test-relaunch.ps1') -Package $installDir -Setup $Setup -Out (Join-Path $Out 'relaunch')
+    $next = Start-Pytty $env:USERPROFILE
     Invoke-Setup $Setup @('--quiet', '--replace-running') 'replace-3.log'
     Check (@(Get-OldVersion).Count -eq 1) 'an old version is left for the uninstaller'
     $next.Kill($true)

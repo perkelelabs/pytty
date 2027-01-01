@@ -4,9 +4,17 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 /// The uninstaller in the install folder. The portable zip does not have it.
 const SETUP: &str = "pytty-setup.exe";
+/// The waits before each try. Right after Relaunch to Update, a shell of the old pytty or its
+/// console host can still be at its end and use the old folder.
+const TRIES: [Duration; 3] = [
+    Duration::ZERO,
+    Duration::from_secs(10),
+    Duration::from_secs(60),
+];
 /// Between the name of the install folder and a number (`apps/windows-installer/src/folders.rs`).
 const OLD: &str = ".pytty-setup-old";
 
@@ -24,22 +32,27 @@ pub fn leave_install_folder() {
 }
 
 /// Starts pytty-setup if there is an old version next to the install folder. It removes only
-/// what no program uses, and nothing while another setup runs. Reads the disk on a thread.
+/// what no program uses, and nothing while another setup runs. Works on a thread, which tries
+/// again when something stays. What is left after that, the next start or setup removes.
 pub fn remove() {
     let Some(dir) = install_folder() else { return };
     let started = std::thread::Builder::new()
         .name("old-versions".into())
         .spawn(move || {
             let setup = dir.join(SETUP);
-            if has_old_version(&dir) && setup.is_file() {
-                // It has no window. What it cannot do, the next start or update does.
-                let _ = Command::new(setup)
+            for wait in TRIES {
+                std::thread::sleep(wait);
+                if !has_old_version(&dir) || !setup.is_file() {
+                    return;
+                }
+                // It has no window.
+                let _ = Command::new(&setup)
                     .args(["--quiet", "--clean-up"])
                     .current_dir(std::env::temp_dir())
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
-                    .spawn();
+                    .status();
             }
         });
     drop(started);

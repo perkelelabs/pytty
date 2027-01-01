@@ -27,8 +27,7 @@ impl Workspace {
     /// Look for a newer installed build of pytty, one time each minute, on a thread of its
     /// own. `running` is the version of this build (`pytty_version::VERSION`). Call it at
     /// start, after [`Workspace::enable_process_daemon`]: a new daemon file is a sign too.
-    /// Does nothing on Windows, where setup does not replace a running pytty. A newer build
-    /// gives [`WorkspaceEvent::UpdateInstalled`].
+    /// A newer build gives [`WorkspaceEvent::UpdateInstalled`].
     pub fn watch_installed_build(&mut self, running: &str) {
         let Some(watch) = Watch::for_this_app(self.processes.program()) else {
             return;
@@ -85,9 +84,24 @@ impl Workspace {
     /// The quit that comes is Relaunch to Update. After the normal shutdown
     /// ([`Workspace::save_on_quit`]) the frontend starts the installed build: on Linux an
     /// `execv` of the same program, in a Flatpak the portal `Spawn` with the latest version,
-    /// on macOS a helper that opens the bundle when the app is gone.
+    /// on macOS a helper that opens the bundle when the app is gone. On Windows the installed
+    /// build starts first and waits for the end of this process, so the frontend can stay when
+    /// the start fails ([`Workspace::cancel_restart`]).
     pub fn restarting(&self) -> bool {
         self.restart.requested
+    }
+
+    /// The installed build did not start, and this process stays: the next quit is a normal
+    /// one. The notice and the menu item stay too, so the user can try again. Only for a
+    /// frontend that did not close anything yet.
+    pub fn cancel_restart(&mut self) {
+        self.restart.requested = false;
+    }
+
+    /// [`Workspace::save_on_quit`] for a frontend that stays when the save fails
+    /// ([`Workspace::cancel_restart`]).
+    pub fn save_for_restart(&self) -> std::io::Result<()> {
+        self.save_to_or_stay(super::default_state_dir().as_deref())
     }
 
     /// This launch follows Relaunch to Update: [`Workspace::restore_on_launch`] restored the
@@ -169,8 +183,7 @@ mod tests {
         false
     }
 
-    /// On Windows setup does not replace a running pytty, so there is no watch. Elsewhere the
-    /// files of this test do not change.
+    /// The files of this test do not change.
     #[test]
     fn this_build_gives_no_notice() {
         let notifier: Notifier = std::sync::Arc::new(|_| {});
@@ -184,7 +197,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(windows, ignore = "Windows has no watch")]
     fn a_newer_installed_build_gives_one_notice() {
         let dir = std::env::temp_dir().join(format!("pytty-relaunch-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -260,7 +272,6 @@ mod tests {
 
     /// The installed build is not newer any more: the row and the menu item go.
     #[test]
-    #[cfg_attr(windows, ignore = "Windows has no watch")]
     fn the_notice_goes_when_the_installed_build_is_not_newer() {
         let dir = temp("relaunch-older");
         let (mut ws, _, _running) = notice_of(&dir, "1.2.4");
@@ -275,7 +286,6 @@ mod tests {
     /// The files change again after the notice (plan, failure row 11): the relaunch does not
     /// start a build that is half installed. The notice goes until the files stay the same.
     #[test]
-    #[cfg_attr(windows, ignore = "Windows has no watch")]
     fn the_relaunch_checks_the_files_again() {
         let dir = temp("relaunch-again");
         let (mut ws, pane, _running) = notice_of(&dir, "1.2.4");
@@ -338,6 +348,48 @@ mod tests {
         ws.perform(Action::RelaunchToUpdate, pane).unwrap();
         assert!(ws.poll_events().contains(&WorkspaceEvent::Quit));
         assert!(ws.restarting());
+    }
+
+    /// Windows starts the installed build before it closes anything. When this fails, or when
+    /// the session cannot be saved, pytty goes on and the user can try again.
+    #[test]
+    fn a_relaunch_that_fails_leaves_the_windows_and_the_notice() {
+        let dir = temp("relaunch-fails");
+        let mut ws = workspace(|_| {});
+        let window = ws.open_window(None).unwrap();
+        let pane = ws.focused_pane(window).unwrap();
+        newer_build_waits(&mut ws);
+        ws.perform(Action::RelaunchToUpdate, pane).unwrap();
+        assert!(ws.restarting());
+
+        // A file where the state directory must be.
+        let blocked = dir.join("blocked");
+        std::fs::write(&blocked, "").unwrap();
+        assert!(ws.save_to_or_stay(Some(&blocked)).is_err());
+        assert!(ws.save_to_or_stay(None).is_err());
+        ws.cancel_restart();
+        assert!(!ws.restarting());
+        assert!(ws.session(pane).is_some(), "the pane is there");
+        assert!(ws.update_waits() && ws.update_notice().is_some());
+
+        // The next quit is a normal one.
+        let file = dir.join(super::super::restore::STATE_FILE);
+        ws.save_to(Some(&dir)).unwrap();
+        assert!(
+            !std::fs::read_to_string(&file)
+                .unwrap()
+                .contains("restart = true")
+        );
+        // The second try saves the restart, and leaves no other file.
+        ws.perform(Action::RelaunchToUpdate, pane).unwrap();
+        ws.save_to_or_stay(Some(&dir)).unwrap();
+        assert!(
+            std::fs::read_to_string(&file)
+                .unwrap()
+                .contains("restart = true")
+        );
+        assert!(!dir.join("session.check").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

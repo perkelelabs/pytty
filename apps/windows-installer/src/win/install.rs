@@ -212,7 +212,7 @@ fn install_with(
     let old = plan.still_running();
     if !old.is_empty() {
         log!(
-            "pytty still runs ({}): it continues with the old version until you quit it and start it again",
+            "pytty still runs ({}): it continues with the old version. To use the new one, select Relaunch to Update in its window, or quit it and start it again",
             process::describe(&old)
         );
     }

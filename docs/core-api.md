@@ -1779,8 +1779,8 @@ if let Some(program) = Workspace::find_process_daemon() {
 
 A package manager or an app store can replace the files of pytty while it runs. The core
 sees this and tells the frontend, which shows a row with the button "Relaunch to Update"
-in each terminal window. Not on Windows yet: there setup can replace a running pytty
-([windows.md](windows.md#packaging)), but the core does not see it.
+in each terminal window. On Windows `pytty-setup --replace-running` does this
+([windows.md](windows.md#relaunch-to-update)).
 
 ```rust
 // once, at start, after enable_process_daemon
@@ -1790,11 +1790,12 @@ ws.check_installed_build();
 ```
 
 - A thread of the core looks one time each minute. The sign of a new build is a new file
-  (another inode) at the path of the app's executable or of the daemon, or in a Flatpak
-  the file `/app/.updated`. The core waits until the files stay the same for 10 s, then
+  (another inode, on Windows another file index) at the path of the app's executable or of the
+  daemon, or in a Flatpak the file `/app/.updated`. A file that is missing is not a sign: setup on
+  Windows renames the install folder, and for a moment there is none. The core waits until the files stay the same for 10 s, then
   reads the `build-info` file of the installed build ([building](building.md#version)):
   `../share/pytty/build-info` from the executable (`../Resources/build-info` in a macOS
-  bundle), or in a Flatpak the file of the installed deployment on the host, through
+  bundle, `build-info` next to it on Windows), or in a Flatpak the file of the installed deployment on the host, through
   `flatpak-spawn --host`.
 - When the running build is a release, an installed release is newer when its semver
   precedence is higher. An installed development build is newer too, except the tree of
@@ -1803,7 +1804,8 @@ ws.check_installed_build();
   The rule is `update::notice_due`.
 - The result comes as `WorkspaceEvent::UpdateInstalled` from `poll_events`, one time for
   each newer build, and also when the row or the menu item must go: the installed build is
-  not newer any more. `update_notice()` gives the row: `text`, `version`, and the labels in
+  not newer any more, or the files of the start are back (setup put them back after a failure).
+  `update_notice()` gives the row: `text`, `version`, and the labels in
   `UpdateNotice::RELAUNCH`, `DISMISS` and `DECLINE` (the check box "Do not show again for
   this version"). The text tells if the programs in the panes keep running.
 - `dismiss_update_notice(never_again)` hides the row in every window for this run. With
@@ -1828,7 +1830,11 @@ the quit path with these differences.
   and starts the new build: on Linux an `execv` of the same program with
   `PYTTY_RESTARTED=1` in the environment; in a Flatpak the `Spawn` of the portal
   `org.freedesktop.portal.Flatpak` with flag 2 (the latest version) after `ui::run()`
-  returned; on macOS a helper that opens the bundle when the app is gone.
+  returned; on macOS a helper that opens the bundle when the app is gone. On Windows the
+  installed build starts first and waits for the end of the old process
+  ([windows.md](windows.md#relaunch-to-update)), so the frontend can stay when the start fails:
+  `save_for_restart()` is `save_on_quit()` for it, which gives the error before it ends anything,
+  and after `cancel_restart()` the next quit is a normal one and the notice stays.
 - The next launch (`restore_on_launch()`, `restarted()` is true) restores the windows with
   their last frames and their workspaces, also with `window_frame = "default"` or
   `[restore] enabled` off. With

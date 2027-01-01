@@ -138,6 +138,8 @@ jobs:
         run: >-
           scripts/ci/changes.sh packaging LICENSE docs/licenses.md apps/windows/packaging
           apps/windows/scripts apps/windows/build apps/windows/resources apps/windows/Cargo.toml
+          apps/windows/src/old_versions.rs apps/windows/src/win/relaunch.rs
+          crates/pytty-core/src/update.rs crates/pytty-core/src/workspace/relaunch.rs
           apps/windows-installer apps/web/build.sh scripts/build-info.sh scripts/ci/lib.sh
           .github/actions/windows-setup .github/workflows/windows.yml
           .github/workflows/package-windows.yml
