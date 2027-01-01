@@ -4,6 +4,7 @@
 //! fills it from the core and `win/paint.rs` draws it.
 
 use crate::geometry::{Rect, Scale};
+use pytty_core::SIDEBAR_SPLIT_DEFAULT;
 
 /// The narrowest sidebar (the core has the same limit).
 const WIDTH_MIN_DIP: f32 = 140.0;
@@ -19,8 +20,6 @@ const PAD_DIP: f32 = 6.0;
 const SECTION_GAP_DIP: f32 = 8.0;
 /// The number of rows that the spaces list and the agents list keep in view.
 const LEAST_ROWS: usize = 2;
-/// The empty room between the last space row and the divider until the user drags it, in rows.
-const SPLIT_GAP_ROWS: usize = 5;
 /// The most lines that the title of an agent row gets.
 pub const TITLE_LINES: usize = 2;
 /// Room above and below the text of an agent row with a title, in the grouped order.
@@ -199,13 +198,9 @@ impl SidebarLayout {
         // The divider divides the room below the machines, as on the other systems.
         let least = gap + row * (LEAST_ROWS + 1) as f32;
         let split_least = (machines_height + least, p.size.1 - SEPARATOR - least);
-        let wanted = match p.split {
-            Some(share) => {
-                let room = p.size.1 - machines_height - SEPARATOR;
-                machines_height + room * share as f32 / 1000.0
-            }
-            None => upper_height - gap + row * SPLIT_GAP_ROWS as f32,
-        };
+        let share = p.split.unwrap_or(SIDEBAR_SPLIT_DEFAULT);
+        let room = p.size.1 - machines_height - SEPARATOR;
+        let wanted = machines_height + room * share as f32 / 1000.0;
         let divider = keep_least(wanted, split_least);
         let upper = Rect::new(0.0, 0.0, width, divider);
         let scroll = p.scroll.clamp(0.0, (upper_height - divider).max(0.0));
@@ -564,8 +559,10 @@ mod tests {
             agents: &agents,
             ..params(2, 2)
         });
-        let row = l.row_height;
-        assert_eq!(l.divider.y, l.spaces[1].bottom() + 5.0 * row);
+        // With no drag, the number of spaces does not move the divider.
+        let many = SidebarLayout::compute(&params(2, 20));
+        assert_eq!(l.divider.y, many.divider.y);
+        assert!(l.divider.y >= l.spaces[1].bottom());
         assert!(l.agents_heading.y > l.divider.bottom());
         assert_eq!(l.agents[0].rect.y, l.agents_heading.bottom());
         for (i, place) in l.agents.iter().enumerate() {
