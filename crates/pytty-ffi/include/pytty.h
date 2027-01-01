@@ -4646,7 +4646,9 @@ void pytty_app_reconnect_machines(PyTTYApp *app);
  * # Safety
  * `app` is a live `PyTTYApp` (main thread).
  */
-int32_t pytty_app_open_port(PyTTYApp *app, uint64_t pane, uint16_t port);
+int32_t pytty_app_open_port(PyTTYApp *app,
+                            uint64_t pane,
+                            uint16_t port);
 
 /**
  * Ends what `pytty_app_open_port` opened.
