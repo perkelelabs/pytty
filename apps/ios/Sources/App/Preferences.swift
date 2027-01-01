@@ -37,6 +37,11 @@ enum Preferences {
         get { store.bool(forKey: "closesKeyboard") }
         set { store.set(newValue, forKey: "closesKeyboard") }
     }
+    /// The conversation or the terminal: one choice for all agents, not one for each.
+    static var oneView: Bool {
+        get { store.bool(forKey: "oneView") }
+        set { store.set(newValue, forKey: "oneView") }
+    }
     /// The tabs that need the user come first in the list of the machines.
     static var sortsByPriority: Bool {
         get { store.object(forKey: "sortsByPriority") as? Bool ?? true }

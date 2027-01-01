@@ -17,10 +17,7 @@ extension UseTests {
     /// Starts the agent and waits for its conversation.
     private func start(_ command: String, _ name: String) {
         run("clear; ~/agents/\(command)")
-        // The choice of an earlier test is for all agents.
-        for _ in 0..<15 where !toTerminal.exists && !toConversation.exists { driver.wait(1) }
-        if toConversation.exists { toConversation.tap() }
-        XCTAssert(toTerminal.waitForExistence(timeout: 5), "the conversation shows")
+        XCTAssert(toTerminal.waitForExistence(timeout: 15), "the conversation shows first")
         XCTAssert(part("two litres").waitForExistence(timeout: 10), "the answers are there")
         XCTAssert(app.keyboards.firstMatch.waitForExistence(timeout: 3), "the keyboard is open for a message")
     }

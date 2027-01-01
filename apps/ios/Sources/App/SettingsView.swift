@@ -37,6 +37,11 @@ struct SettingsView: View {
                     Text("Tap the terminal to open it again.")
                 }
                 Section {
+                    Toggle("One View for All Agents", isOn: $model.oneView)
+                } footer: {
+                    Text("Conversation or terminal: your choice for one agent is then the choice for all.")
+                }
+                Section {
                     Picker("Spoken Language", selection: $talkLanguage) {
                         ForEach(talkLanguages, id: \.self) { Text(Self.name(ofLanguage: $0)).tag($0) }
                     }

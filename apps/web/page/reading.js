@@ -108,12 +108,13 @@ setOnDropReading(attachReading);
 
 export const agentOf = (pane) => AGENTS[pane?.agent];
 
-/** One choice for all agents in this browser: who goes from one to the next keeps the view. */
-const CHOICE = "read";
+/** One choice for all agents (`[web] one_view`), or one for each: the same after a restart of the server.
+ * A number of a pane is only for a while. */
+const keyOf = (pane) => (S.one_view ? "read" : `read:${pane.machine ?? ""}/${pane.session ?? `pane-${S.server}-${pane.id}`}`);
 
 export function reads(pane) {
   if (!agentOf(pane) || pane.strip) return false;
-  const chosen = localStorage.getItem(CHOICE);
+  const chosen = localStorage.getItem(keyOf(pane));
   return chosen ? chosen === "1" : isHand();
 }
 
@@ -124,7 +125,7 @@ export function toggleReading() {
   const pane = focusedPane();
   if (!agentOf(pane)) return;
   try {
-    localStorage.setItem(CHOICE, reads(pane) ? "0" : "1");
+    localStorage.setItem(keyOf(pane), reads(pane) ? "0" : "1");
   } catch { /* No room or not allowed: the choice does not stay. */ }
   showReading();
   onToggle?.();

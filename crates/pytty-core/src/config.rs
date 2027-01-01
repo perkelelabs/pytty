@@ -747,6 +747,8 @@ section! {
         link_ports: String = String::new(), "Ports for links";
         /// The command of the New Agent button of the page, such as `claude`. It runs in your shell on the machine that the page shows. Empty: no button.
         agent: String = String::new(), "New Agent command";
+        /// The button with the speech bubble changes between the conversation and the terminal of an agent. On: one choice for all agents in a browser. Off: one for each agent.
+        one_view: bool = false, "One view for all agents";
     }
 }
 

@@ -585,7 +585,7 @@ function draw(changes) {
   const has = (...keys) => keys.some((key) => key in changes);
   if (has("tabs", "row", "sidebar", "focus", "machines", "agents", "new_agent", "layout")) drawTop();
   if (has("machines", "spaces", "agents", "sort", "sidebar", "focus", "look")) drawSidebar();
-  if (has("layout", "focus", "row", "look")) {
+  if (has("layout", "focus", "row", "look", "one_view")) {
     panes.arrange({ ...S.layout, order: S.row.map((place) => place.pane) }, S.focus, {
       go, run, barMenu: async (pane, event) => {
         const { clientX, clientY } = event;
