@@ -438,15 +438,27 @@ impl Window {
                             title: String::new(),
                             focused: false,
                         },
-                        AgentsListRow::Agent(row) => AgentRow {
-                            pane: Some(row.pane),
-                            tab: row.tab,
-                            state: Some(row.agent.state),
-                            about: row.agent.subtitle(),
-                            heading: row.heading,
-                            title: row.title.unwrap_or_default(),
-                            focused: focused == Some(row.pane),
-                        },
+                        AgentsListRow::Agent(row) => {
+                            let (heading, title) = match row.title {
+                                Some(task) => (
+                                    row.heading,
+                                    crate::tab_model::favorite_title(&task, row.favorite),
+                                ),
+                                None => (
+                                    crate::tab_model::favorite_title(&row.heading, row.favorite),
+                                    String::new(),
+                                ),
+                            };
+                            AgentRow {
+                                pane: Some(row.pane),
+                                tab: row.tab,
+                                state: Some(row.agent.state),
+                                about: row.agent.subtitle(),
+                                heading,
+                                title,
+                                focused: focused == Some(row.pane),
+                            }
+                        }
                     })
                     .collect();
                 (
@@ -881,9 +893,12 @@ impl Window {
         items
     }
 
-    /// The menu of an agent row: "Move to Space".
+    /// The menu of an agent row: "Move to Space" and favorite toggle.
     fn show_agent_menu(self: &Rc<Self>, tab: TabId, x: f32, y: f32) {
         let items = self.agent_menu_items(tab);
+        let favorite = self.app.ws().is_tab_favorite(tab);
+        let fav_id = items.len() + 1;
+        let fav_label = HSTRING::from(crate::tab_model::agent_favorite_label(favorite));
         let mut at = POINT {
             x: x as i32,
             y: y as i32,
@@ -906,6 +921,7 @@ impl Window {
                 let _ = AppendMenuW(targets, flags, i + 1, &text);
             }
             let _ = AppendMenuW(menu, MF_POPUP, targets.0 as usize, w!("Move to Space"));
+            let _ = AppendMenuW(menu, MF_STRING, fav_id, &fav_label);
             let picked = TrackPopupMenu(
                 menu,
                 TPM_RETURNCMD | TPM_RIGHTBUTTON,
@@ -918,6 +934,12 @@ impl Window {
             let _ = DestroyMenu(menu);
             picked.0 as usize
         };
+        if picked == fav_id {
+            self.app.ws().set_tab_favorite(tab, !favorite);
+            self.app.pump();
+            self.invalidate();
+            return;
+        }
         let space = picked.checked_sub(1).and_then(|i| items.get(i)?.0);
         if let Some(space) = space {
             self.move_tab_to(tab, space);

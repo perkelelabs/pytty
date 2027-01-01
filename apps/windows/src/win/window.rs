@@ -1342,7 +1342,12 @@ impl Window {
         let mut titles: Vec<String> = st
             .snapshot
             .as_ref()
-            .map(|s| s.tabs.iter().map(|t| t.title.clone()).collect())
+            .map(|s| {
+                s.tabs
+                    .iter()
+                    .map(|t| tab_model::favorite_title(&t.title, t.favorite))
+                    .collect()
+            })
             .unwrap_or_default();
         let selected = st.snapshot.as_ref().map_or(0, |s| s.active_tab);
         if let (Some(first), Some(title)) = (&st.key_sequence, titles.get_mut(selected)) {
@@ -2866,6 +2871,20 @@ impl Window {
                 _ => {}
             }
         }
+        if button == MouseButton::Right
+            && let ChromeHit::Tab(i) = hit
+        {
+            let tab = self
+                .state
+                .borrow()
+                .snapshot
+                .as_ref()
+                .and_then(|s| s.tabs.get(i).map(|t| t.id));
+            if let Some(tab) = tab {
+                self.show_tab_menu(tab, x, y);
+            }
+            return;
+        }
         if hit != ChromeHit::None {
             return;
         }
@@ -2930,6 +2949,43 @@ impl Window {
                 MouseButton::Middle => self.perform("paste", Some(pane)),
                 _ => {}
             }
+        }
+    }
+
+    fn show_tab_menu(&self, tab: TabId, x: f32, y: f32) {
+        let favorite = self.app.ws().is_tab_favorite(tab);
+        let mut at = POINT {
+            x: x as i32,
+            y: y as i32,
+        };
+        // SAFETY: a popup menu of our own for our own window, on the UI thread; no borrows
+        // held while it runs its message loop.
+        let picked = unsafe {
+            let _ = ClientToScreen(self.hwnd(), &mut at);
+            let Ok(menu) = CreatePopupMenu() else {
+                return;
+            };
+            let mut flags = MF_STRING;
+            if favorite {
+                flags |= MF_CHECKED;
+            }
+            let _ = AppendMenuW(menu, flags, 1, pcwstr(&wide("Favorite")));
+            let picked = TrackPopupMenu(
+                menu,
+                TPM_RETURNCMD | TPM_RIGHTBUTTON,
+                at.x,
+                at.y,
+                None,
+                self.hwnd(),
+                None,
+            );
+            let _ = DestroyMenu(menu);
+            picked.0 as usize
+        };
+        if picked == 1 {
+            self.app.ws().set_tab_favorite(tab, !favorite);
+            self.app.pump();
+            self.invalidate();
         }
     }
 
