@@ -179,6 +179,7 @@ impl App {
         // Before the restore in `run_app`. The machines also start to connect here.
         workspace.set_shows_spaces(true);
         workspace.set_shows_machines(true);
+        workspace.set_opens_machine_ports(true);
         // Scripting: `pytty <command>` from any terminal talks to us over a named pipe.
         match pytty_ipc::Server::start(&mut workspace) {
             Ok(server) => *self.ipc.borrow_mut() = Some(server),

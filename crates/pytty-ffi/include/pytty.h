@@ -4640,13 +4640,15 @@ void pytty_app_reconnect_machines(PyTTYApp *app);
 
 /**
  * Opens `port` of the machine of `pane` on the loopback here, for the link of a server that a
- * program started there, until `pytty_app_close_ports`. Returns the port here, which is the
+ * program started there, until the pane closes or `pytty_app_close_ports`. Returns the port here, which is the
  * same when it is free; 0 when the pane is on this computer, and -1 when it cannot be opened.
  *
  * # Safety
  * `app` is a live `PyTTYApp` (main thread).
  */
-int32_t pytty_app_open_port(PyTTYApp *app, uint64_t pane, uint16_t port);
+int32_t pytty_app_open_port(PyTTYApp *app,
+                            uint64_t pane,
+                            uint16_t port);
 
 /**
  * Ends what `pytty_app_open_port` opened.

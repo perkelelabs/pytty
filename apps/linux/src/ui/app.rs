@@ -380,6 +380,7 @@ impl PyTTYApplication {
         // so that it keeps the spaces of the session file.
         ws.set_shows_spaces(true);
         ws.set_shows_machines(true);
+        ws.set_opens_machine_ports(true);
         // Programs outlive the app in `tyttyy` when installed, falling back to `pytty-ptyd`.
         if let Some(daemon) = Workspace::find_process_daemon() {
             ws.enable_process_daemon(daemon);
