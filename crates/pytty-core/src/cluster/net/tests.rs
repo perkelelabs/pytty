@@ -468,6 +468,7 @@ fn forgotten_records_do_not_loop_in_a_mesh() {
                 .collect(),
             address: Some(format!("127.0.0.1:{}", ports[i])),
             movers: Vec::new(),
+            found: Vec::new(),
         };
         let count = wakes[i].clone();
         Node::start(setup, settings, move || {
