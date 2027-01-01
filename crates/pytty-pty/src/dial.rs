@@ -56,7 +56,8 @@ mod tests {
         let (mut peer, _) = listener.accept().unwrap();
         drop(socket);
         assert_eq!(peer.read(&mut [0]).unwrap(), 0);
-        drop((listener, peer));
-        assert!(system(&address, Duration::from_secs(5)).is_err());
+        // Not the port of `listener` after a drop: a process that a parallel test starts has a
+        // copy of the listener until its `exec`, and the port accepts connections until then.
+        assert!(system("127.0.0.1:0", Duration::from_secs(5)).is_err());
     }
 }

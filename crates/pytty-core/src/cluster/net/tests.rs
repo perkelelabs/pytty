@@ -79,6 +79,7 @@ fn node_of(owner: &str, name: &str, port: u16, dir: &Dir, peers: &[u16]) -> Node
             .collect(),
         address: Some(format!("127.0.0.1:{port}")),
         movers: Vec::new(),
+        found: Vec::new(),
     };
     Node::start(setup, settings, || ())
 }
@@ -185,6 +186,7 @@ fn a_member_is_known_by_the_address_that_answered() {
         peers,
         address: None,
         movers: Vec::new(),
+        found: Vec::new(),
     };
     let start = |port, dir: &Dir, settings| {
         let setup = ClusterSetup {
@@ -320,6 +322,7 @@ fn a_device_that_leaves_the_list_loses_its_connection() {
             peers,
             address: None,
             movers: Vec::new(),
+            found: Vec::new(),
         };
         Node::start(setup, settings, || ())
     };
@@ -379,6 +382,55 @@ fn a_connection_of_the_app() {
     phone.accept(stream, "main".to_owned());
     wait("the state", LONG, || sessions(&phone) == ["x/1"]);
     assert_eq!(phone.members()[0].0.name, "main");
+}
+
+/// The app knows only that a device is there. It gets few attempts, until it answers.
+#[test]
+fn a_device_without_a_pytty_is_a_stranger() {
+    let ports = [free_port(), free_port()];
+    let dirs = [Dir::new(), Dir::new()];
+    let address = |port| format!("127.0.0.1:{port}");
+    let dials = Arc::new(Mutex::new(Vec::new()));
+    let setup = ClusterSetup {
+        listen: None,
+        gate: Arc::new(Here),
+        dial: Some(Arc::new({
+            let dials = dials.clone();
+            move |address: &str, _| {
+                dials.lock().push(address.to_owned());
+                // Windows needs seconds to refuse a connection to itself.
+                match address.ends_with(&format!(":{}", ports[1])) {
+                    true => Err(io::ErrorKind::ConnectionRefused.into()),
+                    false => TcpStream::connect(address),
+                }
+            }
+        })),
+        dir: Some(dirs[0].0.clone()),
+    };
+    let settings = Settings {
+        name: "phone".to_owned(),
+        found: ports.map(address).to_vec(),
+        ..Settings::default()
+    };
+    let main = node("main", ports[0], &dirs[1], &[]);
+    let phone = Node::start(setup, settings, || ());
+    wait("main is found", LONG, || connected(&phone) == 1);
+    let is_stranger = |port| phone.shared.inner.lock().is_stranger(&address(port));
+    assert!(!is_stranger(ports[0]));
+    assert!(is_stranger(ports[1]));
+
+    // The app comes back: one attempt at once, although the next one is seconds away.
+    let count = || {
+        let dials = dials.lock();
+        dials.iter().filter(|at| **at == address(ports[1])).count()
+    };
+    wait("some attempts", LONG, || count() == 3);
+    phone.dial_now();
+    wait("an attempt", Duration::from_secs(1), || count() == 4);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(count(), 4, "the quick attempts do not start again");
+    drop(main);
+    assert!(!is_stranger(ports[0]), "a member that went away stays one");
 }
 
 #[test]

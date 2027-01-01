@@ -293,6 +293,7 @@ gives the size the frontend gave. New panes start with an estimate (the source p
 | `paste(pane, text) -> PasteOutcome` | Bracketed when the program asked, newlines as CR otherwise, unsafe control bytes stripped; without bracketed paste any control character except tab (and DEL) needs confirmation. With `clipboard.confirm_paste` (default on) text that could run commands returns `NeedsConfirmation`: ask, then `paste_unchecked`. Also pasted into the rest of the pane's broadcast group; then it asks when the text could run commands in any of them. |
 | `selection_autoscrolling(pane) -> bool` / `selection_autoscroll_tick(pane) -> Result<bool>` | Selection autoscroll (iTerm2, Ghostty): after a `Selection` outcome, `selection_autoscrolling` says whether the drag left the pointer above or below the pane. The frontend then calls `selection_autoscroll_tick` every `SELECTION_AUTOSCROLL_INTERVAL` (20 ms) on its UI thread until it returns `false`: each tick scrolls the view toward the pointer (20 lines a second per row the pointer is outside, so farther out is faster) and extends the selection to the pointer's column on the edge row of the new view. Ticks are needed because a pointer standing still outside sends no events. They stop when the button is up, the pointer is back inside, the screen has no scrollback (the alternate screen) or the pane is gone; frontends also stop the timer at the release. |
 | `scroll(pane, delta_lines: f64) -> MouseOutcome` | Precise (trackpad) scrolling; negative scrolls up into history. Fractions accumulate per pane until a whole line is reached. Routed like wheel notches: wheel reports at the last pointer position when the program enabled mouse reporting, arrow keys on the alternate screen with DECSET 1007, otherwise the viewport scrolls. Convert pixel deltas with the pane's cell height (a frontend can scale them for the platform: Linux multiplies touchpad pixels by 2.5, as GTK does, when the session does not report the wheel, `Session::wheel_reported`). A scroll ends a glide. |
+| `scroll_to_row(pane, row)` | The user dragged the scrollbar: `row` of the scrollback (0 is the oldest) is the first row that shows. |
 | `scroll_glide_start(pane, lines_per_second) -> bool` / `scroll_glide_tick(pane, dt) -> Result<bool>` / `scroll_glide_stop(pane)` | The glide after the fingers lift from a touchpad, for a toolkit that gives only the velocity (GTK `decelerate`; the Linux frontend). macOS and Windows do not call them: the system sends its glide as scroll events. `scroll_glide_start` takes the velocity in lines per second (negative: up) and returns `false` below 4 lines per second. When it returns `true`, the frontend calls `scroll_glide_tick` with the time since the last call on each frame of its UI thread until it returns `false`. The velocity decreases as v0 * e^(-4t) (GTK's `GtkScrolledWindow`), so the glide moves v0 / 4 lines in total, at most 500, and each step is routed as `scroll` (the viewport, wheel reports with mouse reporting, as the momentum events of macOS, or arrow keys on the alternate screen with DECSET 1007). The glide ends when it slows below 4 lines per second, at the top or the bottom of the scrollback (with no fraction left), when mouse reporting turns on or off, after a `dt` longer than 250 ms (a hidden pane gets no frames), and at a `scroll`, a button press, a key press that sends bytes, a paste or a viewport scroll action. `scroll_glide_stop` ends it when the fingers touch the touchpad again. A pane that is gone gives `false`. |
 | `search_query(pane, &SearchQuery) -> SearchStatus`, `search(pane, text)` | The find bar: regex or literal search of screen and scrollback with every match highlighted, see [Search](#search). |
 
@@ -503,7 +504,7 @@ out, so that a user cannot give a shortcut to an action that cannot run. `action
 | `navigate_sidebar` | Navigate Sidebar | Starts [navigation mode](#navigation-mode) in the window of the pane (`SidebarNavigation`), or ends it as Esc does when it is on there (`ActionInfo::checked`). It shows the sidebar while the mode is on. A space action: not in the hotkey window, and only where the frontend shows spaces. `prefix+w` |
 | `focus_pane:left/right/up/down` `focus_next_pane` `focus_previous_pane` | Focus Pane Left... | `LayoutChanged` |
 | `focus_last_pane` | Last Focused Pane | The pane that had the focus before (`last_pane`), in any tab or window: a second use comes back. A pane of another window gets the focus as with `activate_pane` (`LayoutChanged`, `ActivateWindow`). Disabled with `NoLastPane` when no other open pane had the focus. `prefix+prefix` |
-| `first_agent` | First Agent by Priority | Cycle through the agent panes in `priority` order, also when the list shows the `spaces` order (and across all windows when `agents_scope = "space"`). While any pane needs attention (`Blocked`, `Error`, `Done`), the cycle visits only attention panes and stops once the last `Done` pane clears or when the sole attention pane already has focus; a fresh cycle with zero attention panes cycles through all agent panes. Any other user action resets the cycle to the top. A pane of another window gets the focus as with `activate_pane` (`LayoutChanged`, `ActivateWindow`). Disabled with `NoAgentPane` when no candidate other than the focused pane exists. If `first_agent` lands on a `Done` pane, it keeps its `Done` place in the `priority` order after the result is seen until its program starts new work or the focus leaves it (see `agent_panes`), while `Blocked`, `Error`, `Working`, `Idle` and `Unknown` rows keep their order without jumping to the top. Repeats while held (`Action::repeats`), and supports held-prefix cycling. `prefix+space` |
+| `first_agent` | First Agent by Priority | Cycle through the agent panes in `priority` order, also when the list shows the `spaces` order (and across all windows when `agents_scope = "space"`). While any pane needs attention (`Blocked`, `Error`, `Done`), the cycle visits only attention panes and stops once the last `Done` pane clears or when the sole attention pane is `Blocked` or `Error` and already has focus; a fresh cycle with zero attention panes cycles through all agent panes. A focused `Done` pane does not count as an attention pane at the start of a cycle, so the action leaves it. Any other user action resets the cycle to the top. A pane of another window gets the focus as with `activate_pane` (`LayoutChanged`, `ActivateWindow`). Disabled with `NoAgentPane` when no candidate other than the focused pane exists. If `first_agent` lands on a `Done` pane, it keeps its `Done` place in the `priority` order after the result is seen until its program starts new work or the focus leaves it (see `agent_panes`), while `Blocked`, `Error`, `Working`, `Idle` and `Unknown` rows keep their order without jumping to the top. Repeats while held (`Action::repeats`), and supports held-prefix cycling. `prefix+space` |
 | `next_agent` `previous_agent` | Next Agent, Previous Agent | The next (previous) pane of the agents list of the window of the pane (`agent_panes`), round the end of the list; from a pane that is not in the list, the first (last) row. A pane of another window gets the focus as with `activate_pane` (`LayoutChanged`, `ActivateWindow`). Disabled with `NoAgentPane` when no other pane is in the list. `prefix+a` / `prefix+shift+a`; also `alt+shift+down` / `alt+shift+up` |
 | `resize_pane:left/right/up/down` `equalize_panes` | Resize Pane Left... | `LayoutChanged`. A resize of a split outside the zoom root, and `equalize_panes`, end the zoom |
 | `toggle_zoom` | Zoom Pane | `LayoutChanged`: the pane is the zoom root, or, when it is the zoom root already, the zoom ends. With a split zoom root, the first use zooms the pane alone. Checked only while the pane is the zoom root |
@@ -631,6 +632,14 @@ session_config)` right before each session starts; with `[shell_integration] ena
 | nushell | `nu --execute 'source ...'` after the user's config; turns on nushell's own OSC 133/7/2 and adds the host |
 | PowerShell | `-NoExit -Command ". '...'"` after the profile; wraps `prompt` and `PSConsoleHostReadLine` |
 
+A session on another machine (`tyttyy` with a host) has none of these files, and only that
+machine knows its login shell. There `/bin/sh` runs `shell_integration/remote.sh`
+(`shell_integration::prepare_remote`): the scripts come in the environment, are written once to
+`~/.local/state/pytty/shell-integration/<hash>`, and zsh or bash 4.4+ starts with them. Another
+shell, or a state directory that cannot be written, gives the shell without the integration.
+A machine with Windows has no `/bin/sh`: it answers that the program does not start, and pytty
+starts the shell of that machine without the integration.
+
 The scripts emit `OSC 133;A` before and `133;B` after the prompt (zero-width, added after
 themes such as powerlevel10k and starship build theirs), `133;P;k=r` before a right prompt
 (zsh `RPROMPT`, nushell `PROMPT_COMMAND_RIGHT`, fish before 4; fish 4 strips it), so command
@@ -639,7 +648,8 @@ as fish 4 does, so a prompt redrawn on Enter, such as powerlevel10k's transient 
 not hide the command line),
 `133;D;<exit>` when it ends (only after a `C`, so an empty Enter reports nothing), OSC 7
 `file://host/path`, OSC 1337 `CurrentDir` and `RemoteHost=user@host` at every prompt, and
-OSC 2 titles (the directory at the prompt, the command while it runs), each per
+OSC 2 titles (the directory at the prompt, the command while it runs, in zsh the command of
+the resumed job for `fg` and `%1`), each per
 `[shell_integration] features` (`marks`, `cwd`, `host`, `title`). They are compiled in and
 written once per process to `<state dir>/shell-integration/<content hash>/` (private to the
 user). Programs and shells given a script or `-c` (and so `tmux -CC`) are never touched.
@@ -867,8 +877,8 @@ ws.servers_revision() -> u64             // changes when the rows can change
 - `ServerPick::Session { host, id }` goes to the pane that shows the session, else opens it in a
   new tab, and takes the writer role when another client has it. `ServerPick::NewSession(host)`
   starts the login shell there. `ServerPick::Nothing` is a row that only tells something.
-- On Windows a session of a server gets no command, directory or shell integration of the local
-  config: they are for this machine. `ssh` runs with `BatchMode=yes`, because the app has no
+- On Windows a session of a server gets no command or directory of the local config: they are
+  for this machine. `ssh` runs with `BatchMode=yes`, because the app has no
   terminal for its questions; the end of its error output is the reason of a failure.
 - `close_windows` of the last window is a quit while it shows a session of a server that quitting
   keeps (`[restore] processes`).
@@ -897,7 +907,7 @@ ws.agent_panes_revision() -> u64   // changes when the list can change
   label or an indicator). OSC 9;4 progress alone does not make an
   agent pane. A record lives as long as the protocol says (see
   [Shell integration and program status](#shell-integration-and-program-status)): `working`, `blocked` and `idle` end at the next
-  prompt, `done` when the user sees it, `error` when the user types. An OSC 21337 status
+  prompt, `done` when the user goes to the pane or acts in it, `error` when the user types. An OSC 21337 status
   stays until the program clears it, as in iTerm2. A seen `done` does not make an agent
   pane: only a program of the list shows Idle after it (see `pane_state` below).
 - `AgentPaneState` is `Blocked`, `Error`, `Done`, `Working` (the groups of the activity
@@ -932,11 +942,13 @@ ws.agent_panes_revision() -> u64   // changes when the list can change
   `"all"`. With the order `spaces` (default) it is
   window by window, the spaces of a window in their order, the tabs of a space in the
   order of the tab bar, the panes of a tab in layout order, and the pinned panes of a
-  window after its tabs. `priority` orders by state first. In `Blocked`, `Error` and
-  `Done` the pane that came to the state last is first; the other states keep the order
-  of `spaces`. The ages are not saved: after a restart the panes start in tab order. A
-  `Done` pane whose result was just seen via `first_agent`, or whose program finished while
-  the pane had the focus, keeps its `Done` sort key in the `priority` list (staying below
+  window after its tabs. `priority` orders by state first, and in each state the pane
+  whose work began or ended last is first. A result that the user saw keeps the time of its
+  end. The time goes when the agent of the pane ends.
+  `session.toml` keeps the times (`agent_since`, with `agent_state`), so the order is the
+  same after a restart; panes with no known time come last, in the order of `spaces`. A
+  `Done` pane whose result was just seen via `first_agent`, or ended through an action of the
+  user in the focused pane, keeps its `Done` sort key in the `priority` list (staying below
   `Blocked` and `Error` and above `Working`) until its program starts new work, enters
   another active state, another pane or window gets the focus, or it closes. `first_agent`
   itself ignores this held row and tracks a consecutive priority cycle so repeated presses move
@@ -989,14 +1001,27 @@ ws.agent_panes_revision() -> u64   // changes when the list can change
 - The user sees a result when the pane comes into view by the rule of ADR 0002 (its window
   has the keyboard focus, its tab is selected and it is the focused pane of the tab), or
   when the user types in the pane. Then the `done` records of the pane end, and the tab
-  indicator, the activity list and `tab_order = "attention"` change with them. A `done`
-  report that comes while the pane is in view is seen at once: `poll_events` gives no
-  `StatusChanged` with the `done` record. `error` records stay until the user types.
-  While navigation mode moves the focus through panes (`navigation_follows`), no pane is
-  seen, as the focus history pauses: the pane where the mode ends is seen.
+  indicator, the activity list and `tab_order = "attention"` change with them. `error`
+  records stay until the user types. A modifier key alone and a key release are not typing.
+- A `done` report that comes while the pane is in view stays, because the user can look away
+  from the screen: `poll_events` gives the `StatusChanged` with the `done` record. It ends
+  when the user acts in the pane in view: a key press, `text_without_key`, a paste that goes
+  to the program, `send_composer`, a mouse press or a wheel event (also when the program gets
+  it), `open_link`, `scroll`, `scroll_to_row`, a `scroll_*` action and copy mode. It also ends when the
+  focus goes to another pane, when another window of pytty gets the focus
+  (`set_window_focused(window, true)`), and when its window gets the focus back. The loss of
+  the focus alone ends nothing, and neither does `set_window_focused(window, true)` for a
+  window that has the focus. Such a result does not move the tab with
+  `tab_order = "attention"`. A result that came without the focus stays when another window
+  gets the focus.
+- While navigation mode moves the focus through panes (`navigation_follows`), no pane is
+  seen, as the focus history pauses: the pane where the mode ends is seen. A result that came
+  in the pane where the mode started ends when the mode ends in another pane.
   A `tyttyy` session keeps the last report, so pytty tells it that the result was seen
   (`idle` while the program runs, `clear` after it ended). An attach takes the state from
   the session, not from the old output: a seen result does not come back at the next launch.
+  The session tells its other clients too, so the result ends in each pytty that shows it. A
+  pytty that had no connection reads the state when it connects again.
 - `space_state(window, space)` is the status of a space: the most urgent `AgentPaneState`
   of the panes of `panes_of_space(space)`, also of the panes that are not agent panes, with
   no `Unknown`. A pinned pane is in no space, so it gives no state. `None` when no pane of
@@ -1473,8 +1498,8 @@ Programs report their own state, the "which pane waits for me" of agent workflow
   `progress`, `app`, `title`, `msg`, and `id` paths for several records. Reports are
   validated as the specification says (limits, base64, no control characters) and feature
   detection (`OSC 7501 ; ?`) is answered. `working`, `blocked` and `idle` end at the next
-  prompt or when the program exits. `done` stays until the user sees it: the pane comes
-  into view (ADR 0002), or the user types in it (see [Agents list](#agents-list)). `error`
+  prompt or when the program exits. `done` stays until the user goes to
+  the pane, acts in it or leaves it (see [Agents list](#agents-list)). `error`
   stays until the user types in the pane.
 - `session.report_status(ProgramStatusReport::new(state, kind, app, msg)?)` gives a report
   that does not come from the terminal (`pytty report`, for a hook of an agent program).

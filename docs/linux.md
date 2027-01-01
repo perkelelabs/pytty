@@ -2409,13 +2409,14 @@ app in a systemd unit is not in a container: that is a hand check.
 
 ### The pty daemon and systemd
 
-With `[restore] processes` the programs of the panes belong to the pty daemon
-([architecture](architecture.md#the-pty-daemon)), in the native packages and in the
-Flatpak. Where they live decides what a quit, a crash and a logout do to them:
+With `[restore] processes` the programs of the panes belong to `tyttyy` when the app finds one, as in the
+native packages ([below](#tyttyy-in-the-packages)), else to the pty daemon
+([architecture](architecture.md#the-pty-daemon)). Where the daemon and its programs live decides what a
+quit, a crash and a logout do to them:
 
-| | Native (deb, rpm, build tree) | Flatpak |
+| | Native (build tree) | Flatpak |
 |---|---|---|
-| The daemon is | `/usr/libexec/pytty-ptyd` | `<app-path>/libexec/pytty-host-agent --ptyd`, on the host |
+| The daemon is | `pytty-ptyd` next to the app (`/usr/libexec/pytty-ptyd` in the packages) | `<app-path>/libexec/pytty-host-agent --ptyd`, on the host |
 | Started by | the app (`posix_spawn`, own session) | the app through `flatpak-spawn --host`, without `--watch-bus`; the agent with `--detach` starts the daemon in a new session and exits, so `flatpak-spawn` returns at once and the sandbox ends with the app |
 | Starts in the control group of | the app's unit (`app-*.scope`, or `dbus-...com.perkelelabs.PyTTY@N.service` when D-Bus activated) | `flatpak-session-helper.service` |
 | Socket | `~/.local/state/pytty/ptyd-v1.sock` | `~/.var/app/com.perkelelabs.PyTTY/.local/state/pytty/ptyd-v1.sock` (the same path in the sandbox) |
@@ -2469,6 +2470,29 @@ deb: the package manager installs the package again over the running pytty. The
 replacement of the daemon is tested with a copy of the daemon binary as the new build
 (`crates/pytty-ptyd/tests/daemon.rs` and `upgrade.rs`).
 Not tested: the scopes under a real user manager, and a logout.
+
+### tyttyy in the packages
+
+The rpm and the deb install `/usr/libexec/tyttyy`, and the Flatpak installs a static musl
+`/app/libexec/tyttyy` ([building](building.md#linux-packages)). The app uses `PYTTY_TYTTYY`
+first, then the bundled binary (`<app-path>/libexec/tyttyy` from `/.flatpak-info` inside
+Flatpak), then `~/.local/bin`, `/usr/local/bin`, and `PATH`. The bundled binary is not on the
+host `PATH`, so for `ssh` from another computer and for `tyttyy listen`, a server still needs
+`tyttyy` installed by itself.
+
+- Each session has a holder process, in a scope of its own (`tyttyy-holder-<id>.scope`). It
+  outlives the app and an update of the package or Flatpak: it runs the old file until its
+  program ends, even after Flatpak removes the old deployment.
+- The app talks to the holders through one `tyttyy serve`, which ends with the app. After
+  Relaunch to Update it runs the new file.
+- `/usr/libexec/pytty-ptyd` (and `/app/libexec/pytty-host-agent --ptyd` in Flatpak) stays in
+  the packages. Programs that an older pytty started there move to `tyttyy` at the next launch
+  of the app and run on. It is also used when `tyttyy` cannot start.
+
+`docker/package-test.sh` checks these with the installed rpm and deb packages, and
+`docker/flatpak-test.sh` checks the bundled static musl binary, `pytty doctor`, Relaunch to
+Update, and holder survival after Flatpak removes the previous deployment (without systemd
+scopes, as there is no systemd in the container).
 
 Build notes: Flathub's `rust-stable` extension (rustc 1.98.0) ships no musl standard
 library, so the manifest adds the matching official `rust-std` musl archive (sha256-pinned,

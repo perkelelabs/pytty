@@ -11,8 +11,8 @@ use pytty_core::{
     AgentPaneState, AppUi, Appearance, Axis, CellPoint, ClipboardTarget, CloseRequestId, Event,
     Frame, FrameReader, GridSize, KeyAction, KeyCode, KeyEvent, LayoutRects, Mods, MouseAction,
     MouseButton, MouseEvent, MouseOutcome, PaneId, PaneRect, PasteOutcome, Rect,
-    SELECTION_AUTOSCROLL_INTERVAL, Scroll, SearchCase, SearchQuery, SearchStatus, SpaceId,
-    SpawnOptions, SplitId, TabId, TabMoveState, WindowId, Workspace, WorkspaceEvent,
+    SELECTION_AUTOSCROLL_INTERVAL, SearchCase, SearchQuery, SearchStatus, SpaceId, SpawnOptions,
+    SplitId, TabId, TabMoveState, WindowId, Workspace, WorkspaceEvent,
 };
 use pytty_read::{Agent, Key, Reader, SendKey, SendKeyCode, Session, Source};
 use serde_json::{Map, Value, json};
@@ -528,12 +528,9 @@ impl App {
                 }
             }
             "scroll_to" => {
-                if let (Some(session), Some(row)) = (
-                    pane.and_then(|pane| ws.session(pane)),
-                    message["row"].as_i64(),
-                ) {
-                    let offset = session.scrollbar().offset as isize;
-                    session.scroll(Scroll::Lines(row as isize - offset));
+                let row = message["row"].as_i64();
+                if let (Some(pane), Some(row)) = (pane, row) {
+                    ws.scroll_to_row(pane, usize::try_from(row).unwrap_or(0));
                 }
             }
             "glide" => {
@@ -1267,8 +1264,13 @@ impl App {
         self.state_sent = Instant::now();
         self.machines.follow(ws);
         let new_agent = json!(!ws.config().web.agent.trim().is_empty());
+        let commands = &ws.config().agent_commands;
+        let commands = json!({
+            "claude": commands.claude, "codex": commands.codex, "antigravity": commands.antigravity,
+        });
         for client in self.clients.values_mut() {
             let mut state = state::window(ws, client.view);
+            state.insert("agent_commands".into(), commands.clone());
             state.insert("layout".into(), layout_json(ws, client, &self.pictures));
             state.insert("new_agent".into(), new_agent.clone());
             state.insert("server".into(), json!(self.server));

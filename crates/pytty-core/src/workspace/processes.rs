@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 
 use pytty_pty::{Daemon, SessionId, Upgrade};
 use pytty_vt::GridSize;
+#[cfg(unix)]
+use pytty_vt::Vt;
 
 #[cfg(unix)]
 use super::Notify;
@@ -82,6 +84,28 @@ pub(super) struct Processes {
     machine_retry_after: Option<Instant>,
 }
 
+/// What the terminal of a new `tyttyy` session starts with: the modes, title and directory
+/// that the program set in `pytty-ptyd`, because it does not set them again, and then its
+/// output that no app has read. The screen is not in it ([`Session::ask_repaint`]).
+#[cfg(unix)]
+fn adopt_seed(handed: &pytty_pty::HandedOff) -> Vec<u8> {
+    let snapshot = handed.snapshot.as_deref();
+    let mut seed = match snapshot.and_then(|snapshot| Vt::resume(snapshot).ok()) {
+        Some(vt) => {
+            let mut seed = vt.modes().to_sequences();
+            for (osc, text) in [(2, vt.title()), (7, vt.pwd())] {
+                if !text.is_empty() {
+                    seed.extend_from_slice(format!("\x1b]{osc};{text}\x1b\\").as_bytes());
+                }
+            }
+            seed
+        }
+        None => handed.modes.clone().unwrap_or_default(),
+    };
+    seed.extend_from_slice(&handed.output);
+    seed
+}
+
 impl Processes {
     /// Executable watched for update detection (local `tyttyy` if present, else `pytty-ptyd`).
     pub(super) fn program(&self) -> Option<&Path> {
@@ -112,8 +136,16 @@ impl Workspace {
     }
 
     /// Locate the standalone `tyttyy` binary: `PYTTY_TYTTYY`, next to the executable,
-    /// `../Helpers`, `../libexec`, `~/.local/bin/tyttyy`, or on `PATH`.
+    /// `../Helpers`, `../libexec`, `~/.local/bin/tyttyy`, or on `PATH`. Inside a Flatpak
+    /// sandbox, returns the host path from `PYTTY_TYTTYY` or `<app-path>/libexec/tyttyy`
+    /// from `/.flatpak-info`, or `None` so callers fall back to host `PATH`.
     pub fn find_tyttyy() -> Option<PathBuf> {
+        if pytty_pty::in_flatpak_sandbox() {
+            if let Some(path) = std::env::var_os("PYTTY_TYTTYY").filter(|p| !p.is_empty()) {
+                return Some(PathBuf::from(path));
+            }
+            return pytty_pty::flatpak_bundled_tyttyy();
+        }
         if let Some(path) = std::env::var_os("PYTTY_TYTTYY") {
             let p = PathBuf::from(path);
             if p.is_file() {
@@ -328,13 +360,13 @@ impl Workspace {
     }
 
     /// Enable `tyttyy` as the primary backend for local panes when `[restore] processes` is on.
-    /// Inside a Flatpak sandbox, probes the host once so systems without `tyttyy` seamlessly
-    /// fall back to the bundled `pytty-ptyd`.
+    /// Inside a Flatpak sandbox, uses `PYTTY_TYTTYY` or the bundled `<app-path>/libexec/tyttyy`
+    /// first, and only probes the host `PATH` when neither is present.
     pub fn enable_local_tyttyy(&mut self) {
         #[cfg(unix)]
         {
             let found = Self::find_tyttyy();
-            let host_has_tyttyy = if pytty_pty::in_flatpak_sandbox() {
+            let host_has_tyttyy = if found.is_none() && pytty_pty::in_flatpak_sandbox() {
                 host_has_command("tyttyy")
             } else {
                 false
@@ -752,7 +784,7 @@ impl Workspace {
             cwd: None,
             command: Vec::new(),
             tags,
-            seed: handed.output,
+            seed: adopt_seed(&handed),
         };
         match pytty_pty::tyttyy::adopt_into_tyttyy(&adopt_cmd, &req, handed.master) {
             Ok(sid) => {
@@ -885,7 +917,7 @@ impl Workspace {
                 cwd: None,
                 command: Vec::new(),
                 tags: vec![("pytty_pane".to_owned(), pane.get().to_string())],
-                seed: handed.output,
+                seed: adopt_seed(&handed),
             };
             let new_sid =
                 match pytty_pty::tyttyy::adopt_into_tyttyy(&adopt_cmd, &req, handed.master) {
@@ -923,6 +955,7 @@ impl Workspace {
                     if let Some(title) = reported_title {
                         sess.set_reported_title(Some(title));
                     }
+                    sess.ask_repaint();
                     let focused = self.focused_pane(window) == Some(pane);
                     sess.focus(focused);
                     sess.set_diagnostics_pane(pane);
@@ -1089,17 +1122,29 @@ fn wrap_host_path_with_fd3(cmd: Vec<String>) -> Vec<String> {
 
 #[cfg(unix)]
 pub(crate) fn tyttyy_adopt_command(local_bin: Option<&Path>, in_sandbox: bool) -> Vec<String> {
+    let bin = local_bin
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "tyttyy".to_owned());
     if in_sandbox {
+        if local_bin.is_some() {
+            return vec![
+                "flatpak-spawn".to_owned(),
+                "--host".to_owned(),
+                "--watch-bus".to_owned(),
+                "--forward-fd=3".to_owned(),
+                bin,
+                "adopt".to_owned(),
+                "--socket-fd".to_owned(),
+                "3".to_owned(),
+            ];
+        }
         return wrap_host_path_with_fd3(vec![
-            "tyttyy".to_owned(),
+            bin,
             "adopt".to_owned(),
             "--socket-fd".to_owned(),
             "3".to_owned(),
         ]);
     }
-    let bin = local_bin
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "tyttyy".to_owned());
     vec![
         bin,
         "adopt".to_owned(),
@@ -1114,18 +1159,31 @@ pub(crate) fn tyttyy_handoff_command(
     local_bin: Option<&Path>,
     in_sandbox: bool,
 ) -> Vec<String> {
+    let bin = local_bin
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "tyttyy".to_owned());
     if in_sandbox {
+        if local_bin.is_some() {
+            return vec![
+                "flatpak-spawn".to_owned(),
+                "--host".to_owned(),
+                "--watch-bus".to_owned(),
+                "--forward-fd=3".to_owned(),
+                bin,
+                "handoff".to_owned(),
+                "--socket-fd".to_owned(),
+                "3".to_owned(),
+                session_id.to_owned(),
+            ];
+        }
         return wrap_host_path_with_fd3(vec![
-            "tyttyy".to_owned(),
+            bin,
             "handoff".to_owned(),
             "--socket-fd".to_owned(),
             "3".to_owned(),
             session_id.to_owned(),
         ]);
     }
-    let bin = local_bin
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "tyttyy".to_owned());
     vec![
         bin,
         "handoff".to_owned(),
@@ -1198,12 +1256,22 @@ pub(crate) fn tyttyy_transport_command(
     in_sandbox: bool,
 ) -> Vec<String> {
     if host == "local" {
-        if in_sandbox {
-            return wrap_host_path(vec!["tyttyy".to_owned(), "serve".to_owned()]);
-        }
         let bin = local_bin
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_else(|| "tyttyy".to_owned());
+        if in_sandbox {
+            return if local_bin.is_some() {
+                vec![
+                    "flatpak-spawn".to_owned(),
+                    "--host".to_owned(),
+                    "--watch-bus".to_owned(),
+                    bin,
+                    "serve".to_owned(),
+                ]
+            } else {
+                wrap_host_path(vec![bin, "serve".to_owned()])
+            };
+        }
         return vec![bin, "serve".to_owned()];
     }
 
@@ -1221,6 +1289,20 @@ pub(crate) fn tyttyy_transport_command(
 
     let allow_udp = cfg.is_none_or(|c| c.udp);
     if in_sandbox {
+        if let Some(bin) = local_bin {
+            let mut argv = vec![
+                "flatpak-spawn".to_owned(),
+                "--host".to_owned(),
+                "--watch-bus".to_owned(),
+                bin.to_string_lossy().into_owned(),
+            ];
+            if !allow_udp {
+                argv.push("--no-udp".to_owned());
+            }
+            argv.push(host.to_owned());
+            argv.push("serve".to_owned());
+            return argv;
+        }
         let udp_flag = if allow_udp { "" } else { "--no-udp " };
         // Use local host `tyttyy` UDP bridge if installed, otherwise fall back directly to ssh.
         return vec![
@@ -1258,12 +1340,17 @@ pub(crate) fn tyttyy_transport_command(
 #[cfg(test)]
 mod tests {
     use super::tyttyy_transport_command;
+    #[cfg(unix)]
+    use super::{tyttyy_adopt_command, tyttyy_handoff_command};
     use crate::config::HostConfig;
     use std::path::Path;
 
     #[test]
     fn transport_command_local_native_and_flatpak() {
         let local = Path::new("/home/u/.local/bin/tyttyy");
+        let bundled = Path::new(
+            "/var/lib/flatpak/app/com.perkelelabs.PyTTY/x86_64/stable/abc/files/libexec/tyttyy",
+        );
         assert_eq!(
             tyttyy_transport_command("local", None, Some(local), false),
             vec!["/home/u/.local/bin/tyttyy", "serve"]
@@ -1273,7 +1360,17 @@ mod tests {
             vec!["tyttyy", "serve"]
         );
         assert_eq!(
-            tyttyy_transport_command("local", None, Some(local), true),
+            tyttyy_transport_command("local", None, Some(bundled), true),
+            vec![
+                "flatpak-spawn",
+                "--host",
+                "--watch-bus",
+                "/var/lib/flatpak/app/com.perkelelabs.PyTTY/x86_64/stable/abc/files/libexec/tyttyy",
+                "serve",
+            ]
+        );
+        assert_eq!(
+            tyttyy_transport_command("local", None, None, true),
             vec![
                 "flatpak-spawn",
                 "--host",
@@ -1291,6 +1388,9 @@ mod tests {
     #[test]
     fn transport_command_remote_udp_and_no_udp_and_fallback() {
         let local = Path::new("/home/u/.local/bin/tyttyy");
+        let bundled = Path::new(
+            "/var/lib/flatpak/app/com.perkelelabs.PyTTY/x86_64/stable/abc/files/libexec/tyttyy",
+        );
         assert_eq!(
             tyttyy_transport_command("server", None, Some(local), false),
             vec!["/home/u/.local/bin/tyttyy", "server", "serve"]
@@ -1311,11 +1411,77 @@ mod tests {
             tyttyy_transport_command("server", Some(&no_udp), Some(local), false),
             vec!["/home/u/.local/bin/tyttyy", "--no-udp", "server", "serve"]
         );
+        assert_eq!(
+            tyttyy_transport_command("server", None, Some(bundled), true),
+            vec![
+                "flatpak-spawn",
+                "--host",
+                "--watch-bus",
+                "/var/lib/flatpak/app/com.perkelelabs.PyTTY/x86_64/stable/abc/files/libexec/tyttyy",
+                "server",
+                "serve",
+            ]
+        );
+        assert_eq!(
+            tyttyy_transport_command("server", Some(&no_udp), Some(bundled), true),
+            vec![
+                "flatpak-spawn",
+                "--host",
+                "--watch-bus",
+                "/var/lib/flatpak/app/com.perkelelabs.PyTTY/x86_64/stable/abc/files/libexec/tyttyy",
+                "--no-udp",
+                "server",
+                "serve",
+            ]
+        );
         let flatpak = tyttyy_transport_command("server", None, None, true);
         assert_eq!(&flatpak[..3], ["flatpak-spawn", "--host", "--watch-bus"]);
         assert_eq!(flatpak.last().map(String::as_str), Some("server"));
         assert!(flatpak[5].contains("exec tyttyy \"$1\" serve"));
         assert!(flatpak[5].contains("exec ssh -T \"$1\" tyttyy serve"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn adopt_and_handoff_commands_native_and_flatpak() {
+        let bundled = Path::new(
+            "/var/lib/flatpak/app/com.perkelelabs.PyTTY/x86_64/stable/abc/files/libexec/tyttyy",
+        );
+        assert_eq!(
+            tyttyy_adopt_command(Some(bundled), true),
+            vec![
+                "flatpak-spawn",
+                "--host",
+                "--watch-bus",
+                "--forward-fd=3",
+                "/var/lib/flatpak/app/com.perkelelabs.PyTTY/x86_64/stable/abc/files/libexec/tyttyy",
+                "adopt",
+                "--socket-fd",
+                "3",
+            ]
+        );
+        assert_eq!(
+            tyttyy_adopt_command(None, true)[..4],
+            ["flatpak-spawn", "--host", "--watch-bus", "--forward-fd=3"]
+        );
+        assert_eq!(
+            tyttyy_handoff_command("sess-1", Some(bundled), true),
+            vec![
+                "flatpak-spawn",
+                "--host",
+                "--watch-bus",
+                "--forward-fd=3",
+                "/var/lib/flatpak/app/com.perkelelabs.PyTTY/x86_64/stable/abc/files/libexec/tyttyy",
+                "handoff",
+                "--socket-fd",
+                "3",
+                "sess-1",
+            ]
+        );
+        assert_eq!(
+            tyttyy_handoff_command("sess-1", None, false),
+            vec!["tyttyy", "handoff", "--socket-fd", "3", "sess-1"]
+        );
     }
 
     #[test]

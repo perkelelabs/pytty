@@ -111,7 +111,8 @@ impl Workspace {
     /// through panes that the user only passes (navigation mode with a terminal area that
     /// follows the selection). The end of the pause records the pane that has the keyboard
     /// focus then, so only the pane where the mode ends goes in. The user also sees the
-    /// result only of that pane ([`Workspace::see_result`]). When the mode ends in another
+    /// result only of that pane ([`Workspace::see_result`]), and not a result that came while
+    /// the user was in the pane: the mode started there, and the user did not leave it. When the mode ends in another
     /// window, give the first pane of the old window the focus again before the end of the
     /// pause: the old window keeps the keyboard focus until the other window comes to the
     /// front (navigation mode does this).
@@ -120,7 +121,9 @@ impl Workspace {
         if !paused {
             for pane in self.keyboard_focus(&self.all_windows()) {
                 self.record_focus(pane);
-                self.see_result(pane);
+                if !self.done_in_focus(pane) {
+                    self.see_result(pane);
+                }
             }
         }
     }

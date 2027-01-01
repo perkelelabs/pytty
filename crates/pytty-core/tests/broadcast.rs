@@ -6,7 +6,7 @@ mod common;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
-use common::{script, without_pty};
+use common::{script, settle, without_pty};
 use pytty_core::workspace::AppUi;
 use pytty_core::{
     Action, Broadcast, Config, Direction, Frame, KeyAction, KeyCode, KeyEvent, Mods, Notify,
@@ -118,6 +118,7 @@ impl Harness {
                 self.frame(pane);
             }
             if panes.iter().all(|&pane| self.screen(pane).contains(text)) {
+                settle();
                 return;
             }
             let left = deadline.saturating_duration_since(Instant::now());

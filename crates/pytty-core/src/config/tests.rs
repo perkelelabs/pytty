@@ -732,7 +732,7 @@ fn skipped(config: &Config) -> Vec<String> {
 }
 
 /// The good setting at the end of each file of `skips_each_fault_alone`.
-const GOOD: &str = "\n[clipboard]\ncopy_on_select = true\n";
+const GOOD: &str = "\n[clipboard]\ncopy_on_select = false\n";
 
 /// Each kind of fault alone: pytty skips the entry, says where it is and why, and applies
 /// the rest of the file.
@@ -906,7 +906,7 @@ fn skips_each_fault_alone() {
             "{}",
             problems[0]
         );
-        assert!(config.clipboard.copy_on_select, "{text}: the rest applies");
+        assert!(!config.clipboard.copy_on_select, "{text}: the rest applies");
         assert_eq!(
             config.diagnostics(Platform::Linux),
             problems,

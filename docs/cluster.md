@@ -184,7 +184,9 @@ The member that is asked runs its command as for its own user, and never asks a 
 `address` of the own member in `hello` is the first IP of the device in Tailscale. When two members connect
 to each other at the same time, both keep the connection that the member with the smaller `id` made. Of
 two connections from the same side the newer one stays. A lost member is called again after 1 s, and then
-after twice the time each time, up to 60 s.
+after twice the time each time, up to 60 s. A device that the app only found in the tailnet, and that never
+answered as a member, can have no pytty: there the time goes up to 15 min. It gets an attempt at once when it comes
+online, when the network changes, and when the app opens or shows its machines.
 
 The state is `{"spaces","tabs","sessions"}`. A session is `"<machine>/<id>"`, and each value that can change is
 `{"at":[<ms>,"<member id>"],"is":...}`:
