@@ -230,7 +230,11 @@ final class Core {
     }
 
     /// What the programs of a space or a machine need, the most urgent of them.
-    enum ProgramState { case none, blocked, error, done, working, idle }
+    enum ProgramState {
+        case none, blocked, error, done, working, idle
+
+        var needsUser: Bool { [.blocked, .error, .done].contains(self) }
+    }
 
     private static func state(_ state: PyTTYProgramState) -> ProgramState {
         switch state {
@@ -272,17 +276,23 @@ final class Core {
     }
 
     /// The agent of a pane.
-    struct Agent: Equatable {
+    struct Agent: Identifiable, Equatable {
+        var pane: UInt64
+        var space: UInt64
         /// Its place in the agents list, from 0.
         var rank: Int
         /// The program, with its own status text.
         var program: String
+        /// The heading when `title` is absent.
+        var heading: String
         /// What it works on, when that says more than the name of the program.
         var title: String?
         var state: ProgramState
         /// `Needs you`, `Working`, ...
         var stateText: String?
         var needsUser: Bool
+        /// Not the number alone: tabs and spaces have the same ones.
+        var id: String { "agent \(pane)" }
     }
 
     /// The agents by pane, in the order of the agents list.
@@ -295,7 +305,9 @@ final class Core {
                 let agents = userdata.assumingMemoryBound(to: [UInt64: Agent].self)
                 guard agents.pointee[row.pane] == nil else { return }
                 agents.pointee[row.pane] = Agent(
-                    rank: agents.pointee.count, program: String(cString: row.subtitle), title: row.title.map { String(cString: $0) },
+                    pane: row.pane, space: row.space, rank: agents.pointee.count,
+                    program: String(cString: row.subtitle), heading: String(cString: row.heading),
+                    title: row.title.map { String(cString: $0) },
                     state: Core.state(row.state), stateText: row.state_text.map { String(cString: $0) }, needsUser: row.attention)
             }, sink)
         }

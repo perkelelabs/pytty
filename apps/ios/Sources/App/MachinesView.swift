@@ -18,6 +18,9 @@ struct MachinesView: View {
         NavigationStack {
             ScrollViewReader { reader in
                 List {
+                    if !model.agentsList.isEmpty {
+                        Section("Agents") { ForEach(model.agentsList) { row($0) } }
+                    }
                     let favorites = model.spaces.flatMap { space in space.tabs.filter(\.isFavorite).map { Favorite(tab: $0, space: space) } }
                     if !favorites.isEmpty {
                         Section("Favorites") {
@@ -71,8 +74,9 @@ struct MachinesView: View {
                 .onAppear {
                     // A computer that got its pytty a moment ago would else wait for minutes.
                     model.reconnect()
-                    // The favorites are at the top.
-                    guard !model.spaces.contains(where: { $0.tabs.contains(where: \.isFavorite) }) else { return }
+                    // The agents and favorites are at the top.
+                    guard model.agentsList.isEmpty,
+                          !model.spaces.contains(where: { $0.tabs.contains(where: \.isFavorite) }) else { return }
                     reader.scrollTo(model.activeTab.map { Row.ID.tab($0.id) }, anchor: .center)
                 }
             }
@@ -121,6 +125,34 @@ struct MachinesView: View {
     private func go(_ action: () -> Void) {
         action()
         if isSheet { dismiss() }
+    }
+
+    private func row(_ agent: Core.Agent) -> some View {
+        let space = model.spaces.first { $0.id == agent.space }
+        let machine = model.machines.first { $0.id == space?.machine }
+        let isActive = agent.pane == model.activeTab?.pane
+        let place = [machine?.name, space?.name, agent.program].compactMap(\.self).joined(separator: " · ")
+        return Button { go { model.select(agent) } } label: {
+            HStack(spacing: 12) {
+                ZStack {
+                    if agent.state == .idle || agent.state == .none {
+                        Image(systemName: "circle").font(.footnote).foregroundStyle(.tertiary).accessibilityLabel("Idle")
+                    } else {
+                        StateIcon(state: agent.state)
+                    }
+                }
+                .frame(width: 22)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(agent.title ?? agent.heading).lineLimit(1).fontWeight(agent.state.needsUser ? .semibold : .regular)
+                    Text(place).font(.footnote).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                }
+                Spacer(minLength: 0)
+                if isActive { Image(systemName: "checkmark").foregroundStyle(.tint).fontWeight(.semibold) }
+            }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isActive ? .isSelected : [])
     }
 
     /// A row of a machine: a space, or a tab of it.

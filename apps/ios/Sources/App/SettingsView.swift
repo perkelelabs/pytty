@@ -32,6 +32,11 @@ struct SettingsView: View {
                     }
                 }
                 Section {
+                    Toggle("Show Agents Above Machines", isOn: $model.showsAgents)
+                } footer: {
+                    Text("One list of the agents of all machines, in the order that you chose for the tabs.")
+                }
+                Section {
                     Toggle("Close Keyboard After Return", isOn: $closesKeyboard)
                 } footer: {
                     Text("Tap the terminal to open it again.")

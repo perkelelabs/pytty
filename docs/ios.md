@@ -34,8 +34,10 @@ A second serial port (`ports.sock`) carries the list of the ports that the Linux
 ## Machines, spaces and tabs
 
 The core has the machines, the spaces and the tabs, as in the desktop apps. The button at the left of the
-tabs shows all of them, and the terminals are pages that follow the finger. Only the page where it
-stops takes the keyboard and gives its size to the program. The magnifying glass (Command+Shift+P
+tabs shows all of them. With *Show Agents Above Machines* in the settings (off by default), a list of the
+agents of all machines is above them, in the order that the user chose for the tabs.
+The terminals are pages that follow the finger. Only the page where it stops
+takes the keyboard and gives its size to the program. The magnifying glass (Command+Shift+P
 on a keyboard) finds an open tab of any machine by its title, space, machine or folder, and some commands, such as
 *Undo Close*: it is the [command palette](core-api.md#command-palette) of the core. *New Agent* runs the
 command from the settings in a new tab. With *Close Keyboard After Return* in the settings, a Return without

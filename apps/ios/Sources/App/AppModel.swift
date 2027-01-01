@@ -14,6 +14,11 @@ final class AppModel {
     private(set) var activeSpace: Core.Space?
     /// The agents by tab.
     private(set) var agents: [UInt64: Core.Agent] = [:]
+    /// The agents of all machines, in the order of the core. Empty when the user does not want the list.
+    var agentsList: [Core.Agent] { showsAgents ? agents.values.sorted { $0.rank < $1.rank } : [] }
+    var showsAgents = Preferences.showsAgents {
+        didSet { Preferences.showsAgents = showsAgents }
+    }
     var sortsByPriority = Preferences.sortsByPriority {
         didSet {
             Preferences.sortsByPriority = sortsByPriority
@@ -333,6 +338,14 @@ final class AppModel {
         let tabChanged = pytty_app_focus_pane(core.handle, tab.pane)
         if spaceChanged || tabChanged { needsRefresh = true }
         core.poll()
+    }
+
+    func select(_ agent: Core.Agent) {
+        guard let core else { return }
+        stopWaiting()
+        _ = pytty_app_activate_pane(core.handle, agent.pane)
+        core.poll()
+        refresh()
     }
 
     func find(_ query: String) -> [Core.PaletteItem] { core?.palette(query) ?? [] }
@@ -741,9 +754,9 @@ final class AppModel {
         let (spaces, active) = core.spaces(of: window)
         let shown = spaces.indices.contains(active) ? spaces[active] : nil
         let machines = core.machines(of: window)
+        let agents = core.agents(of: window)
         if spaces != self.spaces { self.spaces = spaces }
         if shown != activeSpace { activeSpace = shown }
-        let agents = core.agents(of: window)
         if agents != self.agents { self.agents = agents }
         if machines != self.machines { self.machines = machines }
         let newLink = activeMachine?.link
