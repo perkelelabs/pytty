@@ -500,7 +500,9 @@ sidebar, so the rectangles of panes, dividers and title bars have its width in t
   of the row follows below the pointer in the sidebar and the row dims. The spaces that do not take
   the tab (`move_tab_to_space_unavailable`) dim too, and over them the pointer is the
   not-allowed one. A drop in another window does nothing. A right-click on the row has
-  "Move to Space" with the other spaces of the machine on screen, or one dimmed item with the reason.
+  "Move to Space" with the other spaces of the machine on screen (or one dimmed item with the reason)
+  and "Add to Favorites" / "Remove from Favorites" (`set_tab_favorite`). Favorite tabs and agent rows
+  show a star (`★ `); right-clicking a tab in the tab strip opens a "Favorite" toggle menu.
   A heading row and a pinned pane, which is in no tab, have neither.
 - Right-click on a space: Rename Space…, Move Tab Here, Move Up, Move Down, Close Space.
   Rename Space (also `Ui { ui: RenameSpace }`) asks in a small dialog

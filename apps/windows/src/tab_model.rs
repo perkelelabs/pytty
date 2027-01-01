@@ -4,6 +4,24 @@
 
 use pytty_core::{LayoutNodeKind, PaneId, TabSnapshot, WindowSnapshot};
 
+/// Prefix a tab or agent title with a star (`★ `) when the tab is a favorite, matching Linux.
+pub fn favorite_title(title: &str, favorite: bool) -> String {
+    if favorite {
+        format!("\u{2605} {title}")
+    } else {
+        title.to_owned()
+    }
+}
+
+/// The label of the favorite item in an agent row's context menu, matching Linux.
+pub fn agent_favorite_label(favorite: bool) -> &'static str {
+    if favorite {
+        "Remove from Favorites"
+    } else {
+        "Add to Favorites"
+    }
+}
+
 /// Every pane in a tab's nodes, in visual order: the tab's own and the window's pinned pane.
 pub fn panes(tab: &TabSnapshot) -> impl Iterator<Item = PaneId> + '_ {
     tab.nodes.iter().filter_map(|node| match node.kind {
@@ -100,5 +118,13 @@ mod tests {
             status_panes(&snapshot(&layout)),
             vec![vec![a], vec![c, b, child]]
         );
+    }
+
+    #[test]
+    fn favorite_title_and_menu_label_match_linux() {
+        assert_eq!(favorite_title("shell", false), "shell");
+        assert_eq!(favorite_title("shell", true), "\u{2605} shell");
+        assert_eq!(agent_favorite_label(false), "Add to Favorites");
+        assert_eq!(agent_favorite_label(true), "Remove from Favorites");
     }
 }
