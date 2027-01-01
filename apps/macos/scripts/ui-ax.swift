@@ -39,7 +39,7 @@
 // toolbar); a sheet on it is searched instead when there is one. The controls are counted
 // without the sidebar (AX identifier "settings-sidebar") and its search field
 // ("settings-search"), so they do not move the indexes.
-// Every run first waits (30 s max) for that window and for its tree to hold still. An action
+// Every run first waits (3 s max) for that window and for its tree to hold still. An action
 // returns once the window showed its effect: the tree changed and held still again (the
 // Settings write the config file while they handle the action, so it is written by then).
 // One tree fetch asks each element for all its attributes at once
@@ -98,7 +98,7 @@ let shortcutsPage = "Keyboard Shortcuts"
 func note(_ message: String) { FileHandle.standardError.write(Data("ui-ax: \(message)\n".utf8)) }
 
 /// The longest wait for a window that holds still.
-let settleLimit = 30.0
+let settleLimit = 3.0
 
 /// The reads of a window until it holds still: their number, time and size, for the messages.
 final class Reads {

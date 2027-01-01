@@ -1371,7 +1371,7 @@ window's tab bar, `spaces-tab-drag`); `keys <chord>...` presses keys through the
 input method gets them as from a keyboard (it does not get the app's own events of `appkey:`;
 `key-sequences-input-method`); `click`, `drag` and `keys` refuse to run outside a virtual machine. It fetches a page's tree in
 one pass (each element's attributes in one request, a page in about 0.2 s, where System Events
-took 2 to 9 s), waits (30 s at most) for the Settings window and for its tree to hold still,
+took 2 to 9 s), waits (3 s at most) for the Settings window and for its tree to hold still,
 and returns from an action once the window shows its effect: the tree changed and held still
 again (an action that shows nothing is waited for 2 s and noted on stderr). The Settings write
 the config file while they handle the action, so a check reads it right after, with no fixed
