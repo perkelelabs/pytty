@@ -655,7 +655,12 @@ AutoRun commands of cmd.exe do not run. cmd.exe as the program that the user wri
 
 `apps/windows/packaging/package.ps1 -Target <triple>` turns a release build (plus
 `fetch-conpty.sh <triple> release`) into `dist/pytty-setup-<version>-<x64|arm64>.exe`, the
-installer, and `dist/pytty-<version>-<x64|arm64>.zip`, the same app portable:
+installer, and `dist/pytty-<version>-<x64|arm64>.zip`, the same app portable. It runs on
+Windows. In WSL, `just windows package` (`package.sh`) makes the installer, and
+`just windows install` also installs it
+([building](building.md#install-in-windows-from-wsl)). The two scripts get the files from
+`apps/windows/packaging/stage.sh`, the only list of them (`package.ps1` runs it with the bash
+of Git for Windows):
 
 | File | What |
 |---|---|
@@ -664,6 +669,7 @@ installer, and `dist/pytty-<version>-<x64|arm64>.zip`, the same app portable:
 | `conpty.dll`, `OpenConsole.exe` | Sideloaded ConPTY |
 | `web\` | The files of the web page ([web.md](web.md)), from `apps/web/build.sh target/windows/web` |
 | `LICENSE.txt`, `licenses.md` | pytty's license and third-party notices |
+| `build-info` | The version, the `git describe` output and a random text of this package ([building](building.md#version)) |
 | `pytty-setup.exe` | Installed copies only: the uninstaller Apps & features runs |
 
 The app takes `--cwd <dir>` (first window's shell starts there; no session restore) and
@@ -709,7 +715,8 @@ stays where the installed copy is) and adds, all under HKCU:
 Exit codes (a contract: the winget manifest maps them): 0 done, 1 failed (an install rolled
 back), 2 bad command line, 3 cancelled, 4 pytty is running, 5 a newer pytty is installed,
 6 another pytty-setup is running (a `Local\pytty-setup` mutex). It is a GUI-subsystem program,
-so shells do not wait for it: use `Start-Process -Wait` or `start /wait`. `--help` prints to
+so the shells of Windows do not wait for it: use `Start-Process -Wait` or `start /wait`. A
+shell in WSL waits for it and gets the exit code. `--help` prints to
 the console it was started from.
 
 Because setup does not replace a running pytty, a running pytty never has a newer build on
@@ -725,7 +732,7 @@ have the new PATH). The work runs on a thread that the dialog's timer polls. Set
 page it shows (`page: Done`), which is what CI waits for when it drives the dialog.
 
 **Payload.** The build script packs the staged files (`PYTTY_SETUP_STAGE=<dir>`, set by
-`package.ps1`) into the exe: a file table, one zstd frame with the files in table order, and a
+`package.ps1` and `package.sh`) into the exe: a file table, one zstd frame with the files in table order, and a
 SHA-256 of all of it, which setup checks before it reads anything else (layout:
 `src/payload/format.rs`). Compression is zstd at level 19 with long-distance matching over a
 window that spans the whole stream: `bin\pytty.exe` shares most of its code with `pytty.exe`,
@@ -736,7 +743,7 @@ crate, in the build script only, about 20 s); setup decodes with `ruzstd`, in pu
 shipped exe has no C in it: 0.1 s for the x64 payload on an M-series core (C zstd takes a third
 of that), and it checks the frame's checksum as well. The x64 installer is 11 MB: the 10 MB
 payload and 1.2 MB of setup. Without `PYTTY_SETUP_STAGE` the payload is empty and the binary
-only uninstalls: `package.ps1` builds that first and stages it as `pytty-setup.exe`, so the
+only uninstalls: the two scripts build that first and stage it as `pytty-setup.exe`, so the
 installed uninstaller is not a second copy of the payload.
 
 **Upgrades and rollback.** Setup extracts into `<dir>.pytty-setup-new` next to the install
@@ -813,7 +820,7 @@ the zip as the `pytty-windows-<target>` artifact, then `test-install.ps1`: senti
 (one with a `%variable%`) go into the user PATH; the dialog is driven with task dialog messages
 (the welcome and done pages are captured as `setup-welcome.png` and `setup-done.png`); the
 files, shortcut target and AppUserModelID, toast key, verb commands, uninstall entry and PATH
-(type and text) are checked; `pytty help` through PATH must reach `bin\`; the full self-test
+(type and text) are checked; `pytty help` through PATH must reach `bin\`, and `build-info` must name its version; the full self-test
 runs against the app the shortcut points to; the verb's `--cwd "<dir>\."` must start the shell
 in that folder; with pytty running, `--quiet` must exit 4 and change nothing, and
 `--quiet --close-running` must close it and replace the files while keeping a foreign file;
@@ -850,7 +857,7 @@ against a running exe, the shortcut's AppUserModelID) have unit tests that the `
 |---|---|
 | `scripts/fetch-conpty.sh` | Sideloaded ConPTY next to the exe |
 | `scripts/self-test.ps1`, `scripts/run-logged.ps1` | CI self-test script; start pytty with its log in a file and wait |
-| `packaging/` | `package.ps1` (installer, zip, signing hook), `test-install.ps1`, `winget/` draft; the installer itself is `apps/windows-installer` (crate `pytty-setup`, see [Packaging](#packaging)) |
+| `packaging/` | `stage.sh` (the list of the files), `package.ps1` (installer, zip, signing hook), `package.sh` (installer, in WSL), `test-install.ps1`, `winget/` draft; the installer itself is `apps/windows-installer` (crate `pytty-setup`, see [Packaging](#packaging)) |
 | `src/launch.rs`, `src/console.rs` | App arguments (`--cwd`, `--toggle-quick-terminal`); `bin\pytty.exe` console CLI |
 | `build/main.rs`, `build/res.rs`, `build/icon.rs` | `.res` writer (icon group, `RT_MANIFEST`, `VS_VERSIONINFO`), procedural icon, linker args (`pytty.res`, `/MANIFEST:NO`) |
 | `resources/pytty.manifest` | PerMonitorV2, long paths, UTF-8 code page, segment heap, Common Controls 6, asInvoker |

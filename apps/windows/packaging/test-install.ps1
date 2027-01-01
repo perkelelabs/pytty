@@ -12,7 +12,8 @@ elevation):
    clicked, the done page (waited for in setup's log) captured, Close clicked.
 3. The files, the Start-menu shortcut (target and AppUserModelID), the toast registration,
    the "Open PyTTY here" verbs, the uninstall entry and the PATH entry must be there.
-4. `pytty help` from the updated PATH must reach the console CLI in bin\.
+4. `pytty help` from the updated PATH must reach the console CLI in bin\, and build-info must
+   name its version.
 5. The full self-test against the app the shortcut points to, with the CLI found on PATH.
 6. The Explorer verb's command line (`--cwd "<dir>\."`) must start the shell in that folder.
 7. An upgrade while pytty runs: `--quiet` alone must refuse with exit code 4 and change
@@ -41,7 +42,7 @@ $Setup = (Resolve-Path $Setup).Path
 $installDir = Join-Path $env:LOCALAPPDATA 'Programs\pytty'
 $app = Join-Path $installDir 'pytty.exe'
 $binDir = Join-Path $installDir 'bin'
-$files = 'pytty.exe', 'conpty.dll', 'OpenConsole.exe', 'bin\pytty.exe', 'pytty-setup.exe', 'LICENSE.txt', 'licenses.md'
+$files = 'pytty.exe', 'conpty.dll', 'OpenConsole.exe', 'bin\pytty.exe', 'pytty-setup.exe', 'LICENSE.txt', 'licenses.md', 'build-info'
 $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'pytty.lnk'
 $verbs = 'Directory\Background', 'Directory', 'Drive' |
     ForEach-Object { "HKCU:\Software\Classes\$_\shell\pytty" }
@@ -177,6 +178,8 @@ try {
     Check ($cli -eq (Join-Path $binDir 'pytty.exe')) "pytty on PATH is $cli"
     $help = pytty help
     Check ($LASTEXITCODE -eq 0 -and ($help -join "`n") -match 'set-badge') 'pytty help lists the CLI commands'
+    $version = (pytty --version) -replace '^pytty '
+    Check ((Get-Content (Join-Path $installDir 'build-info')) -contains "version = `"$version`"") "build-info names $version"
 
     # 5. The self-test against the app the shortcut starts; the CLI comes from PATH.
     & (Join-Path $PSScriptRoot '../scripts/self-test.ps1') -Exe $target -Cli 'pytty' -Out (Join-Path $Out 'self-test')

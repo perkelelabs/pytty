@@ -20,7 +20,9 @@ The `justfile` gives short names to the common commands: `just` lists them. For 
 `just linux rpm` and `just linux flatpak` build an install-tested package into `dist/`
 (`scripts/ci/linux.sh package`), and `just install` installs the app for daily use (macOS:
 `apps/macos/scripts/install.sh`; Linux: the Flatpak, per user, then `just ext-install`,
-then the check `just linux flatpak-check`, below). `just install-fast` (Linux) installs as
+then the check `just linux flatpak-check`, below). In WSL, `just windows install` installs the
+Windows app in Windows (see [Install in Windows from WSL](#install-in-windows-from-wsl)).
+`just install-fast` (Linux) installs as
 `just install` does, but without the Flatpak lint and the install test, thus it is faster.
 It also runs `just ext-install` and the check. On Linux, `just uninstall` removes pytty
 (the Flatpak of the user and the `.deb`) and prints what it keeps: the config, the state,
@@ -122,8 +124,8 @@ commands on the core crates.
    sudo ln -sf "/opt/zig-${arch}-linux-0.16.0/zig" /usr/local/bin/zig
    ```
 
-5. Install the Windows cross toolchain (the Rust MSVC target and `cargo-xwin`):
-   `just windows setup`.
+5. Install the Windows cross toolchain (the Rust MSVC target, the target
+   `wasm32-unknown-unknown` for the web page, and `cargo-xwin`): `just windows setup`.
 
 6. Do a check of the host: `just lint` and `just test`.
 
@@ -159,7 +161,7 @@ version again (`pytty-ipc`, `pytty-cli`, `pytty-ffi`, the Linux and Windows apps
 `PYTTY_GIT_DESCRIBE`, only a change of its value does that; `apps/macos/scripts/build-core.sh`
 sets it for this reason.
 
-Each Linux package and macOS app bundle has a small TOML file `build-info`, which `scripts/build-info.sh` writes
+Each Linux package, Windows package and macOS app bundle has a small TOML file `build-info`, which `scripts/build-info.sh` writes
 from the built binary:
 
 ```toml
@@ -171,8 +173,10 @@ build = "6f1c0a52"                   # random: no two packages have the same one
 A running pytty reads the `build-info` of the installed build, not its own, to find out if a
 newer build is installed (the notice "Relaunch to Update"). The file is at
 `/usr/share/pytty/build-info` in the `.deb` and the `.rpm` (`docker/package.sh`), at
-`/app/share/pytty/build-info` in the Flatpak (the manifest), and at
-`Contents/Resources/build-info` in `PyTTY.app` (`apps/macos/scripts/bundle.sh`). The Flatpak app reads the file of
+`/app/share/pytty/build-info` in the Flatpak (the manifest), at
+`Contents/Resources/build-info` in `PyTTY.app` (`apps/macos/scripts/bundle.sh`), and next to
+`pytty.exe` in the Windows packages (`apps/windows/packaging/stage.sh`). The Windows app does
+not read it yet. The Flatpak app reads the file of
 the installed deployment on the host, through the link `active` next to its own deployment.
 The install tests check that the file names the version of the installed binary. A build that
 is not a package (a source tree, `scripts/linux.sh build`) has no `build-info`: it counts as a
@@ -278,7 +282,9 @@ from the ziglang.org tarball, as `scripts/vm/linux-provision.sh` does.
 
 | Task | Command |
 |---|---|
-| Set up the cross toolchain (Rust MSVC target, latest cargo-xwin; Zig separately) | `just windows setup` |
+| Set up the cross toolchain (Rust MSVC and wasm targets, latest cargo-xwin; Zig separately) | `just windows setup` |
+| Installer, in WSL (`dist/pytty-setup-<version>-x64.exe`) | `just windows package` |
+| Build and install in Windows, in WSL (see [below](#install-in-windows-from-wsl)) | `just windows install` |
 | Release build (`target/windows/x86_64-pc-windows-msvc/release/pytty.exe`) | `just windows` |
 | Type check + lints | `just windows clippy` (`CARGO_TARGET_DIR=target/windows cargo xwin clippy --locked -p pytty-windows --all-targets --target x86_64-pc-windows-msvc`) |
 | Build `pytty.exe` (debug: console subsystem, logs on stderr) | `CARGO_TARGET_DIR=target/windows cargo xwin build --target x86_64-pc-windows-msvc -p pytty-windows` |
@@ -290,7 +296,7 @@ from the ziglang.org tarball, as `scripts/vm/linux-provision.sh` does.
 | Installer and zip (on Windows, after a release build and `fetch-conpty.sh <triple> release`, see [windows.md](windows.md#packaging)) | `apps/windows/packaging/package.ps1 -Target x86_64-pc-windows-msvc` |
 | Install, self-test, upgrade and uninstall it (on Windows) | `apps/windows/packaging/test-install.ps1 -Setup dist\pytty-setup-<version>-x64.exe -Out install-test` |
 | Installer logic tests (any host) | `cargo test -p pytty-setup` |
-| Installer from macOS (stage the files as `package.ps1` does, the payload-less build as `pytty-setup.exe` among them) | `PYTTY_SETUP_STAGE=<stage> CARGO_TARGET_DIR=target/windows cargo xwin build --release -p pytty-setup --target x86_64-pc-windows-msvc` |
+| Installer from macOS (stage the files that `apps/windows/packaging/stage.sh` lists, without `build-info`, and the payload-less build as `pytty-setup.exe`) | `PYTTY_SETUP_STAGE=<stage> CARGO_TARGET_DIR=target/windows cargo xwin build --release -p pytty-setup --target x86_64-pc-windows-msvc` |
 | Wine smoke run (starts without GPU, logs the pane screen, exits 0 after 4 s) | `PYTTY_SMOKE_EXIT_MS=4000 WINEPREFIX=/tmp/pytty-wine "$HOME/Library/Application Support/com.isaacmarovitz.Whisky/Libraries/Wine/bin/wine64" target/windows/x86_64-pc-windows-msvc/debug/pytty.exe` |
 
 Output: `target/windows/<target>/<profile>/pytty.exe` (and `pytty-console.exe`, the console CLI
@@ -298,6 +304,45 @@ packaged as `bin\pytty.exe`). Icon, version info and the application
 manifest are embedded by the build script without `rc.exe`/`llvm-rc`. On non-Windows hosts the
 crate builds as a stub binary so `cargo build --workspace` keeps working. Logs go to
 `OutputDebugString` (DebugView) and, in debug builds or while a `PYTTY_DEBUG_SCRIPT` runs, stderr. Design notes: [windows.md](windows.md).
+
+### Install in Windows from WSL
+
+`just windows install` builds pytty in WSL and installs it in the Windows that WSL runs on, for
+the current Windows user. Quit pytty first: the command does not close it. Each part also runs
+alone:
+
+1. `just windows package` (`apps/windows/packaging/package.sh`) makes
+   `dist/pytty-setup-<version>-<arch>.exe`. It stops when a tool is missing and names the
+   command that installs it. It installs no tool. It makes no zip and signs nothing.
+2. `apps/windows/scripts/install.sh` copies the installer to a new folder in the `%TEMP%` of
+   Windows, runs it with `--quiet`, removes the folder, and compares the version of the
+   installed `bin\pytty.exe` with the build.
+
+When a step fails, the command says what to do. For a failure of the installer, it also prints
+the end of the log, and its exit code is the one of `pytty-setup`
+([windows.md](windows.md#packaging)). The installed version stays as it was.
+
+The two commands work only in WSL. `build-info` has the version that `pytty-console.exe`
+prints, and macOS cannot run that program. An x64 computer cannot run the arm64 build, so it
+cannot make the arm64 package.
+
+Time of each step, measured on 2027-01-01 in WSL 2 with 7 cargo jobs:
+
+| Step | New version | No change |
+|---|---|---|
+| App | 125 s | 1 to 2 s |
+| ConPTY (in the cache) | 1 s | 1 s |
+| Web page | 50 s | 22 to 56 s |
+| Files of the package | 4 s | 1 to 3 s |
+| `pytty-setup` without the files (the uninstaller) | 24 s | 8 to 11 s |
+| `pytty-setup` with the files (zstd level 19) | 132 s | 56 to 85 s |
+| Install | 13 s | 13 s |
+
+"New version" is the first build with a different `git describe` output, such as after a
+commit, with the dependencies in the cache. The two web page builds found their crates in the
+cache. The first build of the app with an empty cache took 8 min 15 s. A run with no change
+still takes 2 min to 2 min 20 s: each run compresses the page again, and `build-info` is
+different in each package, so the installer is packed again.
 
 ## macOS app
 

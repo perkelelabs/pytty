@@ -10,12 +10,8 @@ Expects `cargo build --release -p pytty-windows --target <Target>` and
     pytty-setup-<version>-<arch>.exe   the installer (apps/windows-installer, one exe)
     pytty-<version>-<arch>.zip         the same app, portable
 
-Both hold this layout (the installer also installs its uninstaller, pytty-setup.exe):
-
-    pytty.exe, conpty.dll, OpenConsole.exe   the app and its sideloaded ConPTY
-    bin\pytty.exe                            the console CLI (the pytty-console binary)
-    web\                                    the files of the web page (docs/web.md)
-    LICENSE.txt, licenses.md
+Both hold the files that stage.sh lists (the installer also installs its uninstaller,
+pytty-setup.exe). stage.sh runs in the bash of Git for Windows.
 
 pytty-setup is built twice: without a payload (that build is the uninstaller), then with
 the staged files packed in (PYTTY_SETUP_STAGE). When PYTTY_SIGNTOOL_ARGS is set, the exes
@@ -43,14 +39,10 @@ New-Item -ItemType Directory -Force $OutDir | Out-Null
 $out = (Resolve-Path $OutDir).Path
 $stage = Join-Path $out $name
 Remove-Item -Recurse -Force $stage -ErrorAction Ignore
-New-Item -ItemType Directory (Join-Path $stage 'bin') | Out-Null
-foreach ($file in 'pytty.exe', 'conpty.dll', 'OpenConsole.exe') {
-    Copy-Item (Join-Path $build $file) $stage
-}
-Copy-Item (Join-Path $build 'pytty-console.exe') (Join-Path $stage 'bin/pytty.exe')
-Copy-Item -Recurse (Join-Path $targetDir 'web') $stage
-Copy-Item (Join-Path $root 'LICENSE') (Join-Path $stage 'LICENSE.txt')
-Copy-Item (Join-Path $root 'docs/licenses.md') $stage
+# Not `bash`: that can be the one of WSL (System32\bash.exe), which sees other paths.
+# <Git>\<mingw64 or clangarm64>\libexec\git-core is the folder that git names.
+$bash = Join-Path (git --exec-path) '../../../bin/bash.exe'
+& $bash "$root/apps/windows/packaging/stage.sh".Replace('\', '/') $Target $stage
 
 # Code signing hook: off unless PYTTY_SIGNTOOL_ARGS (a CI secret) says how to sign.
 function Sign([string[]] $Files) {
