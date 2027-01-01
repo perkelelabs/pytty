@@ -818,6 +818,8 @@ pub struct SidebarRow<'a> {
     pub hovered: bool,
     /// What is dragged lands here.
     pub target: bool,
+    /// Selected by keyboard navigation mode: draws a 2 px accent frame.
+    pub nav_focus: bool,
     pub symbol: Option<(&'static str, Color)>,
     /// The number of a space; the shortcuts have those up to 9.
     pub number: Option<usize>,
@@ -840,6 +842,8 @@ pub struct SidebarAgent<'a> {
     pub bold: bool,
     pub selected: bool,
     pub hovered: bool,
+    /// Selected by keyboard navigation mode: draws a 2 px accent frame.
+    pub nav_focus: bool,
     /// The row is dragged: only its picture has the full colours.
     pub dim: bool,
 }
@@ -859,6 +863,21 @@ pub struct SidebarView<'a> {
     pub priority: bool,
     pub sort_label: &'a str,
     pub sort_hovered: bool,
+}
+
+/// Draw a square border of `thickness` pixels inside `r` (used for sidebar navigation mode).
+fn draw_nav_frame(p: &Painter<'_>, r: Rect, thickness: f32, color: Color) {
+    let t = thickness.min(r.w / 2.0).min(r.h / 2.0);
+    if t <= 0.0 {
+        return;
+    }
+    p.fill(Rect::new(r.x, r.y, r.w, t), color);
+    p.fill(Rect::new(r.x, r.bottom() - t, r.w, t), color);
+    p.fill(Rect::new(r.x, r.y + t, t, (r.h - 2.0 * t).max(0.0)), color);
+    p.fill(
+        Rect::new(r.right() - t, r.y + t, t, (r.h - 2.0 * t).max(0.0)),
+        color,
+    );
 }
 
 /// The rows of the agents list.
@@ -904,6 +923,14 @@ fn agent_rows(
             p.fill(row.place.rect, selected);
         } else if row.hovered {
             p.fill(row.place.rect, selected.with_alpha(0.5));
+        }
+        if row.nav_focus {
+            draw_nav_frame(
+                p,
+                row.place.rect,
+                s.px(2.0).max(2.0),
+                super::theme::accent(),
+            );
         }
         let Some((state, state_color)) = row.symbol else {
             let (symbol, name, _) = sidebar::row_columns(row.place.line, size, s, 0);
@@ -1022,6 +1049,9 @@ pub fn sidebar(
         if row.target {
             let mark = Rect::new(row.rect.x, row.rect.y, s.px(3.0), row.rect.h);
             p.fill(mark, super::theme::accent());
+        }
+        if row.nav_focus {
+            draw_nav_frame(&p, row.rect, s.px(2.0).max(2.0), super::theme::accent());
         }
         let dim = if lit && !row.dim {
             solid(v.look.selected_foreground)

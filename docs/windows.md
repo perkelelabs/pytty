@@ -505,6 +505,11 @@ sidebar, so the rectangles of panes, dividers and title bars have its width in t
 - Right-click on a space: Rename Space…, Move Tab Here, Move Up, Move Down, Close Space.
   Rename Space (also `Ui { ui: RenameSpace }`) asks in a small dialog
   (`src/win/name_dialog.rs`); an empty name follows the directory again.
+- Navigation mode (`navigate_sidebar`, ADR 0032): driven by the core
+  (`Workspace::sidebar_navigation`, `WorkspaceEvent::SidebarNavigation`). Entering the mode
+  shows the sidebar (also in a one-space window), draws a 2 px square accent frame around the
+  selected machine, space or agent row, and scrolls it into view; clicking the sidebar ends
+  the mode.
 - A session of "Servers…" opens in a space of its server, as a new tab with `--host` does.
 - The Machines page of the settings (`MACHINES_PAGE`) edits `[[hosts]]` like the other lists.
 
@@ -832,7 +837,7 @@ against a running exe, the shortcut's AppUserModelID) have unit tests that the `
   passes PTY master descriptors over a Unix socket; a ConPTY belongs to the process that
   created it, so a Windows daemon would have to stay in the data path or hand over the
   pseudo console's pipes, which is not built.
-- In the sidebar: navigation mode, a tab dropped on a machine or an agent, tooltips, and UIA
+- In the sidebar: a tab dropped on a machine or an agent, tooltips, and UIA
   elements for its rows.
 - UIA elements for pane title bars and their pin buttons (like the tab strip, they are not
   exposed; `pin_pane` is reachable from the palette and its shortcut); dragging a pane to

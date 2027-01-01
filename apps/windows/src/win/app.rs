@@ -708,9 +708,11 @@ impl App {
                     window.show_key_sequence(first);
                 }
             }
-            // The sidebar does not show the selection of navigation mode yet. The mode would
-            // take the keys from the terminal with nothing on screen, so it ends at once.
-            WorkspaceEvent::SidebarNavigation(_) => self.ws().end_sidebar_navigation(),
+            WorkspaceEvent::SidebarNavigation(window) => {
+                if let Some(window) = self.window(window) {
+                    window.sidebar_changed();
+                }
+            }
             WorkspaceEvent::MachineUnreachable { window, machine } => {
                 self.machine_unreachable(window, &machine);
             }

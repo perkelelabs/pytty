@@ -314,6 +314,12 @@ impl SidebarLayout {
         Some(slot.min(self.spaces.len() - 1))
     }
 
+    /// The scroll position that shows row `index` of the machines.
+    pub fn scroll_to_machine(&self, index: usize) -> f32 {
+        let row = self.machines.get(index);
+        row.map_or(self.scroll, |row| scroll_to(*row, self.upper, self.scroll))
+    }
+
     /// The scroll position that shows row `index` of the spaces.
     pub fn scroll_to_space(&self, index: usize) -> f32 {
         let row = self.spaces.get(index);
@@ -546,6 +552,13 @@ mod tests {
         assert!(shown.spaces[59].bottom() <= shown.divider.y);
         assert_eq!(shown.scroll_to_space(59), shown.scroll);
         assert!(at(end.scroll_to_space(0)).spaces[0].y >= 0.0);
+        // Scrolling back to the first machine brings it into view from the bottom.
+        let with_machines = SidebarLayout::compute(&SidebarParams {
+            size: (1000.0, 600.0),
+            scroll: end.scroll,
+            ..params(3, 60)
+        });
+        assert!(with_machines.scroll_to_machine(0) < with_machines.scroll);
         assert_eq!(layout(1, 1).scroll_thumbs(Scale(1.0)), [None, None]);
         // A row that is scrolled out of its list takes no clicks in the other one.
         let hidden = top.spaces[40];
