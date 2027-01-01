@@ -226,7 +226,7 @@ and UIA rectangles, overlays) uses the shrunken rectangle; a new window sized to
 | Drawing | In the content layer under the pane visuals (`paint::content`), with the tab strip's text format, icon font and palette on the terminal background: a tint, a 1 px line below (omitted on collapsed bars), the title in the focused / unfocused / inactive-window text colour (rotated -90 degrees on vertical collapsed strips). Redrawn with the chrome, so per-monitor DPI changes follow |
 | Title | `Workspace::pane_title(pane)`, read on every chrome redraw; `TitleChanged` already invalidates the window |
 | Pin button | Segoe Fluent Icons Pin (E718), or Pinned (E840) in the accent colour when `WindowSnapshot.pinned` contains the pane; hover and pressed backgrounds like the tab close button. A click (press and release on it) performs `pin_pane` on that pane. Not shown when `action_info(PinPane, pane)` is disabled (tmux panes), on vertical collapsed strips, or when the bar is too narrow |
-| Click on the bar | Focuses the pane (`focus_pane`), or expands a collapsed strip into zoom on release (`BarClickTracker`); double-clicking a non-collapsed bar performs `toggle_zoom`. Right and middle clicks do nothing (the bar is chrome, not terminal; there is no context menu, as on the tab strip) |
+| Click on the bar | Focuses the pane (`focus_pane`), or expands a collapsed strip into zoom on release (`BarClickTracker`); double-clicking a non-collapsed bar performs `toggle_zoom`. Right-clicking a bar or collapsed strip opens the pane context menu (Zoom Pane, Zoom Pane Group, Show Pane in All Tabs, separator, Close Pane — titles, shortcuts, enabled and checked states from `action_info` for that pane). Middle clicks do nothing |
 | Drag | With mouse capture, after `SM_CXDRAG`/`SM_CYDRAG` of slop: the pane under the pointer shows the half the dragged pane would take (`PaneRect::drop_side`) in the accent colour at 35% (drawn in the content layer for the bar and in each pane's overlay for the terminal), the pointer is the move cursor over a target and the "no" cursor elsewhere. Release calls `move_pane(pane, target, side)`. No target on the pane itself or on any pinned member. Dragging a member out moves only that pane. Same window only |
 | Cancel | Escape (not typed into the terminal), the window losing keyboard focus, or the dragged pane leaving the screen. A layout change under a resting pointer finds the target again |
 
@@ -836,7 +836,7 @@ against a running exe, the shortcut's AppUserModelID) have unit tests that the `
   elements for its rows.
 - UIA elements for pane title bars and their pin buttons (like the tab strip, they are not
   exposed; `pin_pane` is reachable from the palette and its shortcut); dragging a pane to
-  another window or onto a tab; a context menu on the bar.
+  another window or onto a tab.
 - The Keyboard Shortcuts page cannot record a key sequence (add them in
   `[keybindings]`), and in fullscreen (no tab strip) no indicator shows a waiting key
   sequence.

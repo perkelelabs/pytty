@@ -61,7 +61,9 @@ use crate::chrome::{BannerButtons, CaptionButton, ChromeHit, ChromeLayout, Chrom
 use crate::dropdown::{self, Foreground};
 use crate::geometry::{Rect, Scale};
 use crate::insert_path_model::{self, Nav, Row};
-use crate::pane_bar::{self, BarClickTracker, BarHit, BarPress, PaneBars, PaneDrag};
+use crate::pane_bar::{
+    self, BarClickTracker, BarHit, BarPress, PaneBarMenuEntry, PaneBars, PaneDrag,
+};
 use crate::profile_menu::{self, Opens};
 use crate::sidebar::SidebarHit;
 use crate::tab_model;
@@ -2936,8 +2938,8 @@ impl Window {
     // ---- pane title bars (crate::pane_bar) -----------------------------------------------------
 
     /// A button went down at client point (x, y): on a title bar the left button presses
-    /// the pin, double-clicks to toggle zoom, focuses/expands the pane or arms a drag.
-    /// Returns whether the bar took the press.
+    /// the pin, double-clicks to toggle zoom, focuses/expands the pane or arms a drag, and
+    /// the right button opens the pane context menu. Returns whether the bar took the press.
     fn bar_press(&self, button: MouseButton, x: f32, y: f32) -> bool {
         let (hit, collapsed, cy) = {
             let st = self.state.borrow();
@@ -2952,6 +2954,11 @@ impl Window {
         let Some(pane) = hit.pane() else {
             return false;
         };
+        if button == MouseButton::Right {
+            self.state.borrow_mut().bar_clicks.reset();
+            self.show_pane_bar_menu(pane, x, y);
+            return true;
+        }
         if button != MouseButton::Left {
             // The bar is chrome: nothing there for the terminal.
             return true;
@@ -3004,6 +3011,64 @@ impl Window {
         unsafe { SetCapture(self.hwnd()) };
         self.invalidate();
         true
+    }
+
+    /// Context menu of a pane title bar (or collapsed strip): items, titles, shortcuts,
+    /// enabled and checked states come from the core for `pane` (not the focused pane).
+    fn show_pane_bar_menu(&self, pane: PaneId, x: f32, y: f32) {
+        let entries = pane_bar::context_menu(&self.app.ws(), pane);
+        let mut at = POINT {
+            x: x as i32,
+            y: y as i32,
+        };
+        // SAFETY: a popup menu of our own for our own window, on the UI thread; no borrows
+        // held while it runs its message loop.
+        let picked = unsafe {
+            let _ = ClientToScreen(self.hwnd(), &mut at);
+            let Ok(menu) = CreatePopupMenu() else {
+                return;
+            };
+            for (row, entry) in entries.iter().enumerate() {
+                let _ = match entry {
+                    PaneBarMenuEntry::Item {
+                        title,
+                        shortcut,
+                        enabled,
+                        checked,
+                        ..
+                    } => {
+                        let mut flags = MF_STRING;
+                        if *checked {
+                            flags |= MF_CHECKED;
+                        }
+                        if !*enabled {
+                            flags |= MF_GRAYED;
+                        }
+                        let label = pane_bar::menu_label(title, shortcut.as_deref());
+                        AppendMenuW(menu, flags, row + 1, pcwstr(&wide(&label)))
+                    }
+                    PaneBarMenuEntry::Separator => {
+                        AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null())
+                    }
+                };
+            }
+            let picked = TrackPopupMenu(
+                menu,
+                TPM_RETURNCMD | TPM_RIGHTBUTTON,
+                at.x,
+                at.y,
+                None,
+                self.hwnd(),
+                None,
+            );
+            let _ = DestroyMenu(menu);
+            picked.0 as usize
+        };
+        if let Some(PaneBarMenuEntry::Item { id, .. }) =
+            picked.checked_sub(1).and_then(|row| entries.get(row))
+        {
+            self.perform(id, Some(pane));
+        }
     }
 
     /// The pointer moved to client point (x, y): a pane drag follows it (the drop target is
