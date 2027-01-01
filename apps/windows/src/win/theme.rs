@@ -163,6 +163,10 @@ pub struct Palette {
     pub banner: Color,
     pub banner_icon: Color,
     pub banner_button: Color,
+    /// The row of a newer installed build (WinUI InfoBar, informational): background, icon.
+    /// Its buttons are those of the banner.
+    pub notice: Color,
+    pub notice_icon: Color,
 }
 
 impl Palette {
@@ -188,6 +192,8 @@ impl Palette {
             banner: Color::rgb(0x43, 0x35, 0x19),
             banner_icon: Color::rgb(0xFC, 0xE1, 0x00),
             banner_button: Color::rgba(0xFF, 0xFF, 0xFF, 0x0F),
+            notice: Color::rgb(0x2B, 0x2B, 0x2B),
+            notice_icon: Color::rgb(0x60, 0xCD, 0xFF),
         }
     }
 
@@ -213,6 +219,8 @@ impl Palette {
             banner: Color::rgb(0xFF, 0xF4, 0xCE),
             banner_icon: Color::rgb(0x9D, 0x5D, 0x00),
             banner_button: Color::rgba(0xFF, 0xFF, 0xFF, 0xB3),
+            notice: Color::rgb(0xE9, 0xF1, 0xF9),
+            notice_icon: Color::rgb(0x00, 0x5F, 0xB7),
         }
     }
 }

@@ -490,7 +490,7 @@ impl Wizard {
                 self.page(Spec {
                     instruction: &instruction,
                     content: if old {
-                        "The pytty that runs now continues with the old version. Quit it and start it again to use the new version."
+                        "The pytty that runs now continues with the old version. To use the new one, select Relaunch to Update in its window, or quit it and start it again. This ends the programs in its panes."
                     } else {
                         "Start it from the Start menu, or type pytty in a new terminal window."
                     },

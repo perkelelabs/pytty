@@ -27,6 +27,10 @@ package target=windows_target:
 install target=windows_target: (package target)
     apps/windows/scripts/install.sh "$1"
 
+# Test Relaunch to Update in WSL with a real pytty: opens windows, installs nothing
+test-relaunch target=windows_target: (package target)
+    apps/windows/scripts/test-relaunch.sh "$1"
+
 # Install the Rust part of the Windows cross toolchain: the MSVC and web page targets and cargo-xwin
 setup target=windows_target:
     rustup target add "$1" wasm32-unknown-unknown

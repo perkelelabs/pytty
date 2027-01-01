@@ -34,6 +34,10 @@ toml_edit = "0.25.17"
 jsonc-parser = { version = "0.34.0", features = ["serde"] }
 winsplit = "0.1.0"
 
+[target."cfg(windows)".dependencies]
+# The identity of the installed pytty.exe (update.rs).
+windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+
 [target."cfg(unix)".dev-dependencies]
 # examples/core_bench reads the process's memory and CPU counters.
 libc = "0.2.191"

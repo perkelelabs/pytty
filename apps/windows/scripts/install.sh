@@ -94,8 +94,10 @@ have=$("$(wslpath -u "$folder")/bin/pytty.exe" --version) ||
 [[ $have == "$want" ]] || die "$folder has '$have', but the build is '$want'." \
   "Run 'just windows install' again, which builds and installs the two from the same source"
 echo "installed $have in $folder"
-# Until the Windows app shows "Relaunch to Update", nothing else tells it to the user.
+# A pytty from before "Relaunch to Update" does not show it, and setup cannot know which one runs.
 if read_log | grep "$stamp pytty still runs " >/dev/null; then
-  echo "pytty still runs, and it continues with the old version. To use the new version, quit" \
-    "pytty and start it again. This ends the programs in its panes."
+  echo "pytty still runs, and it continues with the old version. Its windows show 'Relaunch to" \
+    "Update' in about a minute. Select it to use the new version with the same windows and tabs."
+  echo "A pytty from before this function does not show it: quit it and start it again."
+  echo "Each of the two ends the programs in the panes."
 fi

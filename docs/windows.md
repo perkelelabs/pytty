@@ -28,7 +28,8 @@ corners plus bottom "ears"), separators between unselected tabs, `+` button, the
 46 DIP of free drag space, a gear that opens the settings, and the caption buttons. Below the strip, the config problem
 banner (40 DIP, the colours of a WinUI InfoBar with a warning) shows while the config has
 problems, with the button of the fix of its first problem left of its second button (both
-as wide as their labels). Layout and hit testing are pure Rust in `src/chrome.rs` and unit-tested on any
+as wide as their labels). Below it comes the row of a newer installed build
+([Relaunch to Update](#relaunch-to-update)). Layout and hit testing are pure Rust in `src/chrome.rs` and unit-tested on any
 host.
 
 ## Non-client area (the important trick)
@@ -119,6 +120,7 @@ tab.
 | `PasteEscapedRequested` (Paste Escaped, Ctrl+Alt+Shift+V) | The clipboard (`CF_UNICODETEXT`, as for `PasteRequested`) to `paste_escaped(pane, text)`; `NeedsConfirmation(quoted)` asks in the message box of dropped files (`shell_quote::WARNING` and `preview(quoted)`), then `paste_unchecked(pane, quoted)` (`App::paste_quoted`) |
 | `InsertPathReady` | An open Insert Path list of that pane reads its rows again ([below](#command-palette-shortcuts-find-in-all-panes-activity-list-insert-path)); ignored when the list is closed, shows another pane or the pane is gone |
 | `FontSizeChanged`, `ConfigReloaded` | rebuild renderer fonts (`[font]` family, size, ligatures as `-calt -liga`, line height) and padding, re-grid |
+| `UpdateInstalled` | The row of a newer installed build in each window, the dropdown too, and the item of the window menu ([Relaunch to Update](#relaunch-to-update)) |
 | Config problems (`Workspace::load` diagnostics, `ConfigReloaded` warnings, `ConfigFailed`) | A banner in each window, the dropdown too, below the tab strip (also in fullscreen), from `ProblemBanner::of(ws.config_problems())` as on Linux: a warning icon, the first problem (`path:line:column: message`, cut with "...") and "(and N more)" for the others, the button of the fix of the first problem ("Remove", "Reset to the Default"; `ChromeHit::BannerFix`), and "Open Configuration" (`open_config`) for one problem or "Show Problems" (the Problems page of the settings) for more. A fix that removes settings without a fault asks first in a task dialog (`dialogs::confirm_fix`, Cancel is the default); a fix that finds the file changed shows the reason in a task dialog and writes nothing. It takes its 40 DIP from the panes, so the window keeps its size, as the Linux banner does; a new normal window adds it to the rows of `[window]`. Each problem also goes to the debug log. A load without problems removes it; after a `ConfigFailed` the problem of the file stays, because the core keeps it first in later warnings until a load succeeds |
 | `ToggleFullscreen`, `OpenConfig`, `Quit` | fullscreen toggle; `ShellExecute open` (Notepad if `.toml` has no association; with `links.editor` set the core starts the editor instead); destroy all windows |
 | `Bell` | `[notifications] bell`: `sound` plays the user's Default Beep (`MessageBeep`), `visual` flashes the pane (the core's `Frame::flash`, drawn by the renderer), `both`, `none`; `bell_attention` flashes the taskbar button when the window is in the background |
@@ -721,10 +723,10 @@ so the shells of Windows do not wait for it: use `Start-Process -Wait` or `start
 shell in WSL waits for it and gets the exit code. `--help` prints to
 the console it was started from.
 
-With `--replace-running` a running pytty can have a newer build on disk. The Windows app does
-not watch for it yet: it shows no "Relaunch to Update" notice, and the action
-`relaunch_to_update` is never available ([core API](core-api.md#relaunch-to-update)). Until
-then, `just windows install` prints that pytty must quit and start again.
+With `--replace-running` a running pytty can have a newer build on disk. It then shows the row
+[Relaunch to Update](#relaunch-to-update). A pytty from before that function shows nothing: quit
+it and start it again. Setup cannot know which one runs, so the log, the dialog and
+`just windows install` name the two ways.
 
 The window is one task dialog (the system's own dialog, Common Controls 6 and per-monitor DPI
 aware, so it looks like the rest of Windows 11) that moves through its pages: what will happen,
@@ -767,7 +769,9 @@ replays them, so a failed install leaves the previous version as it was.
   and marks it for deletion, and one failure (an open file, a running exe, a loaded DLL) keeps
   them all. So an old pytty always has all its files.
 - At its start, pytty runs its own `pytty-setup.exe --clean-up` when there is a backup
-  (`src/old_versions.rs`, on a thread). It deletes only backups with the file
+  (`src/old_versions.rs`, on a thread). While a backup stays, it tries again after 10 s and after
+  60 s more, because a shell of the old pytty can still be at its end right after a relaunch. What
+  stays then goes at the next start or setup. The clean-up deletes only backups with the file
   `pytty-setup-done`, and nothing while a setup runs. Each setup run also cleans up.
 - A run that stopped halfway is finished by the next one. When the install folder is missing,
   the newest backup that has a `pytty.exe` is renamed back. When it is there, the files that
@@ -871,13 +875,70 @@ with `--replace-running`, two installs over a pytty with open panes must leave i
 running, and it must open new ones, an install that fails (a locked shortcut, a shell in the
 install folder, an open file) must leave everything as it was and say how to correct it, the
 uninstaller must refuse while the old pytty runs, and the next pytty must remove the old
-versions;
+versions; then `test-relaunch.ps1` installs newer builds under a pytty and relaunches it
+([Relaunch to Update](#relaunch-to-update));
 the registered `QuietUninstallString` must remove everything, leave the PATH exactly as it was
 and delete the uninstaller; last, an install into a folder with a space and without the context
 menu, and its uninstall. Setup's logs, the captures and the self-test go to
 `install-test-<target>`. The Win32 wrappers (registry snapshots, the all-or-nothing delete
 against a running exe, the swap with stand-ins for a running pytty and each of its failures, the shortcut's AppUserModelID) have unit tests that the `windows` job's
 `cargo test` runs.
+
+## Relaunch to Update
+
+After an install under a running pytty (`just windows install`, `pytty-setup --replace-running`),
+each window, the hotkey window too, shows a row below the tab strip: the text of the core
+(`Workspace::update_notice`), the check box "Do not show again for this version", "Dismiss" and
+"Relaunch to Update". The core finds the new build about one minute after the install, or at once
+when a pytty window becomes active ([core API](core-api.md#relaunch-to-update)). The sign is
+another file (the file index) at the path of `pytty.exe`, and `build-info` next to it gives the
+version. It is the same for the portable zip, when somebody replaces its folder. A build without
+`build-info`, such as one from a source tree, shows the row without a version.
+
+The row takes its height from the panes, as the config problem banner does, and it is below that
+banner when the two show. It has one line when its parts fit, else the controls are on a second
+line, and in a narrow window the buttons are on a third one (`src/chrome.rs`). Like the banner,
+the row has no keyboard focus and no UIA elements. The same action is in the command palette and
+in the window menu (Alt+Space) while a new build waits, also after "Dismiss".
+
+The relaunch (`src/win/relaunch.rs`, ADR 0045) starts the installed build first and closes the old
+windows only after it answered:
+
+1. The core asks about the programs in the panes that end. Cancel keeps everything as it is.
+2. The old process makes an event, `Local\pytty-relaunch-<process id>-<random number>`, and starts
+   `pytty.exe` from its install path with `--relaunched-from <process id>-<random number>`. The new
+   process gets the environment and the working directory of the old one, but none of its handles
+   and none of its arguments. An argument, and not an environment variable, because the programs in
+   the panes inherit the environment.
+3. The new process opens the old process, sets the event, and waits for the end of the old process.
+   It did not touch the scripting pipe, the session, the hotkey or the GPU yet.
+4. The old process saves the session with the restart flag, closes its windows and ends.
+5. The new process restores the windows, the tabs, the splits and the working directories, and
+   shows the hotkey window if it was on the screen.
+
+The programs in the panes end, shells in WSL too, because Windows has no pty daemon
+([Not done yet](#not-done-yet)). The sessions that `tyttyy` keeps on a server stay.
+
+When something fails:
+
+| Failure | What happens |
+|---|---|
+| `pytty.exe` is not there, is not complete, or Windows does not start it | The old pytty stays with its windows and programs. A dialog tells the reason and how to correct it. pytty reads the header of the file before the start, because Windows shows a message of its own about a 16-bit program for a file that is not complete |
+| The new process ends before it answers (an older build does not know the argument), or it does not answer in 30 s | The same. The old pytty ends a new process that does not answer |
+| The session cannot be saved | The same. pytty tries this before it ends anything, and it ends the new process |
+| The old process does not end in 20 s | The new process asks: Retry waits again. The text gives the process ID for Task Manager. With Cancel the new process ends, and the next start of pytty restores the windows |
+| The argument is from an earlier relaunch, and Windows gave the process ID to another program | The event is not there, so the new process starts as usual and waits for nothing |
+
+A second click while the new build starts does nothing. Later versions must keep the argument and
+the name of the event, because the pytty from before the update uses them.
+
+`just windows test-relaunch` runs the test of all this from WSL
+(`scripts/test-relaunch.ps1`, also a part of the package job of CI). It opens windows on the
+screen, which do not take the focus (a dialog gives it back at once), with settings, state and a scripting pipe of their own in
+`%TEMP%`. It installs nothing. Each start of pytty writes the path of the notification icon into
+`HKCU\Software\Classes\AppUserModelId\PerkeleLabs.PyTTY`, and the test puts the old value back. It
+does not start while another pytty runs. The log and the pictures go to
+`target/windows/relaunch-test`.
 
 ## Not done yet
 
@@ -889,6 +950,8 @@ against a running exe, the swap with stand-ins for a running pytty and each of i
   pseudo console's pipes, which is not built.
 - In the sidebar: navigation mode, a tab dropped on a machine or an agent, tooltips, and UIA
   elements for its rows.
+- Keyboard focus and UIA elements for the config problem banner and for the row of a newer
+  installed build. The palette and the window menu have Relaunch to Update.
 - UIA elements for pane title bars and their pin buttons (like the tab strip, they are not
   exposed; `pin_pane` is reachable from the palette and its shortcut); dragging a pane to
   another window or onto a tab; a context menu on the bar.
@@ -905,13 +968,15 @@ against a running exe, the swap with stand-ins for a running pytty and each of i
 |---|---|
 | `scripts/fetch-conpty.sh` | Sideloaded ConPTY next to the exe |
 | `scripts/self-test.ps1`, `scripts/run-logged.ps1` | CI self-test script; start pytty with its log in a file and wait |
+| `scripts/test-relaunch.ps1`, `scripts/test-relaunch.sh` | Test of [Relaunch to Update](#relaunch-to-update) with a real pytty, and the same from WSL |
 | `packaging/` | `stage.sh` (the list of the files), `package.ps1` (installer, zip, signing hook), `package.sh` (installer, in WSL), `test-install.ps1`, `winget/` draft; the installer itself is `apps/windows-installer` (crate `pytty-setup`, see [Packaging](#packaging)) |
 | `src/old_versions.rs` | Leaves the install folder at the start, and starts the clean-up of old versions ([Packaging](#packaging)) |
-| `src/launch.rs`, `src/console.rs` | App arguments (`--cwd`, `--toggle-quick-terminal`); `bin\pytty.exe` console CLI |
+| `src/launch.rs`, `src/console.rs` | App arguments (`--cwd`, `--toggle-quick-terminal`, and `--relaunched-from` of a relaunch); `bin\pytty.exe` console CLI |
 | `build/main.rs`, `build/res.rs`, `build/icon.rs` | `.res` writer (icon group, `RT_MANIFEST`, `VS_VERSIONINFO`), procedural icon, linker args (`pytty.res`, `/MANIFEST:NO`) |
 | `resources/pytty.manifest` | PerMonitorV2, long paths, UTF-8 code page, segment heap, Common Controls 6, asInvoker |
 | `src/chrome.rs`, `src/geometry.rs`, `src/keymap.rs`, `src/dropdown.rs`, `src/find_layout.rs`, `src/labels.rs`, `src/settings_model.rs`, `src/a11y_model.rs`, `src/import_model.rs`, `src/insert_path_model.rs`, `src/tab_model.rs`, `src/pane_bar.rs`, `src/sidebar.rs` | Platform-independent, tested with `cargo test -p pytty-windows` on any host |
 | `src/win/app.rs` | Workspace, notifier, event routing, classes, shared GPU, hotkey, message loop |
+| `src/win/relaunch.rs` | Relaunch to Update: start the installed build, wait for the old process |
 | `src/win/render.rs` | Render thread: shared pane state, compositor-clock pacing |
 | `src/win/window/debug.rs`, `src/win/capture.rs` | `PYTTY_DEBUG_SCRIPT` self-test, window capture to PNG |
 | `src/win/window.rs` | `Window`: mirrors one core window (tabs, pane views, renderers), input, window procedure |
@@ -934,10 +999,16 @@ pane to show it, else the run fails), `expectlog <text>` (the same for a log lin
 log shell-integration marks, finished commands and bells), `select c1 r1 c2 r2`, `preedit <text>` / `commit <text>`, `resize <w> <h>`
 (DIPs), `bar pin` (click the pin on the focused pane's title bar) and `bar move <side>` (drag
 the focused pane by its title bar onto that side of the first other pane; the drop logs
-`pane drop moved: ...`; both go through the real press, move and release handlers), `sidebar space <n>`, `sidebar machine <n>`, `sidebar agent <n>`, `sidebar new`, `sidebar sort`, `sidebar move <n> <m>`, `sidebar width <dip>`, `sidebar split <dip>`, `sidebar drag <n> <m>` (agent row to space row), `sidebar hold <n> <m>`, `sidebar cancel` and `sidebar tab <n>` (clicks and drags in the sidebar through the same handlers, and the active tab moved to space `n`; each change logs a line `sidebar width ... machines [...] spaces [...] agents <order> [...] split ...` for `expectlog`), `settle` (until no visible pane has anything left to draw), `shot <png>` and `quit`.
+`pane drop moved: ...`; both go through the real press, move and release handlers), `sidebar space <n>`, `sidebar machine <n>`, `sidebar agent <n>`, `sidebar new`, `sidebar sort`, `sidebar move <n> <m>`, `sidebar width <dip>`, `sidebar split <dip>`, `sidebar drag <n> <m>` (agent row to space row), `sidebar hold <n> <m>`, `sidebar cancel` and `sidebar tab <n>` (clicks and drags in the sidebar through the same handlers, and the active tab moved to space `n`; each change logs a line `sidebar width ... machines [...] spaces [...] agents <order> [...] split ...` for `expectlog`),
+`update check`, `update notice <text>`, `update none`, `update decline`, `update dismiss` and
+`update relaunch` (look for a newer installed build, wait for its row in each window or for no
+row, and click its controls), `hotkeywindow` (show or hide the hotkey window), `waitfile <path>` (wait until the file is there), `settle` (until no visible pane has anything left to draw), `shot <png>` and `quit`.
 `PYTTY_SCREENSHOT=<png>` adds a final settle, shot and quit. The process exits 1 when a step
 failed. While a script runs, release builds print their log to stderr too
-(`scripts/run-logged.ps1` starts either build with stderr in a file and waits for it). Shots use `PrintWindow(PW_RENDERFULLCONTENT)`, which includes DirectComposition content,
+(`scripts/run-logged.ps1` starts either build with stderr in a file and waits for it), and
+`PYTTY_DEBUG_LOG=<file>` gets it too. After Relaunch to Update, the new process restores the
+windows and runs the script in `PYTTY_DEBUG_SCRIPT_2`. With `PYTTY_DEBUG_NO_ACTIVATE=1` the
+windows of a script do not take the focus. Shots use `PrintWindow(PW_RENDERFULLCONTENT)`, which includes DirectComposition content,
 cropped to the visible frame. With a script (or `PYTTY_SMOKE_EXIT_MS`) a missing GPU is logged
 instead of fatal.
 

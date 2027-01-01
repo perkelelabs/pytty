@@ -1375,6 +1375,24 @@ impl Workspace {
         saved
     }
 
+    /// [`Workspace::save_to`] for an app that goes on when the save fails. A directory that
+    /// pytty cannot write to is found before the save detaches the programs of a server.
+    pub(super) fn save_to_or_stay(&self, dir: Option<&Path>) -> io::Result<()> {
+        if self.left_shared_sessions() {
+            return Ok(());
+        }
+        let dir = dir.ok_or_else(|| io::Error::other("no state directory"))?;
+        crate::config::create_private_dir(dir)?;
+        let probe = dir.join("session.check");
+        crate::config::write_private(&probe, b"pytty")?;
+        std::fs::remove_file(&probe)?;
+        self.checkpoint.cancel_and_wait();
+        self.save_or_forget(dir)?;
+        self.end_attached_sessions();
+        self.leave_shared_sessions();
+        Ok(())
+    }
+
     fn save_or_forget(&self, dir: &Path) -> io::Result<()> {
         let restore = &self.config().restore;
         if restore.enabled || self.restart.requested {

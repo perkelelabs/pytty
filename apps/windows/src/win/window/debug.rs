@@ -19,12 +19,19 @@
 //! | `sidebar tab <n>` | Move the active tab to space `n`, as a drop on its row does |
 //! | `find <text>` / `findnext` / `findprev` / `findclose` | Drive the find bar |
 //! | `settings` / `gear` / `shotsettings <png>` | Open the Settings window / open it with a click on the settings button of the tab strip / capture it |
+//! | `update check` | Look for a newer installed build now, as an activated window does |
+//! | `update notice <text>` / `update none` | Wait (up to 20 s) until each window shows the row of a newer build with `text` in it / no window shows the row; fails the run otherwise |
+//! | `update decline` / `update dismiss` / `update relaunch` | Click the check box, "Dismiss" or "Relaunch to Update" in the row of this window |
+//! | `hotkeywindow` | Show or hide the hotkey window, as its shortcut does |
+//! | `waitfile <path>` | Wait (up to 2 min) until the file is there: the program that runs the test does something first |
 //! | `settle` | Wait until no visible pane has anything left to draw |
 //! | `shot <png>` | Capture the window (`PrintWindow`, includes DirectComposition content) |
 //! | `quit` | Exit with status 0 (1 if a step failed) |
 //!
 //! Lines starting with `#` are comments. `PYTTY_SCREENSHOT=<png>` captures a final shot after
-//! the script and quits. Steps run from a 16 ms timer on the UI thread, so the app keeps
+//! the script and quits. After Relaunch to Update the new process restores the windows and runs
+//! the script in `PYTTY_DEBUG_SCRIPT_2`. `PYTTY_DEBUG_LOG=<file>` gets the log of the two
+//! processes. With `PYTTY_DEBUG_NO_ACTIVATE` the windows do not take the focus. Steps run from a 16 ms timer on the UI thread, so the app keeps
 //! handling messages (and the render thread keeps drawing) between them.
 
 use std::collections::VecDeque;
@@ -49,15 +56,48 @@ use crate::pane_bar;
 pub const TIMER_SCRIPT: usize = 2;
 const TICK_MS: u32 = 16;
 const EXPECT_TIMEOUT: Duration = Duration::from_secs(20);
+const FILE_TIMEOUT: Duration = Duration::from_secs(120);
 const SETTLE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Consecutive quiet ticks before the window counts as settled.
 const SETTLE_TICKS: u32 = 6;
 
 enum Waiting {
     None,
-    Expect { text: String, since: Instant },
-    ExpectLog { text: String, since: Instant },
-    Settle { quiet: u32, since: Instant },
+    Expect {
+        text: String,
+        since: Instant,
+    },
+    ExpectLog {
+        text: String,
+        since: Instant,
+    },
+    Settle {
+        quiet: u32,
+        since: Instant,
+    },
+    /// The row of a newer build with this text in each window; `None`: no row.
+    Notice {
+        text: Option<String>,
+        since: Instant,
+    },
+    File {
+        path: PathBuf,
+        since: Instant,
+    },
+}
+
+/// After Relaunch to Update: the script of the old process is done, so this one runs
+/// `PYTTY_DEBUG_SCRIPT_2`. Call it before the first thread starts.
+pub fn take_second_script() {
+    if std::env::var_os("PYTTY_DEBUG_SCRIPT").is_none() {
+        return;
+    }
+    let second = std::env::var_os("PYTTY_DEBUG_SCRIPT_2").unwrap_or_else(|| "quit".into());
+    // SAFETY: the process has one thread.
+    unsafe {
+        std::env::set_var("PYTTY_DEBUG_SCRIPT", second);
+        std::env::remove_var("PYTTY_DEBUG_SCRIPT_2");
+    }
 }
 
 pub struct Script {
@@ -159,6 +199,38 @@ impl Window {
                 }
                 script.waiting = Waiting::None;
             }
+            Waiting::Notice { text, since } => {
+                let shown = self.app.live_windows().iter().all(|window| {
+                    let st = window.state.borrow();
+                    match (&st.notice, &*text) {
+                        (Some(notice), Some(text)) => {
+                            notice.text.contains(text.as_str()) && st.chrome.notice.is_some()
+                        }
+                        (None, None) => st.chrome.notice.is_none(),
+                        _ => false,
+                    }
+                });
+                if shown {
+                    script.waiting = Waiting::None;
+                } else if since.elapsed() > EXPECT_TIMEOUT {
+                    log!("debug script: the row of a newer build is not {text:?} in each window");
+                    script.failed = true;
+                    return true;
+                } else {
+                    return false;
+                }
+            }
+            Waiting::File { path, since } => {
+                if path.exists() {
+                    script.waiting = Waiting::None;
+                } else if since.elapsed() > FILE_TIMEOUT {
+                    log!("debug script: no file {}", path.display());
+                    script.failed = true;
+                    return true;
+                } else {
+                    return false;
+                }
+            }
             Waiting::None => {}
         }
         let Some(line) = script.steps.pop_front() else {
@@ -207,14 +279,43 @@ impl Window {
                 }
             }
             "gear" => {
-                let at = {
-                    let rect = self.state.borrow().chrome.settings;
-                    let (x, y) = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
-                    LPARAM((y as isize) << 16 | x as isize)
-                };
-                self.on_button_down(MouseButton::Left, at);
-                self.on_button_up(MouseButton::Left, at);
+                let rect = self.state.borrow().chrome.settings;
+                self.script_click(rect);
             }
+            "hotkeywindow" => self.app.toggle_dropdown(),
+            "waitfile" => {
+                script.waiting = Waiting::File {
+                    path: arg.into(),
+                    since: Instant::now(),
+                }
+            }
+            "update" => match arg.split_once(' ').unwrap_or((arg, "")) {
+                ("check", _) => self.app.ws().check_installed_build(),
+                (what @ ("notice" | "none"), text) => {
+                    script.waiting = Waiting::Notice {
+                        text: (what == "notice").then(|| text.to_owned()),
+                        since: Instant::now(),
+                    }
+                }
+                (what @ ("decline" | "dismiss" | "relaunch"), _) => {
+                    let row = self.state.borrow().chrome.notice;
+                    match row {
+                        Some(row) => self.script_click(match what {
+                            "decline" => row.decline,
+                            "dismiss" => row.dismiss,
+                            _ => row.relaunch,
+                        }),
+                        None => {
+                            log!("debug script: no row of a newer build");
+                            script.failed = true;
+                        }
+                    }
+                }
+                _ => {
+                    log!("debug script: unknown step {line:?}");
+                    script.failed = true;
+                }
+            },
             "sidebar" => {
                 if let Err(why) = self.script_sidebar(arg) {
                     log!("debug script: sidebar {arg}: {why}");
@@ -262,6 +363,14 @@ impl Window {
             }
         }
         false
+    }
+
+    /// A click with the left button on the middle of `rect`, through the handlers of the mouse.
+    fn script_click(self: &Rc<Self>, rect: crate::geometry::Rect) {
+        let (x, y) = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+        let at = LPARAM((y as isize) << 16 | x as isize);
+        self.on_button_down(MouseButton::Left, at);
+        self.on_button_up(MouseButton::Left, at);
     }
 
     fn popups(&self) -> Vec<windows::Win32::Foundation::HWND> {

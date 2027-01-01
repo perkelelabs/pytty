@@ -175,8 +175,7 @@ newer build is installed (the notice "Relaunch to Update"). The file is at
 `/usr/share/pytty/build-info` in the `.deb` and the `.rpm` (`docker/package.sh`), at
 `/app/share/pytty/build-info` in the Flatpak (the manifest), at
 `Contents/Resources/build-info` in `PyTTY.app` (`apps/macos/scripts/bundle.sh`), and next to
-`pytty.exe` in the Windows packages (`apps/windows/packaging/stage.sh`). The Windows app does
-not read it yet. The Flatpak app reads the file of
+`pytty.exe` in the Windows packages (`apps/windows/packaging/stage.sh`). The Flatpak app reads the file of
 the installed deployment on the host, through the link `active` next to its own deployment.
 The install tests check that the file names the version of the installed binary. A build that
 is not a package (a source tree, `scripts/linux.sh build`) has no `build-info`: it counts as a
@@ -295,6 +294,7 @@ from the ziglang.org tarball, as `scripts/vm/linux-provision.sh` does.
 | Sideloaded ConPTY next to the exe (pinned NuGet package) | `apps/windows/scripts/fetch-conpty.sh [triple] [profile]` |
 | Installer and zip (on Windows, after a release build and `fetch-conpty.sh <triple> release`, see [windows.md](windows.md#packaging)) | `apps/windows/packaging/package.ps1 -Target x86_64-pc-windows-msvc` |
 | Install, self-test, upgrade and uninstall it (on Windows) | `apps/windows/packaging/test-install.ps1 -Setup dist\pytty-setup-<version>-x64.exe -Out install-test` |
+| Relaunch to Update with a real pytty (in WSL, opens windows, see [windows.md](windows.md#relaunch-to-update)) | `just windows test-relaunch` |
 | Installer logic tests (any host, on Windows also the swap with running programs) | `cargo test -p pytty-setup` |
 | Installer from macOS (stage the files that `apps/windows/packaging/stage.sh` lists, without `build-info`, and the payload-less build as `pytty-setup.exe`) | `PYTTY_SETUP_STAGE=<stage> CARGO_TARGET_DIR=target/windows cargo xwin build --release -p pytty-setup --target x86_64-pc-windows-msvc` |
 | Wine smoke run (starts without GPU, logs the pane screen, exits 0 after 4 s) | `PYTTY_SMOKE_EXIT_MS=4000 WINEPREFIX=/tmp/pytty-wine "$HOME/Library/Application Support/com.isaacmarovitz.Whisky/Libraries/Wine/bin/wine64" target/windows/x86_64-pc-windows-msvc/debug/pytty.exe` |
@@ -309,8 +309,10 @@ crate builds as a stub binary so `cargo build --workspace` keeps working. Logs g
 
 `just windows install` builds pytty in WSL and installs it in the Windows that WSL runs on, for
 the current Windows user. It works while pytty runs, also in a pane of pytty. The running pytty
-continues with the old version. To use the new one, quit pytty and start it again, which ends the
-programs in its panes. Each part also runs alone:
+continues with the old version and shows the row "Relaunch to Update" in about a minute
+([windows.md](windows.md#relaunch-to-update)). Its button starts the new version with the same
+windows and tabs. A pytty from before this function does not show the row: quit it and start it
+again. Each of the two ends the programs in the panes. Each part also runs alone:
 
 1. `just windows package` (`apps/windows/packaging/package.sh`) makes
    `dist/pytty-setup-<version>-<arch>.exe`. It stops when a tool is missing and names the

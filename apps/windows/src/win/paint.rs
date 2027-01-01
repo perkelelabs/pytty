@@ -4,6 +4,7 @@
 
 use pytty_core::SidebarLook;
 use pytty_core::config::ProblemBanner;
+use pytty_core::update::UpdateNotice;
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D_SIZE_F, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED,
 };
@@ -46,6 +47,8 @@ mod glyph {
     pub const PIN: &str = "\u{E718}";
     pub const PINNED: &str = "\u{E840}";
     pub const WARNING: &str = "\u{E7BA}";
+    pub const INFO: &str = "\u{E946}";
+    pub const CHECK_MARK: &str = "\u{E73E}";
 }
 
 const TAB_RADIUS: f32 = 8.0;
@@ -62,6 +65,8 @@ pub struct Fonts {
     tab_icon: IDWriteTextFormat,
     /// The label of the button of the config problem banner.
     button: IDWriteTextFormat,
+    /// The text of the row of a newer build: on two lines when one is too short.
+    notice: IDWriteTextFormat,
 }
 
 impl Fonts {
@@ -71,8 +76,17 @@ impl Fonts {
         let f = |family: &str, dip: f32, weight, align| {
             text_format(dwrite, family, scale.px(dip), weight, align)
         };
+        let notice = f(
+            ui,
+            12.0,
+            DWRITE_FONT_WEIGHT_NORMAL,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+        )?;
+        // SAFETY: a live text format of our own.
+        unsafe { notice.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)? };
         Ok(Self {
             scale,
+            notice,
             tab: f(
                 ui,
                 12.0,
@@ -345,6 +359,9 @@ pub struct ChromeView<'a> {
     pub indicators: &'a [Option<Color>],
     /// The config problem banner.
     pub banner: Option<&'a ProblemBanner>,
+    /// The row of a newer installed build, and whether its check box is on.
+    pub notice: Option<&'a UpdateNotice>,
+    pub notice_declined: bool,
 }
 
 pub fn chrome(
@@ -507,6 +524,57 @@ pub fn chrome(
                 Color::TRANSPARENT
             };
             p.fill_rounded(rect, radius, state);
+            p.text(label, &fonts.button, rect, pal.text);
+        }
+    }
+
+    if let (Some(layout), Some(notice)) = (v.layout.notice, v.notice) {
+        p.fill(layout.rect, pal.notice);
+        p.text(glyph::INFO, &fonts.tab_icon, layout.icon, pal.notice_icon);
+        p.text(&notice.text, &fonts.notice, layout.text, pal.text);
+        let radius = s.px(SMALL_BUTTON_RADIUS);
+        let state = |hit| {
+            if v.pressed == hit {
+                pal.button_pressed
+            } else if v.hover == hit {
+                pal.button_hover
+            } else {
+                Color::TRANSPARENT
+            }
+        };
+        if !layout.decline.is_empty() {
+            let check_box = layout.check_box;
+            if v.notice_declined {
+                p.fill_rounded(check_box, radius, pal.notice_icon);
+                p.text(glyph::CHECK_MARK, &fonts.small_icons, check_box, pal.notice);
+            } else {
+                // A border of one pixel.
+                let line = s.px(1.0).max(1.0);
+                p.fill_rounded(check_box, radius, pal.text_secondary);
+                p.fill_rounded(check_box.inset(line, line), radius - line, pal.notice);
+            }
+            p.fill_rounded(check_box, radius, state(ChromeHit::NoticeDecline));
+            p.text(
+                UpdateNotice::DECLINE,
+                &fonts.tab,
+                layout.decline_label,
+                pal.text,
+            );
+        }
+        for (rect, label, hit) in [
+            (
+                layout.dismiss,
+                UpdateNotice::DISMISS,
+                ChromeHit::NoticeDismiss,
+            ),
+            (
+                layout.relaunch,
+                UpdateNotice::RELAUNCH,
+                ChromeHit::NoticeRelaunch,
+            ),
+        ] {
+            p.fill_rounded(rect, radius, pal.banner_button);
+            p.fill_rounded(rect, radius, state(hit));
             p.text(label, &fonts.button, rect, pal.text);
         }
     }
