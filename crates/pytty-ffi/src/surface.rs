@@ -124,7 +124,7 @@ pub unsafe extern "C" fn pytty_app_initial_grid(
     let font = app
         .ws
         .config()
-        .profile_font_config(app.ws.pane_profile(self::pane(pane)), font_points);
+        .profile_font_config(app.ws.effective_profile(self::pane(pane)), font_points);
     let Some(m) = log_err("fonts", pytty_render::cell_metrics(&font, scale)) else {
         return PyTTYGrid::default();
     };

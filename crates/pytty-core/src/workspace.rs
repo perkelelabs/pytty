@@ -1580,8 +1580,8 @@ impl Workspace {
         self.config.font_config(points)
     }
 
-    /// The renderer font for a pane: its zoom (else its window's size) with the pane's
-    /// profile's `font_family` / `font_size` (automatic profile switching).
+    /// The renderer font for a pane: its zoom (else its window's size) with the
+    /// `font_family` / `font_size` of its profile ([`Workspace::effective_profile`]).
     pub fn pane_font_config(&self, pane: PaneId) -> pytty_text::FontConfig {
         let points = self
             .panes
@@ -1594,13 +1594,13 @@ impl Workspace {
             })
             .unwrap_or(self.config.font.size);
         self.config
-            .profile_font_config(self.pane_profile(pane), points)
+            .profile_font_config(self.effective_profile(pane), points)
     }
 
     /// The renderer font of the hotkey window `window` (`None`: before it exists): the font
-    /// of `hotkey.profile` at its focused pane's zoom (else the window's). Its cells turn the
-    /// rows and columns of `hotkey.height` and `hotkey.width` into pixels
-    /// (`hotkey_frame::hotkey_lengths`).
+    /// of `hotkey.profile` (not set: of `default_profile`) at its focused pane's zoom (else
+    /// the window's). Its cells turn the rows and columns of `hotkey.height` and
+    /// `hotkey.width` into pixels (`hotkey_frame::hotkey_lengths`).
     pub fn hotkey_font_config(&self, window: Option<WindowId>) -> pytty_text::FontConfig {
         let points = window
             .and_then(|w| {
@@ -1609,8 +1609,9 @@ impl Workspace {
                     .or_else(|| self.window(w).map(|win| win.font_size))
             })
             .unwrap_or(self.config.font.size);
-        self.config
-            .profile_font_config(self.config.hotkey.profile.as_deref(), points)
+        let hotkey = self.config.hotkey.profile.as_deref();
+        let profile = hotkey.or(self.config.default_profile.as_deref());
+        self.config.profile_font_config(profile, points)
     }
 
     /// The profile in effect for a pane: one applied by a `when` rule, else the one it was
@@ -1619,6 +1620,13 @@ impl Workspace {
         self.auto_profiles
             .profile(pane)
             .or_else(|| self.panes.get(&pane)?.profile.as_deref())
+    }
+
+    /// The profile whose settings a pane has: [`Workspace::pane_profile`], else
+    /// `default_profile`. `None`: the general settings.
+    pub fn effective_profile(&self, pane: PaneId) -> Option<&str> {
+        self.pane_profile(pane)
+            .or(self.config.default_profile.as_deref())
     }
 
     /// Whether the pane's shell has reported a prompt (OSC 133): shell integration works.
@@ -3244,7 +3252,7 @@ impl Workspace {
     /// profile first (`[profiles.<prof>.keybindings]`), then global `[keybindings]` and
     /// platform defaults. Returns `None` if explicitly unbound or not bound to a send action.
     fn resolve_send_binding(&self, pane: PaneId, event: &KeyEvent) -> Option<&SendBinding> {
-        if let Some(profile) = self.pane_profile(pane)
+        if let Some(profile) = self.effective_profile(pane)
             && let Some(table) = self.profile_send_bindings.get(profile)
             && let Some(entry) = table.lookup(event)
         {
@@ -6259,6 +6267,41 @@ mod tests {
         ws.perform(Action::IncreaseFontSize, pane).unwrap();
         // The window is at 13 points of 12: the profile's 18 points become 19.5.
         assert_eq!(ws.hotkey_font_config(Some(window)).size, 19.5);
+    }
+
+    /// A pane with no profile of its own has the font of `default_profile`, as it has its
+    /// colours, and so has the hotkey window without `hotkey.profile`.
+    #[test]
+    fn a_pane_has_the_font_of_the_default_profile() {
+        let mut config = Config::from_toml(
+            "default_profile = \"work\"\n[font]\nfamily = \"Base\"\nsize = 12\n\
+             [profiles.work]\nfont_family = \"Work\"\nfont_size = 18\n\
+             [profiles.home]\nfont_size = 24\n",
+        )
+        .unwrap();
+        config.terminal.command = vec!["/bin/sh".into(), "-c".into(), "read x".into()];
+        let (mut ws, _) = Workspace::new(config.clone(), Arc::new(|_| {}));
+        let window = ws.open_window(None).unwrap();
+        let pane = ws.focused_pane(window).unwrap();
+        assert_eq!(ws.pane_profile(pane), None);
+        assert_eq!(ws.effective_profile(pane), Some("work"));
+        let font = ws.pane_font_config(pane);
+        assert_eq!((font.families[0].as_str(), font.size), ("Work", 18.0));
+        assert_eq!(ws.hotkey_font_config(None).size, 18.0);
+        // The window is at 13 points of 12: the profile's 18 points become 19.5.
+        ws.perform(Action::IncreaseFontSize, pane).unwrap();
+        assert_eq!(ws.pane_font_config(pane).size, 19.5);
+        ws.perform(Action::ResetFontSize, pane).unwrap();
+
+        // The open pane follows a change, and the font of `[font]` comes back.
+        config.default_profile = Some("home".into());
+        ws.apply_config(Ok(config.clone()));
+        let font = ws.pane_font_config(pane);
+        assert_eq!((font.families[0].as_str(), font.size), ("Base", 24.0));
+        config.default_profile = None;
+        ws.apply_config(Ok(config));
+        assert_eq!(ws.effective_profile(pane), None);
+        assert_eq!(ws.pane_font_config(pane).size, 12.0);
     }
 
     /// The hotkey window opens with `hotkey.profile`, its new tabs use it too, and another

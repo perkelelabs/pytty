@@ -189,6 +189,39 @@ mod unix_tests {
         h.wait_for(prof_pane, "READY^[b");
     }
 
+    /// A pane with no profile of its own has the keybindings of `default_profile`.
+    #[test]
+    fn the_default_profile_gives_its_send_bindings() {
+        let toml = r#"
+default_profile = "work"
+
+[profiles.work.keybindings]
+"ctrl+left" = "send_text:WORK"
+"ctrl+right" = "unbind"
+
+[profiles.home]
+"#;
+        let left = KeyEvent::press(KeyCode::ArrowLeft, Mods::CTRL);
+        let right = KeyEvent::press(KeyCode::ArrowRight, Mods::CTRL);
+        let mut h = Harness::from_toml(toml, RAW_ECHO);
+        let (_, pane) = h.open(None);
+        h.wait_for(pane, "READY");
+        assert_eq!(h.ws.pane_profile(pane), None);
+        assert!(
+            !h.ws.key_is_bound_in(pane, &right),
+            "unbound by the profile"
+        );
+        assert!(h.ws.key(pane, &left).unwrap());
+        h.wait_for(pane, "READYWORK");
+
+        // Another profile does not get them.
+        let (_, other) = h.open(Some("home"));
+        h.wait_for(other, "READY");
+        assert!(h.ws.key_is_bound_in(other, &right));
+        assert!(h.ws.key(other, &left).unwrap());
+        h.wait_for(other, "READY^[b");
+    }
+
     #[test]
     fn auto_profile_when_rule_switches_active_send_bindings() {
         let toml = r#"
