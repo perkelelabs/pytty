@@ -108,7 +108,8 @@ on macOS, Windows and Linux. Tiers drive milestone order (see [roadmap.md](roadm
   With `window.tab_order = "attention"`, numbered shortcuts (Cmd+1 through Cmd+9 on macOS)
   reach blocked tabs first, then errors, then unseen completions. Each tab uses its most
   urgent OSC 7501 record across all its panes. The pinned panes count in every tab of the
-  window. A completion clears when its pane comes into view or when you type in it.
+  window. A completion clears when you go to its pane. One that comes in the focused pane
+  does not move the tab, and clears when you act in the pane or leave it.
   Typing in a pane clears its errors. Groups keep your manual
   order, including moves made while grouping is on. Regrouping waits until a drag ends
   and preserves the selected tab. Session restore uses the manual order. The default is
@@ -125,15 +126,16 @@ on macOS, Windows and Linux. Tiers drive milestone order (see [roadmap.md](roadm
   held-prefix and held-Space repeat); `pytty list --json`
   gives the agent program of each agent pane. pytty does not read the screen (ADR 0031).
   The state of an agent pane: Needs you, Failed, Finished, Working, Idle or Unknown. A
-  finished agent pane shows Idle after you saw it. A hook of an agent program, which has
+  finished agent pane shows Idle after you went to it, or acted in it when it had the focus. A hook of an agent program, which has
   no terminal, reports the state with `pytty report`.
 - Spaces: a level of groups of tabs in a window, for example one space for each project
   (ADR 0030). A space has a name that the user gives, or the name of its git repository or
   directory. A sidebar at the left edge of the window shows the spaces, with the
   status of each space, when the window has two or more spaces (or always with
   `[sidebar] show = "always"`, or after Show Sidebar).
-  On Linux, a space whose tabs are all in one git repository shows the favicon of that project,
-  and each row of the agents list the icon of its agent program.
+  On Linux and macOS, a space whose tabs are all in one git repository shows the favicon of that
+  project (not an SVG favicon on macOS), and each row of the agents list the icon of its agent
+  program.
   A drag of its edge changes its width (140 to 960 px; default from `[sidebar] width`,
   200 px); each window keeps its width after a restart.
   A drag of a row or Move Up and Move Down change the order of the spaces. A tab moves to

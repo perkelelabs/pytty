@@ -472,6 +472,10 @@ enum Reply {
         session: String,
         status: ExitStatus,
     },
+    StatusChanged {
+        session: String,
+        status: Option<StatusReport>,
+    },
     AttachedChanged,
     AgentLog(AgentLog),
     Control(String),
@@ -571,6 +575,10 @@ fn decode_reply(tag: u8, body: &[u8]) -> io::Result<Option<Reply>> {
                 session: d.str()?,
                 status: d.exit_status()?,
             },
+            3 => Reply::StatusChanged {
+                session: d.str()?,
+                status: d.opt_status_report()?,
+            },
             4 => {
                 let _ = d.str()?;
                 let _ = d.bool()?;
@@ -613,6 +621,8 @@ const PROC_INFO_TTL: Duration = Duration::from_millis(250);
 pub(crate) enum StreamItem {
     Data(Vec<u8>),
     Resize(PtySize),
+    /// The report that the session keeps now.
+    Status(Option<StatusReport>),
 }
 
 struct SessionStreamState {
@@ -788,6 +798,8 @@ pub struct TyttyyConnection {
     failed: AtomicBool,
     /// It failed because the host is there and does not take the connection.
     refused: AtomicBool,
+    /// Why the last attempt failed, while disconnected.
+    last_error: Mutex<Option<String>>,
     /// Runs when the connection comes or goes, on a thread of the connection.
     on_link: Mutex<Option<LinkCallback>>,
     /// [`Self::keep_ended`].
@@ -831,6 +843,39 @@ impl std::fmt::Debug for TyttyyConnection {
 }
 
 static CLIENT_KEY_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// A short, single-line summary of why a connection attempt failed, for terminals and tooltips.
+fn format_connection_error(err: &io::Error) -> String {
+    const MAX_LEN: usize = 240;
+    let raw = err.to_string();
+    // `start_transport` appends ` (<hello error>)` after stderr; drop that redundant wrapper
+    // when stderr already explains why the transport closed.
+    let text = raw
+        .strip_suffix(" (tyttyy transport closed)")
+        .or_else(|| raw.strip_suffix(" (broken pipe)"))
+        .unwrap_or(&raw);
+    let mut out = String::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push_str(" — ");
+        }
+        out.push_str(line);
+    }
+    let mut out = if out.is_empty() { raw } else { out };
+    if out.len() > MAX_LEN {
+        let mut end = MAX_LEN;
+        while end > 0 && !out.is_char_boundary(end) {
+            end -= 1;
+        }
+        out.truncate(end);
+        out.push('…');
+    }
+    out
+}
 
 fn make_client_key(host: &str) -> String {
     let pid = std::process::id();
@@ -878,6 +923,7 @@ impl TyttyyConnection {
             always: AtomicBool::new(false),
             failed: AtomicBool::new(false),
             refused: AtomicBool::new(false),
+            last_error: Mutex::new(None),
             on_link: Mutex::new(None),
             keeps_ended: AtomicBool::new(false),
             on_found: Mutex::new(None),
@@ -938,6 +984,7 @@ impl TyttyyConnection {
             .is_ok();
         if up {
             self.failed.store(false, Ordering::Release);
+            *self.last_error.lock() = None;
             self.tell_link();
         }
         up
@@ -1030,6 +1077,14 @@ impl TyttyyConnection {
     /// the connection at once. Only the transport "tcp" can tell.
     pub fn refused(&self) -> bool {
         self.failed() && self.refused.load(Ordering::Acquire)
+    }
+
+    /// Why the last attempt to connect failed, while disconnected.
+    pub fn last_error(&self) -> Option<String> {
+        if self.is_connected() {
+            return None;
+        }
+        self.last_error.lock().clone()
     }
 
     /// `callback` runs each time the connection comes, goes or fails. It must not wait.
@@ -1149,9 +1204,32 @@ impl TyttyyConnection {
                     }
                     Err(err) => {
                         log::debug!("tyttyy host {}: {err}", conn.host);
+                        let why = format_connection_error(&err);
+                        let error_changed = {
+                            let mut last = conn.last_error.lock();
+                            if last.as_deref() == Some(why.as_str()) {
+                                false
+                            } else {
+                                *last = Some(why.clone());
+                                true
+                            }
+                        };
+                        if error_changed {
+                            let bridges: Vec<Arc<SessionBridge>> = {
+                                let mut sessions = conn.sessions.lock();
+                                sessions.retain(|_, w| w.strong_count() > 0);
+                                sessions.values().filter_map(Weak::upgrade).collect()
+                            };
+                            let note = format!("{}: {why}", conn.host);
+                            for bridge in bridges {
+                                if bridge.is_live() {
+                                    bridge.note(&note);
+                                }
+                            }
+                        }
                         let refused = err.kind() == io::ErrorKind::ConnectionRefused;
                         let changed = conn.refused.swap(refused, Ordering::AcqRel) != refused;
-                        if !conn.failed.swap(true, Ordering::AcqRel) || changed {
+                        if !conn.failed.swap(true, Ordering::AcqRel) || changed || error_changed {
                             conn.tell_link();
                         }
                     }
@@ -1258,6 +1336,29 @@ impl TyttyyConnection {
         Ok(())
     }
 
+    /// Gives `bridges` the report that their session keeps now: the user can have seen a
+    /// result on another device while there was no connection. Call it after the subscription
+    /// to the events, so that no change is lost between the two.
+    fn read_statuses(self: &Arc<Self>, bridges: &[Arc<SessionBridge>]) {
+        if !bridges.iter().any(|bridge| bridge.is_live()) {
+            return;
+        }
+        let Ok(list) = self.sessions() else {
+            return;
+        };
+        for summary in list {
+            let Some(bridge) = bridges.iter().find(|bridge| bridge.id == summary.id) else {
+                continue;
+            };
+            let mut st = bridge.state.lock();
+            // Newer output can have a newer report.
+            if st.offset <= summary.offset {
+                st.chunks.push_back(StreamItem::Status(summary.status));
+                bridge.cv.notify_all();
+            }
+        }
+    }
+
     fn hello(self: &Arc<Self>) -> io::Result<()> {
         let mut e = Enc::new();
         e.u16(PROTOCOL_MAJOR);
@@ -1299,7 +1400,7 @@ impl TyttyyConnection {
             sessions.retain(|_, w| w.strong_count() > 0);
             sessions.values().filter_map(Weak::upgrade).collect()
         };
-        for bridge in bridges {
+        for bridge in &bridges {
             if !bridge.is_live() {
                 continue;
             }
@@ -1317,7 +1418,7 @@ impl TyttyyConnection {
             e.str(&self.client_key);
             let reply = self.call(4, &e.0);
             if let Ok(Reply::Failed(reason)) = &reply {
-                Self::session_is_gone(&bridge, reason);
+                Self::session_is_gone(bridge, reason);
             }
             if let Ok(Reply::Attached {
                 offset,
@@ -1392,6 +1493,7 @@ impl TyttyyConnection {
                 }
             }
         }
+        self.read_statuses(&bridges);
         // What started while there was no connection.
         self.find_sessions();
         Ok(())
@@ -1402,6 +1504,7 @@ impl TyttyyConnection {
             Reply::Output { session, .. }
             | Reply::EchoAck { session, .. }
             | Reply::Resync { session, .. }
+            | Reply::StatusChanged { session, .. }
             | Reply::Exited { session, .. } => Some(session.as_str()),
             _ => None,
         }
@@ -1465,6 +1568,12 @@ impl TyttyyConnection {
                 // A failed send looks at the state of each session.
                 drop(st);
                 let _ = self.send_ack(&session, offset);
+            }
+            Reply::StatusChanged { status, .. } => {
+                // In the order of the output, which can have a newer report.
+                let mut st = b.state.lock();
+                st.chunks.push_back(StreamItem::Status(status));
+                b.cv.notify_all();
             }
             Reply::Exited { status, .. } => {
                 let mut st = b.state.lock();
@@ -1881,6 +1990,9 @@ impl TyttyyConnection {
             sessions.insert(session_id.to_owned(), Arc::downgrade(&bridge));
         }
         bridge.note(&format!("Connecting to {}", self.host));
+        if let Some(why) = self.last_error() {
+            bridge.note(&format!("{}: {why}", self.host));
+        }
         self.keep_connected();
         Some(Self::pty(bridge))
     }
@@ -1991,6 +2103,9 @@ impl TyttyyReader {
                 .or_else(|| st.chunks.pop_front());
             match item {
                 Some(StreamItem::Resize(size)) => return Ok(crate::ReadEvent::Resize(size)),
+                Some(StreamItem::Status(status)) => {
+                    return Ok(crate::ReadEvent::Status(status));
+                }
                 Some(StreamItem::Data(chunk)) => {
                     drop(st);
                     let n = chunk.len().min(buf.len());
@@ -2013,7 +2128,7 @@ impl Read for TyttyyReader {
         loop {
             match self.read_or_resize(buf)? {
                 crate::ReadEvent::Data(n) => return Ok(n),
-                crate::ReadEvent::Resize(_) => continue,
+                crate::ReadEvent::Resize(_) | crate::ReadEvent::Status(_) => continue,
                 crate::ReadEvent::Eof => return Ok(0),
             }
         }
@@ -2386,6 +2501,58 @@ mod tests {
             reader.read_or_resize(&mut buf).unwrap(),
             crate::ReadEvent::Eof
         );
+    }
+
+    /// A `StatusChanged` event comes between the output before it and the output after it.
+    #[test]
+    fn a_changed_status_keeps_its_place_in_the_output() {
+        let conn = test_conn();
+        let bridge = conn.empty_bridge("sid-1", Role::Writer);
+        (conn.sessions.lock()).insert("sid-1".to_owned(), Arc::downgrade(&bridge));
+        let output = |offset, data: &[u8]| Reply::Output {
+            session: "sid-1".to_owned(),
+            offset,
+            input_ack: 0,
+            echo_enabled: true,
+            data: data.to_vec(),
+        };
+        let idle = StatusReport {
+            id: None,
+            state: 0,
+            kind: None,
+            progress: None,
+            app: Some("claude".to_owned()),
+            title: None,
+            msg: None,
+        };
+        let mut event = Enc::new();
+        event.u8(3);
+        event.str("sid-1");
+        event.u8(1);
+        event.opt_str(None);
+        event.u8(idle.state);
+        event.opt_u8(None);
+        event.opt_u8(None);
+        event.opt_str(idle.app.as_deref());
+        event.opt_str(None);
+        event.opt_str(None);
+
+        conn.handle_unsolicited(output(1, b"a"));
+        conn.handle_unsolicited(decode_reply(103, &event.0).unwrap().unwrap());
+        conn.handle_unsolicited(output(2, b"b"));
+        bridge.state.lock().eof = true;
+
+        let mut reader = TyttyyReader {
+            bridge,
+            current: Vec::new(),
+            pos: 0,
+        };
+        let mut buf = [0u8; 8];
+        let mut next = || reader.read_or_resize(&mut buf).unwrap();
+        assert_eq!(next(), crate::ReadEvent::Data(1));
+        assert_eq!(next(), crate::ReadEvent::Status(Some(idle)));
+        assert_eq!(next(), crate::ReadEvent::Data(1));
+        assert_eq!(next(), crate::ReadEvent::Eof);
     }
 
     #[test]

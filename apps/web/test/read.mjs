@@ -91,6 +91,27 @@ await check("what I sent stays while the machine is away", () => phone.evaluate(
     ["on the trainSent", "on the trainWaits for the connection", "on the trainSent", ""]);
 }));
 
+await check("Send Now answers the finger at once", () => phone.evaluate(async () => {
+  const { View } = await use("./read.js");
+  const asked = [];
+  const view = new View({ name: "Claude", send: (t) => asked.push(t), terminal() {} });
+  const button = () => view.waiting.querySelector(".send-now");
+  const status = (work) => view.message({ t: "read_status", work, limits: [], question: null });
+  try {
+    view.message({ t: "read", state: "log", fresh: true, items: [], more: false });
+    status({ text: "Working" });
+    view.sent("and the beans");
+    const before = [button().textContent, button().disabled];
+    button().click();
+    const after = [button().textContent, button().disabled, view.waiting.textContent.includes("and the beansSending…")];
+    button().click();
+    status(null);
+    view.message({ t: "read", state: "log", fresh: false, items: [{ is: "me", text: "and the beans" }], more: false });
+    return JSON.stringify([before, after, asked, !button(), view.hurried])
+      === JSON.stringify([["Send Now", false], ["Sending…", true, true], ["read_send_now"], true, false]);
+  } finally { view.close(); }
+}));
+
 let first = true;
 for (const agent of ["claude", "agy", "codex"]) {
   if (!first) await run(phone, "new_tab");
@@ -150,6 +171,12 @@ for (const agent of ["claude", "agy", "codex"]) {
   await type(phone, "strange");
   // The place for a message of Codex has no lines around it: only pytty can say that it waits.
   if (agent !== "codex") await check(`${agent}: an unknown screen shows as it is`, async () => (await (await view(phone)).locator(".tail").innerText()).includes("Press y to go on"));
+  if (agent === "claude") {
+    await phone.getByRole("button", { name: "Commands" }).tap();
+    await phone.getByRole("menuitem", { name: "/clear" }).tap();
+    await check("claude: a command does not answer a question", async () => (await phone.locator(".toast").last().innerText()).includes("Answer Claude first")
+      && (await items(phone)).includes("You chose:"));
+  }
   await shot(phone, `${agent}-strange`);
   await type(phone, "y");
   await phone.waitForTimeout(2500);
@@ -175,7 +202,14 @@ for (const agent of ["claude", "agy", "codex"]) {
   await phone.emulateMedia({ colorScheme: "light" });
   await shot(phone, `${agent}-light`);
   await phone.emulateMedia({ colorScheme: "dark" });
-  await type(phone, "/clear");
+  await phone.locator("#text").fill("not sent yet");
+  await phone.getByRole("button", { name: "Commands" }).tap();
+  const own = { claude: "/remote-control", codex: "/status", agy: "/usage" }[agent];
+  await check(`${agent}: its own commands`, async () => (await phone.locator(".menu").innerText()).includes(own));
+  await shot(phone, `${agent}-commands`);
+  await phone.getByRole("menuitem", { name: "/clear" }).tap();
+  await check(`${agent}: a command leaves the text in the field`, async () => (await phone.locator("#text").inputValue()).includes("not sent yet"));
+  await phone.locator("#text").fill("");
   await check(`${agent}: /clear begins an empty one`, async () => !(await items(phone)).includes("tomatoes"));
   await type(phone, "after the clear");
   await check(`${agent}: and it goes on`, async () => (await items(phone)).includes("You said: after the clear"));
@@ -292,6 +326,23 @@ await check("a click shows the conversation", async () => (await items(desk)).in
 await desk.keyboard.type("typed on the computer\n");
 await check("its field sends", async () => (await items(desk)).includes("You said: typed on the computer"));
 await shot(desk, "desktop");
+await desk.locator(".read .write").getByRole("button", { name: "Commands" }).click();
+await check("a computer has the commands too", async () => (await desk.locator(".menu").innerText()).includes("/model"));
+await shot(desk, "desktop-commands");
+await desk.getByRole("menuitem", { name: "Edit Commands…" }).click();
+const lines = desk.locator("dialog.commands textarea");
+await check("the commands to edit", async () => (await lines.inputValue()) === "/clear\n/resume\n/model\n/status");
+await lines.fill("/status\n\nHow are the peas, and the beans?\n");
+await shot(desk, "desktop-commands-edit");
+await desk.locator("dialog.commands").getByRole("button", { name: "Save" }).click();
+await check("the new list is there", async () => JSON.stringify(await state(desk, "S.agent_commands.codex")) === JSON.stringify(["/status", "How are the peas, and the beans?"]));
+await desk.locator(".read .write").getByRole("button", { name: "Commands" }).click();
+await desk.getByRole("menuitem", { name: "How are the peas" }).click();
+await check("a message as a command", async () => (await items(desk)).includes("You said: How are the peas, and the beans?"));
+await desk.locator(".read .write").getByRole("button", { name: "Commands" }).click();
+await desk.getByRole("menuitem", { name: "Edit Commands…" }).click();
+await desk.locator("dialog.commands").getByRole("button", { name: "Defaults" }).click();
+await check("and the defaults again", async () => (await state(desk, "S.agent_commands.codex")).length === 4);
 // Paste an image into the desktop composer: inline preview chip, no overlapping toast.
 const dot = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 await desk.locator(".read .write textarea").evaluate((field, dot) => {

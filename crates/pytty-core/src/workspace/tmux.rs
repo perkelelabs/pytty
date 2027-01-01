@@ -322,6 +322,7 @@ impl Workspace {
             pane,
             Pane {
                 attention: AttentionGroup::Other,
+                done_in_focus: false,
                 session: Arc::new(session),
                 window,
                 profile,

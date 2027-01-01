@@ -27,13 +27,15 @@ import Testing
     #expect(SidebarWidth.shown(saved: 140, rootWidth: 2000) == 140)
 }
 
-@Test func theSidebarDividerKeepsGapAndLeastRows() {
+@Test func theSidebarDividerKeepsFixedDefaultAndLeastRows() {
     let top = SidebarSectionExtent(row: 18, heading: 24, least: 24 + 36, natural: 24 + 36)
+    let manySpaces = SidebarSectionExtent(row: 18, heading: 24, least: 24 + 36, natural: 24 + 180)
     let bottom = SidebarSectionExtent(row: 36, heading: 24, least: 24 + 72, natural: 24 + 108)
-    // Default (nil share): natural + 5 empty space rows = 60 + 90 = 150.
+    // Default (nil share): fixed 30% share (499 * 300 / 1000 = 150), unchanged by space count.
     #expect(SidebarSplitLayout.divide(height: 500, share: nil, top: top, bottom: bottom) == 150)
-    // Short window shrinks the gap so the bottom list keeps its heading and 2 rows (96 pt).
-    #expect(SidebarSplitLayout.divide(height: 200, share: nil, top: top, bottom: bottom) == 103)
+    #expect(SidebarSplitLayout.divide(height: 500, share: nil, top: manySpaces, bottom: bottom) == 150)
+    // Short window keeps at least top.least (60 pt) and leaves room for bottom.least (96 pt).
+    #expect(SidebarSplitLayout.divide(height: 200, share: nil, top: top, bottom: bottom) == 60)
     // Saved share scales with height and respects least heights.
     #expect(SidebarSplitLayout.divide(height: 501, share: 500, top: top, bottom: bottom) == 250)
     #expect(SidebarSplitLayout.divide(height: 501, share: 50, top: top, bottom: bottom) == 60)

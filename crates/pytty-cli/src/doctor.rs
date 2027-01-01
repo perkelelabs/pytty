@@ -320,27 +320,37 @@ fn parse_tyttyy_version(output: &str) -> Option<TyttyyVersion> {
 }
 
 fn probe_tyttyy_version(bin: Option<&Path>, in_flatpak: bool) -> Option<TyttyyVersion> {
-    let out = if let Some(path) = bin {
+    let out = if in_flatpak {
+        if let Some(path) = bin {
+            std::process::Command::new("flatpak-spawn")
+                .arg("--host")
+                .arg(path)
+                .arg("--version")
+                .stdin(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .output()
+                .ok()?
+        } else {
+            std::process::Command::new("flatpak-spawn")
+                .args([
+                    "--host",
+                    "/bin/sh",
+                    "-c",
+                    "export PATH=\"$HOME/.local/bin:/usr/local/bin:$PATH\"; exec tyttyy --version",
+                ])
+                .stdin(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .output()
+                .ok()?
+        }
+    } else {
+        let path = bin?;
         std::process::Command::new(path)
             .arg("--version")
             .stdin(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .output()
             .ok()?
-    } else if in_flatpak {
-        std::process::Command::new("flatpak-spawn")
-            .args([
-                "--host",
-                "/bin/sh",
-                "-c",
-                "export PATH=\"$HOME/.local/bin:/usr/local/bin:$PATH\"; exec tyttyy --version",
-            ])
-            .stdin(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .output()
-            .ok()?
-    } else {
-        return None;
     };
     if !out.status.success() {
         return None;
@@ -353,7 +363,7 @@ fn check_daemon(out: &mut Vec<Finding>) {
     if cfg!(windows) {
         return;
     }
-    let in_flatpak = cfg!(target_os = "linux") && Path::new("/.flatpak-info").exists();
+    let in_flatpak = pytty_pty::in_flatpak_sandbox();
     let bin = pytty_core::Workspace::find_tyttyy();
     let version = probe_tyttyy_version(bin.as_deref(), in_flatpak);
     out.push(tyttyy_finding(
@@ -650,6 +660,20 @@ mod tests {
         );
         assert_eq!(no_proto.level, Level::Note);
         assert!(no_proto.text.contains("protocol not reported"));
+
+        let flatpak_bundled = tyttyy_finding(
+            Some(PathBuf::from(
+                "/var/lib/flatpak/app/com.perkelelabs.PyTTY/x86_64/stable/abc/files/libexec/tyttyy",
+            )),
+            true,
+            Some(&parsed),
+            (1, 2),
+        );
+        assert_eq!(flatpak_bundled.level, Level::Ok);
+        assert_eq!(
+            flatpak_bundled.text,
+            "/var/lib/flatpak/app/com.perkelelabs.PyTTY/x86_64/stable/abc/files/libexec/tyttyy, version 0.1.0 (protocol 1.2)"
+        );
 
         let flatpak = tyttyy_finding(None, true, None, (1, 2));
         assert_eq!(flatpak.level, Level::Note);

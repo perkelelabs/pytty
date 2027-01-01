@@ -19,7 +19,8 @@ impl PortForward {
     /// Each connection to the loopback goes to `port` on the loopback of the machine of `conn`.
     /// The port here is the same when it is free, because pages have it in their addresses.
     pub fn start(conn: Arc<TyttyyConnection>, port: u16) -> io::Result<Self> {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
+        let free = if is_used(port) { 0 } else { port };
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, free))
             .or_else(|_| TcpListener::bind((Ipv4Addr::LOCALHOST, 0)))?;
         let here = listener.local_addr()?.port();
         let stopped = Arc::new(AtomicBool::new(false));
@@ -43,14 +44,26 @@ impl PortForward {
     }
 }
 
+/// Whether a server here answers on `port`. To bind is not enough: it works beside a server that
+/// has only `::1`, and on macOS and Windows also beside one that listens on all addresses.
+fn is_used(port: u16) -> bool {
+    loopback(port)
+        .iter()
+        .any(|address| TcpStream::connect_timeout(address, Duration::from_millis(100)).is_ok())
+}
+
+fn loopback(port: u16) -> [SocketAddr; 2] {
+    [
+        (Ipv4Addr::LOCALHOST, port).into(),
+        (Ipv6Addr::LOCALHOST, port).into(),
+    ]
+}
+
 impl Drop for PortForward {
     fn drop(&mut self) {
         self.stopped.store(true, Ordering::Release);
         // The threads look at `stopped` after a connection.
-        for address in [
-            SocketAddr::from((Ipv4Addr::LOCALHOST, self.port)),
-            SocketAddr::from((Ipv6Addr::LOCALHOST, self.port)),
-        ] {
+        for address in loopback(self.port) {
             let _ = TcpStream::connect_timeout(&address, Duration::from_millis(200));
         }
     }

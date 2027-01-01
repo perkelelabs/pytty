@@ -1,0 +1,45 @@
+# iOS: compiles the PyTTYStore target (the app without the Linux) without a signature and checks
+# the bundle. The macOS runner is expensive, so it runs only for changes to the app, its
+# C ABI and the page of the conversation. Script: apps/ios/scripts/testflight.sh.
+name: ios
+
+on:
+  pull_request:
+    paths:
+      - apps/ios/**
+      - apps/web/page/**
+      - crates/pytty-ffi/**
+      - .github/workflows/ios.yml
+  workflow_dispatch:
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  ios:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.16.0
+          use-cache: false
+
+      - name: Tools
+        run: brew install just xcodegen cbindgen
+
+      - name: Test the tailnet library
+        run: just ios test
+
+      - name: Build and check the app
+        run: just ios store-check

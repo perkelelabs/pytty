@@ -70,6 +70,9 @@ pub const SIDEBAR_WIDTH_MAX: u32 = 960;
 pub const SIDEBAR_SPLIT_MIN: u32 = 100;
 /// The largest share of the spaces list, so that the agents list keeps some rows.
 pub const SIDEBAR_SPLIT_MAX: u32 = 900;
+/// The share of the spaces list until the user drags the divider. It is not related to the
+/// number of spaces, so that the divider stays in its place when that number changes.
+pub const SIDEBAR_SPLIT_DEFAULT: u32 = 300;
 
 /// A name that the user gave for a space: an empty name is no name.
 fn user_name(name: Option<String>) -> Option<String> {
@@ -157,10 +160,9 @@ impl Workspace {
 
     /// Where the divider between the spaces list and the agents list of the sidebar of
     /// `window` is: the share of the spaces list in the height of the sidebar, in parts of
-    /// 1000. `None` until the user drags the divider: then the frontend puts it below the
-    /// last row of the spaces list, with some empty room between them (Linux: five rows). It
-    /// is state of the window, not a setting: the session file keeps it (`sidebar_split` of a
-    /// window).
+    /// 1000. `None` until the user drags the divider: then the frontend shows
+    /// [`SIDEBAR_SPLIT_DEFAULT`]. It is state of the window, not a setting: the session file
+    /// keeps it (`sidebar_split` of a window).
     pub fn sidebar_split(&self, window: WindowId) -> Option<u32> {
         self.window(window).and_then(|w| w.sidebar_split)
     }

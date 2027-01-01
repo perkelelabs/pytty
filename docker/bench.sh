@@ -12,12 +12,22 @@
 #      the mean time to write one sample to the PTY
 # The PTY floor is the same commands under script(1) with no terminal emulator.
 #   bench.sh OUT_DIR    (BENCH_PHASES=AD runs a subset)
+# BENCH_KEEPER says what keeps the programs of the panes: tyttyy (the default, as in the packages)
+# or ptyd (as in an app that has no tyttyy).
 set -euo pipefail
 
 out="$1"
 mkdir -p "$out"
 app="${PYTTY_APP:-${CARGO_TARGET_DIR:-/target}/release/pytty-linux}"
 source "$(dirname "$0")/session.sh"
+
+# The app takes the tyttyy next to it.
+keeper="${BENCH_KEEPER:-tyttyy}"
+case "$keeper" in
+    tyttyy) install -s -m 755 "$(scripts/tyttyy.sh)" "$(dirname "$app")/tyttyy" ;;
+    ptyd) rm -f "$(dirname "$app")/tyttyy" ;;
+    *) echo "BENCH_KEEPER: tyttyy or ptyd" >&2; exit 2 ;;
+esac
 
 data="${CARGO_TARGET_DIR:-/target}/bench/ansi-100mb.txt"
 if [[ ! -f "$data" ]]; then
@@ -152,7 +162,7 @@ for f in cat-time seq-time stats-cat stats-seq mem idle-cpu stats-idle stats-4pa
 done
 indent() { sed 's/^/  /' "$1"; }
 {
-    echo "pytty Linux bench $(date '+%Y-%m-%d %H:%M'), $(nproc) CPUs ($(uname -m), $(awk -F': ' '/^(model name|CPU part)/ {print $2; exit}' /proc/cpuinfo)), $(. /etc/os-release && echo "$PRETTY_NAME"), ${COMPOSITOR:-weston} headless, lavapipe/llvmpipe (software rendering: CPU-bound)"
+    echo "pytty Linux bench $(date '+%Y-%m-%d %H:%M'), $(nproc) CPUs ($(uname -m), $(awk -F': ' '/^(model name|CPU part)/ {print $2; exit}' /proc/cpuinfo)), $(. /etc/os-release && echo "$PRETTY_NAME"), ${COMPOSITOR:-weston} headless, lavapipe/llvmpipe (software rendering: CPU-bound), programs in $keeper"
     echo "cat 100 MB ANSI: $(cat "$out/cat-time.txt") s"
     echo "seq 1 5000000:   $(cat "$out/seq-time.txt") s"
     echo "pty floor (script -qc ... /dev/null > /dev/null): cat $floor_cat s, seq $floor_seq s"

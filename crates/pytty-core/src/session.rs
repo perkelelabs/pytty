@@ -1379,16 +1379,31 @@ impl Session {
             );
         }
         let session = Self::on_pty(config, wakeup, vt, attached.pty)?;
-        if repaint && let Program::Pty { master, .. } = &session.program {
-            // Nothing to show of what was on screen: a size change and back makes
-            // full-screen programs repaint (SIGWINCH).
+        if repaint {
+            session.nudge_size(size);
+        }
+        Ok(session)
+    }
+
+    /// Ask the program of a `tyttyy` session to repaint: `tyttyy` does not have the screen
+    /// of a program that moved to it, and the next launch shows what `tyttyy` has.
+    pub(crate) fn ask_repaint(&self) {
+        if let Program::Pty { master, .. } = &self.program
+            && let Some(size) = master.tyttyy_size()
+        {
+            self.nudge_size(size);
+        }
+    }
+
+    /// A size change and back to `size` makes full-screen programs repaint (SIGWINCH).
+    fn nudge_size(&self, size: PtySize) {
+        if let Program::Pty { master, .. } = &self.program {
             let nudged = PtySize {
                 rows: if size.rows > 1 { size.rows - 1 } else { 2 },
                 ..size
             };
             let _ = master.resize(nudged).and_then(|()| master.resize(size));
         }
-        Ok(session)
     }
 
     /// A session around a terminal with its program running.
@@ -1910,8 +1925,11 @@ impl Session {
             }
         }
         self.user_input();
-        // Before the bytes: the program can answer them at once, and that result is new.
-        self.end_seen(StatusTracker::seen);
+        // Before the bytes: the program can answer them at once, and that result is new. A
+        // modifier alone or a release is no typing: Alt+Tab to another application sends it.
+        if pressed && !event.code.is_modifier() {
+            self.end_seen(StatusTracker::seen);
+        }
         self.send(bytes, InputSource::User);
         // The echo renders when it arrives; only a moved view or an ended selection needs a
         // frame now.
@@ -2893,8 +2911,8 @@ impl Session {
             .map(|(host, _)| host.clone())
     }
 
-    /// The pane came into view: its `done` records end, `error` records stay until a key
-    /// press. Returns whether a `done` record ended.
+    /// The user went to the pane or acted in it: its `done` records end, `error` records stay
+    /// until a key press. Returns whether a `done` record ended.
     pub(crate) fn viewed(&self) -> bool {
         self.end_seen(StatusTracker::viewed)
     }
@@ -4190,6 +4208,10 @@ impl Pipeline {
                     self.apply_stream_resize(size);
                     continue;
                 }
+                Ok(pytty_pty::ReadEvent::Status(kept)) => {
+                    self.apply_stream_status(kept);
+                    continue;
+                }
                 Ok(pytty_pty::ReadEvent::Data(n)) => n,
                 Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(_) => break,
@@ -4208,14 +4230,33 @@ impl Pipeline {
         }
     }
 
-    /// Resize the local VT in stream order after any buffered bytes finish parsing.
-    fn apply_stream_resize(&self, size: PtySize) {
+    /// Wait until the buffered bytes are with the parser. The lock of the parser then waits
+    /// for the end of the parsing.
+    fn wait_for_backlog(&self) {
         let mut backlog = self.backlog.lock();
         while backlog.thread && !backlog.data.is_empty() {
             self.more.notify_one();
             self.room.wait(&mut backlog);
         }
-        drop(backlog);
+    }
+
+    /// A `tyttyy` session keeps another report now, in stream order. Reports of the program
+    /// are in the output too: this is for a result that the user saw on another device.
+    fn apply_stream_status(&self, kept: Option<StatusReport>) {
+        let kept = match kept.map(from_tyttyy_report) {
+            // A state that this version does not know.
+            Some(None) => return,
+            kept => kept.flatten(),
+        };
+        self.wait_for_backlog();
+        let _parser = self.parser.lock();
+        self.shared
+            .update_status(|status| status.seen_elsewhere(kept.as_ref()));
+    }
+
+    /// Resize the local VT in stream order after any buffered bytes finish parsing.
+    fn apply_stream_resize(&self, size: PtySize) {
+        self.wait_for_backlog();
         let _parser = self.parser.lock();
         let mut vt = self.shared.vt.lock();
         let cur = vt.size();

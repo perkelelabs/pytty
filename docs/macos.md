@@ -148,7 +148,12 @@ config. The Swift side mirrors it and does platform work only:
   Rows (`SidebarListRow`) are compact (0 pt vertical padding, 6 pt left/right, square
   corners): each space row has a two-cell state symbol (`pytty_program_state_symbol`,
   coloured from `SidebarLook`, kept out of the accessibility tree), a two-cell `dim` number
-  1 to 9 (none after the ninth space) and the name; the space on screen uses `selected` as
+  1 to 9 (none after the ninth space), the favicon of its project and the name. The names
+  start in one column when one of the spaces has a favicon. An SVG favicon does not show: the
+  repository gives its content, and `SidebarIcons.swift` reads only the paths of the agent
+  icons of the core. The row of an agent has the icon of its program after the state symbol, a
+  template image in the colour of `pytty_app_sidebar_agent_icon_color`. The icons are not in the
+  accessibility tree. The space on screen uses `selected` as
   its background and `selected_foreground` for its text and number. A row is set only when
   its data changed. Rows never take the keyboard: VoiceOver reads each as a button, "Space 2,
   logs, Working" (no state part without a state, without the symbol), and its press is a
@@ -251,9 +256,8 @@ config. The Swift side mirrors it and does platform work only:
   agents lists, a 1 pt horizontal line and a 7 pt `SidebarDividerGrip` (the line plus 6 pt
   below it into the `agents` heading margin, resize-up-down pointer, 4 pt drag threshold, no
   keyboard focus, no accessibility element) adjust `pytty_app_sidebar_split` (100–900/1000 of
-  the height; 0 puts the divider 5 empty space rows below the last space row, shrinking in a
-  short window while keeping each list's heading and 2 rows, `SidebarSplitLayout` in
-  `PyTTYModel`). Double-clicking the grip resets the share to 0. When the sidebar opens or
+  the height; 0 puts the divider at 300, for any number of spaces, and each list keeps its heading and
+  2 rows, `SidebarSplitLayout` in `PyTTYModel`). Double-clicking the grip resets the share to 0. When the sidebar opens or
   closes, the panes of each tab of the window get narrower or wider, and their programs get a
   resize.
 - **Show Spaces, New Space and New Tab buttons**: one `NSTitlebarAccessoryViewController` at the
@@ -1367,11 +1371,16 @@ window's tab bar, `spaces-tab-drag`); `keys <chord>...` presses keys through the
 input method gets them as from a keyboard (it does not get the app's own events of `appkey:`;
 `key-sequences-input-method`); `click`, `drag` and `keys` refuse to run outside a virtual machine. It fetches a page's tree in
 one pass (each element's attributes in one request, a page in about 0.2 s, where System Events
-took 2 to 9 s), waits (10 s at most) for the Settings window and for its tree to hold still,
+took 2 to 9 s), waits (3 s at most) for the Settings window and for its tree to hold still,
 and returns from an action once the window shows its effect: the tree changed and held still
 again (an action that shows nothing is waited for 2 s and noted on stderr). The Settings write
 the config file while they handle the action, so a check reads it right after, with no fixed
-sleep. `checks.sh` keeps a page's dump until the next action (`dumped`, `texts`, `axs`). The places
+sleep. On the Keyboard Shortcuts page it reads only the visible rows of the list, because the list
+has a row for each action and a read of all rows took 6 to 14 s on a runner of the CI: a check that
+needs another row types in the Search field of the page first. When the wait for the window to hold
+still takes more than 1 s, stderr has the number and the time of the reads, the number of elements
+and, for this page, if the read used `visible rows` or `all children` of the list. The wait after an
+action is not noted this way. `checks.sh` keeps a page's dump until the next action (`dumped`, `texts`, `axs`). The places
 are indexes, so a control added to or removed from a Settings page moves the indexes of the
 controls after it: correct the `ui` calls of `checks-round2.sh`, `checks-problems.sh`,
 `checks-editors.sh` and `checks-links.sh` for that page in the same change. The app waits for

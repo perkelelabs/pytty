@@ -263,9 +263,9 @@ function drawSidebar() {
     const rows = S.machines.map((machine) => {
       const there = machine.link === "here" || machine.link === "connected";
       const row = el(`div.row${machine.active ? ".active" : ""}`, {
-        title: machine.name, onclick: () => { send("machine", { name: machine.id }); focusInput(); },
+        title: machine.error ? `${machine.name}\n${machine.error}` : machine.name, onclick: () => { send("machine", { name: machine.id }); focusInput(); },
       }, symbol(machine.state), el(`span.name${there ? "" : ".dim"}`, {}, machine.name),
-      el("span.about", {}, { offline: "offline", connecting: "..." }[machine.link] ?? ""));
+      el("span.about", {}, { offline: "offline", refused: "refused", connecting: "..." }[machine.link] ?? ""));
       dropTarget(row, (d) => d.tab && !machine.active, (d) => send("tab_to_machine", { tab: d.tab, name: machine.id }));
       return row;
     });
@@ -281,10 +281,17 @@ function drawSidebar() {
       (d.tab ? send("tab_to_space", { tab: d.tab, space: space.id }) : send("move_space", { space: d.space, index })));
     return row;
   });
-  parts.push(heading("spaces", isHand()
+  // The rows of a phone are higher, and its divider does not move.
+  const share = isHand() ? 400 : S.sidebar.split;
+  const part = (grow, ...children) => {
+    const box = el("div.part", {}, ...children);
+    box.style.flex = `${grow} 1 0`;
+    return box;
+  };
+  parts.push(part(share, heading("spaces", isHand()
     ? el("button", { onclick: () => { run("new_space"); closeDrawer(); } }, "+ new")
     : el("button", { title: "New Space", ariaLabel: "New Space", tabIndex: -1, onclick: () => { run("new_space"); focusInput(); } }, "+")),
-    el("div.list.spaces", { "data-list": "spaces" }, spaces), el("div.rule"));
+    el("div.list.spaces", { "data-list": "spaces" }, spaces)), el("div.rule.split"));
   const priority = S.sort === "priority";
   let tierAt = -1;
   if (priority) {
@@ -320,8 +327,8 @@ function drawSidebar() {
     agents.push(row);
   });
   if (!agents.length) agents.push(el("div.row.none", {}, "no agents"));
-  parts.push(heading("agents", el("button", { ariaLabel: "Order of agents", onclick: () => run("toggle_agents_sort") }, S.sort)),
-    el(`div.list.agents${priority ? ".priority" : ""}`, { "data-list": "agents" }, agents));
+  parts.push(part(1000 - share, heading("agents", el("button", { ariaLabel: "Order of agents", onclick: () => run("toggle_agents_sort") }, S.sort)),
+    el(`div.list.agents${priority ? ".priority" : ""}`, { "data-list": "agents" }, agents)));
   bar.replaceChildren(...parts);
   bar.querySelectorAll(".list").forEach((list) => { list.scrollTop = scrolled[list.dataset.list] ?? 0; });
 }
@@ -332,6 +339,30 @@ $("sidebar-grip").onpointerdown = (event) => {
   grip.onpointermove = (move) => send("sidebar", { width: Math.max(140, Math.min(960, Math.round(move.clientX), innerWidth - 241)) });
   grip.onpointerup = () => { grip.onpointermove = null; };
 };
+// The divider between the spaces and the agents. The sidebar holds the pointer, because each
+// change of the state draws the divider again.
+$("sidebar").addEventListener("pointerdown", (event) => {
+  const rule = event.target.closest(".rule.split");
+  if (event.button !== 0 || !rule) return;
+  event.preventDefault();
+  const bar = event.currentTarget;
+  const start = event.clientY;
+  const grab = start - rule.getBoundingClientRect().top;
+  let dragged = false;
+  bar.setPointerCapture(event.pointerId);
+  bar.onpointermove = (move) => {
+    dragged ||= Math.abs(move.clientY - start) >= 4;
+    if (!dragged) return;
+    const top = bar.querySelector(".part").getBoundingClientRect().top;
+    const share = ((move.clientY - grab - top) * 1000) / (bar.getBoundingClientRect().bottom - top - 1);
+    send("sidebar", { split: Math.max(0, Math.round(share)) });
+  };
+  bar.onpointerup = bar.onpointercancel = () => { bar.onpointermove = null; };
+});
+$("sidebar").addEventListener("dblclick", (event) => {
+  // The target is the sidebar, which held the pointer.
+  if (document.elementFromPoint(event.clientX, event.clientY)?.closest(".rule.split")) send("sidebar", { split: null });
+});
 $("shade").onclick = closeDrawer;
 
 // Dialogs

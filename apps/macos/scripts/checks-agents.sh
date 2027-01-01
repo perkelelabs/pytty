@@ -298,7 +298,7 @@ STEPS
   echo "checks: sidebar look (colours, opacity, font reload) ok"
 }
 
-# Horizontal divider between spaces and agents (issue 54): default 5-row gap, shorter gap in a
+# Horizontal divider between spaces and agents (issue 54): default share, less in a
 # short window, drag + core limits + double-click reset, persistence across toggle/restore,
 # new window starts at default, space drag over agents heading ignores scrolled-out rows.
 check agents sidebar-divider
@@ -310,6 +310,8 @@ until:prompt
 core:new_space
 wait:0.4
 until:prompt
+resize:740x480
+wait:0.3
 sidebarinfo:$tmp/sd-default.txt
 resize:740x140
 wait:0.3
@@ -369,8 +371,8 @@ STEPS
   read -r new_y new_s < <(div_y "$tmp/sd-newwin.txt")
   read -r reset_y reset_s < <(div_y "$tmp/sd-reset.txt")
   read -r rest_y rest_s < <(div_y "$tmp/sd-restored.txt")
-  ((def_s == 0 && def_y > 120)) || fail "sidebar-divider: default gap unexpected: $(cat "$tmp/sd-default.txt")"
-  ((short_s == 0 && short_y < def_y)) || fail "sidebar-divider: short window did not shrink gap: def=$def_y short=$short_y"
+  ((def_s == 0 && def_y > 100)) || fail "sidebar-divider: default place unexpected: $(cat "$tmp/sd-default.txt")"
+  ((short_s == 0 && short_y < def_y)) || fail "sidebar-divider: short window did not move the divider up: def=$def_y short=$short_y"
   ((drag_s >= 100 && drag_s <= 900 && drag_y > def_y + 40)) || fail "sidebar-divider: drag did not move divider: $(cat "$tmp/sd-dragged.txt")"
   ((reopen_s == drag_s)) || fail "sidebar-divider: toggle sidebar lost share: $drag_s vs $reopen_s"
   ((new_s == 0)) || fail "sidebar-divider: new window did not start at 0: $(cat "$tmp/sd-newwin.txt")"
@@ -378,7 +380,7 @@ STEPS
   ((rest_s >= 100 && rest_s <= 900)) || fail "sidebar-divider: restore lost share: $(cat "$tmp/sd-restored.txt")"
   diff -u "$tmp/sd-before-drag.txt" "$tmp/sd-after-drag.txt" \
     || fail "sidebar-divider: dragging space over agents heading moved a space"
-  echo "checks: sidebar divider (gap, drag, reset, restore, drop guard) ok"
+  echo "checks: sidebar divider (default, drag, reset, restore, drop guard) ok"
 }
 
 # The tab of an agent row moves to a space with a drag of the row and with its menu, also when
@@ -594,8 +596,8 @@ STEPS
     || fail "seen: background done did not show ✓ bold: $(cat "$tmp/sr-done-bg.txt")"
   grep -q 'Idle | current | .* | sym:○' "$tmp/sr-done-seen.txt" && ! grep -q 'sym:✓' "$tmp/sr-done-seen.txt" \
     || fail "seen: bringing done pane into view did not turn it to ○: $(cat "$tmp/sr-done-seen.txt")"
-  grep -q 'Idle | current | .* | sym:○' "$tmp/sr-done-inview.txt" && ! grep -q 'sym:✓' "$tmp/sr-done-inview.txt" \
-    || fail "seen: done while in view showed ✓ instead of ○: $(cat "$tmp/sr-done-inview.txt")"
+  grep -q 'Finished | current | .* | sym:✓ | bold' "$tmp/sr-done-inview.txt" \
+    || fail "seen: done while in view did not stay ✓ bold: $(cat "$tmp/sr-done-inview.txt")"
   grep -q 'Failed | .* | sym:! | bold' "$tmp/sr-err-bg.txt" \
     || fail "seen: background error did not show ! bold: $(cat "$tmp/sr-err-bg.txt")"
   grep -q 'Failed | current | .* | sym:! | bold' "$tmp/sr-err-inview.txt" \

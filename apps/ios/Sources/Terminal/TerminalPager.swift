@@ -150,13 +150,12 @@ final class PagerView: UIView, UIScrollViewDelegate {
         let old = current
         // Without a view before it, or after a tab closed, the keyboard opens.
         let hadKeyboard = old.map { $0.isClosed || $0.isReading || $0.hasKeyboard } ?? true
-        let hadField = old.map { $0.isReading && $0.hasKeyboard } ?? false
         current = view
         load()
         view.isPreview = false
         AppModel.shared.updateReading(view)
         view.focus()
-        if view.isReading ? hadField : hadKeyboard && TerminalView.wantsKeyboard {
+        if hadKeyboard, TerminalView.wantsKeyboard {
             openKeyboard(view)
         } else {
             old?.hideKeyboard()

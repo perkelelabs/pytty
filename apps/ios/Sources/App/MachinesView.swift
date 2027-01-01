@@ -53,6 +53,9 @@ struct MachinesView: View {
                             MachineHeader(model: model, machine: machine, dismiss: { if isSheet { dismiss() } })
                         }
                     }
+                    if model.machines.contains(where: { !$0.isOwn }) {
+                        Section { NavigationLink { UsbView() } label: { Label("USB Devices", systemImage: "cable.connector") } }
+                    }
                     TailnetSection()
                     #if !PYTTY_VM
                     if model.machines.isEmpty, Tailnet.shared.isRunning {
@@ -67,7 +70,10 @@ struct MachinesView: View {
                     #endif
                 }
                 .listSectionSpacing(.compact)
+                .refreshable { model.reconnect() }
                 .onAppear {
+                    // A computer that got its pytty a moment ago would else wait for minutes.
+                    model.reconnect()
                     // The agents and favorites are at the top.
                     guard model.agentsList.isEmpty,
                           !model.spaces.contains(where: { $0.tabs.contains(where: \.isFavorite) }) else { return }

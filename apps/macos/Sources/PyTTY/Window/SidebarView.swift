@@ -77,7 +77,7 @@ final class SidebarView: NSView {
         }
     }
     /// The share of the spaces list in parts of 1000 (`pytty_app_sidebar_split`), or nil for
-    /// the default place (5 empty space rows below the last space row).
+    /// the default place (`SidebarSplitLayout.defaultShare`).
     var dividerShare: UInt32? {
         didSet { if oldValue != dividerShare { needsLayout = true } }
     }
@@ -607,6 +607,12 @@ final class SidebarListRow: NSView {
         var subtitle = ""
         /// True while the agents list shows in `priority` order (Option B layout).
         var isPriority: Bool = false
+        /// Agent program icon for `.agent` rows.
+        var agentIcon: PyTTYAgentIcon? = nil
+        /// Project favicon for `.space` rows.
+        var projectIcon: ProjectIconInfo? = nil
+        /// True when at least one space in the list has an icon, so space names align.
+        var hasIconColumn: Bool = false
 
         var isHeading: Bool {
             if case .heading = item { true } else { false }
@@ -665,6 +671,8 @@ final class SidebarListRow: NSView {
 
     private let symbolLabel = NSTextField(labelWithString: "")
     private let numberLabel = NSTextField(labelWithString: "")
+    /// Agent program icon (`.agent`) or project favicon (`.space`).
+    private let iconView = NSImageView()
     private let primaryLabel = NSTextField(labelWithString: "")
     /// Right-aligned dim program label on a 1-line `priority` agent row; hidden otherwise.
     private let programLabel = NSTextField(labelWithString: "")
@@ -686,6 +694,11 @@ final class SidebarListRow: NSView {
         }
         symbolLabel.lineBreakMode = .byClipping
         numberLabel.lineBreakMode = .byClipping
+        iconView.imageScaling = .scaleProportionallyUpOrDown
+        iconView.imageAlignment = .alignCenter
+        iconView.setAccessibilityElement(false)
+        iconView.isHidden = true
+        addSubview(iconView)
         programLabel.alignment = .right
         programLabel.isHidden = true
         secondaryLabel.isHidden = true
@@ -724,7 +737,8 @@ final class SidebarListRow: NSView {
         applyContent(data, old: old)
         if old?.item != data.item || old?.isPriority != data.isPriority
             || old?.agentTitle != data.agentTitle || old?.title != data.title
-            || old?.subtitle != data.subtitle || old?.attention != data.attention {
+            || old?.subtitle != data.subtitle || old?.attention != data.attention
+            || old?.hasIconColumn != data.hasIconColumn || old?.agentIcon != data.agentIcon {
             needsLayout = true
         }
         if old?.isCurrent != data.isCurrent || old?.isSelected != data.isSelected {
@@ -753,6 +767,8 @@ final class SidebarListRow: NSView {
         case .machine:
             symbolLabel.isHidden = false
             numberLabel.isHidden = true
+            iconView.isHidden = true
+            iconView.image = nil
             secondaryLabel.isHidden = true
             if !secondaryLabel.stringValue.isEmpty { secondaryLabel.stringValue = "" }
             if old == nil || old?.state != data.state {
@@ -775,6 +791,11 @@ final class SidebarListRow: NSView {
         case .space:
             symbolLabel.isHidden = false
             numberLabel.isHidden = false
+            iconView.isHidden = !data.hasIconColumn
+            iconView.contentTintColor = nil
+            if old == nil || old?.item != data.item || old?.projectIcon != data.projectIcon {
+                iconView.image = data.projectIcon.flatMap { SidebarIcons.projectImage($0) }
+            }
             programLabel.isHidden = true
             if !programLabel.stringValue.isEmpty { programLabel.stringValue = "" }
             secondaryLabel.isHidden = true
@@ -795,6 +816,8 @@ final class SidebarListRow: NSView {
         case .heading:
             symbolLabel.isHidden = true
             numberLabel.isHidden = true
+            iconView.isHidden = true
+            iconView.image = nil
             programLabel.isHidden = true
             if !programLabel.stringValue.isEmpty { programLabel.stringValue = "" }
             secondaryLabel.isHidden = true
@@ -809,6 +832,16 @@ final class SidebarListRow: NSView {
         case .agent:
             symbolLabel.isHidden = false
             numberLabel.isHidden = true
+            if let agentIcon = data.agentIcon {
+                iconView.isHidden = false
+                if old == nil || old?.item != data.item || old?.agentIcon != data.agentIcon {
+                    iconView.image = SidebarIcons.agentImage(agentIcon)
+                }
+                iconView.contentTintColor = onFill ?? look?.agentIconColor(for: agentIcon) ?? fg
+            } else {
+                iconView.isHidden = true
+                iconView.image = nil
+            }
             if old == nil || old?.state != data.state {
                 symbolLabel.stringValue = Core.symbol(of: data.state) ?? ""
                 symbolLabel.textColor = look?.color(for: data.state) ?? fg
@@ -905,6 +938,14 @@ final class SidebarListRow: NSView {
         ceil((look?.cellWidth ?? 7.8) * 2)
     }
 
+    private var iconSide: CGFloat {
+        max(12, ((look?.font.pointSize ?? 13) * 1.1).rounded())
+    }
+
+    private var iconColumnWidth: CGFloat {
+        iconSide + max(4, (look?.cellWidth ?? 7.8).rounded())
+    }
+
     private var lineHeight: CGFloat {
         look?.lineHeight ?? 16
     }
@@ -929,15 +970,16 @@ final class SidebarListRow: NSView {
     func fittingHeight(forWidth width: CGFloat) -> CGFloat {
         let base = lineHeight
         guard let data, case .agent = data.item else { return base }
+        let iconW = data.agentIcon != nil ? iconColumnWidth : 0
         if data.isPriority {
             let pad = Self.priorityVerticalPadding * 2
             guard !secondaryLabel.isHidden else { return pad + base }
-            let textW = max(1, width - Self.horizontalInset * 2 - symbolColumnWidth)
+            let textW = max(1, width - Self.horizontalInset * 2 - symbolColumnWidth - iconW)
             let primaryH = Self.wrappedHeight(of: primaryLabel, width: textW, lineHeight: base)
             return pad + primaryH + Self.priorityMetaTopSpacing + secondaryLineHeight
         }
         guard !secondaryLabel.isHidden else { return base }
-        let textW = max(1, width - Self.horizontalInset * 2 - symbolColumnWidth)
+        let textW = max(1, width - Self.horizontalInset * 2 - symbolColumnWidth - iconW)
         let titleH = Self.wrappedHeight(of: secondaryLabel, width: textW, lineHeight: base)
         return Self.groupedMultilinePadding * 2 + base + titleH
     }
@@ -959,18 +1001,30 @@ final class SidebarListRow: NSView {
             let numW = numberColumnWidth
             symbolLabel.frame = NSRect(x: inset, y: 0, width: symW, height: lineH)
             numberLabel.frame = NSRect(x: inset + symW, y: 0, width: numW, height: lineH)
-            let x = inset + symW + numW
+            var x = inset + symW + numW
+            if data.hasIconColumn {
+                let side = iconSide
+                let iconY = max(0, ((lineH - side) / 2).rounded())
+                iconView.frame = NSRect(x: x, y: iconY, width: side, height: side)
+                x += iconColumnWidth
+            }
             primaryLabel.frame = NSRect(x: x, y: 0, width: max(0, w - x - inset), height: lineH)
 
         case .heading:
             primaryLabel.frame = NSRect(x: inset, y: 0, width: max(0, w - inset * 2), height: lineH)
 
         case .agent:
-            let x = inset + symW
+            let iconW = data.agentIcon != nil ? iconColumnWidth : 0
+            let side = iconSide
+            let iconOffsetY = max(0, ((lineH - side) / 2).rounded())
+            let x = inset + symW + iconW
             let textW = max(0, w - x - inset)
             if data.isPriority {
                 let pad = Self.priorityVerticalPadding
                 symbolLabel.frame = NSRect(x: inset, y: pad, width: symW, height: lineH)
+                if data.agentIcon != nil {
+                    iconView.frame = NSRect(x: inset + symW, y: pad + iconOffsetY, width: side, height: side)
+                }
                 if !secondaryLabel.isHidden {
                     // Priority 2-line row.
                     let primaryH = Self.wrappedHeight(of: primaryLabel, width: max(1, textW), lineHeight: lineH)
@@ -987,6 +1041,9 @@ final class SidebarListRow: NSView {
                 // Grouped multi-line row.
                 let pad = Self.groupedMultilinePadding
                 symbolLabel.frame = NSRect(x: inset, y: pad, width: symW, height: lineH)
+                if data.agentIcon != nil {
+                    iconView.frame = NSRect(x: inset + symW, y: pad + iconOffsetY, width: side, height: side)
+                }
                 primaryLabel.frame = NSRect(x: x, y: pad, width: textW, height: lineH)
                 secondaryLabel.frame = NSRect(
                     x: x, y: pad + lineH, width: textW,
@@ -994,6 +1051,9 @@ final class SidebarListRow: NSView {
             } else {
                 // Grouped single-line compact row.
                 symbolLabel.frame = NSRect(x: inset, y: 0, width: symW, height: lineH)
+                if data.agentIcon != nil {
+                    iconView.frame = NSRect(x: inset + symW, y: iconOffsetY, width: side, height: side)
+                }
                 primaryLabel.frame = NSRect(x: x, y: 0, width: textW, height: lineH)
             }
         }

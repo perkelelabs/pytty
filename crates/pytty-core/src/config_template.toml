@@ -119,7 +119,7 @@
 # bell_attention = true       # bounce the Dock icon / flash the taskbar
 
 [clipboard]
-# copy_on_select = false      # Linux always fills the primary selection too
+# copy_on_select = true       # Linux always fills the primary selection too
 # confirm_paste = true        # ask before a multi-line paste that would run at once (zsh and fish wait for Enter)
 # osc52_read = "ask"          # programs reading the clipboard: ask, deny, allow
 # osc52_write = true          # programs writing the clipboard (e.g. vim over ssh)
@@ -171,6 +171,11 @@
 # port = 9090
 # link_ports = "9001-9008"    # links to servers of the machines open through these ports; empty: off
 # agent = "claude"            # the command of the New Agent button of the page; empty: no button
+
+[agent_commands]              # the menu of the `/` button in the conversation of an agent
+# claude = ["/clear", "/resume", "/model", "/remote-control"]
+# codex = ["/clear", "/resume", "/model", "/status"]
+# antigravity = ["/clear", "/resume", "/model", "/usage"]
 
 [startup]
 # run = []                    # e.g. ["my-session-tool", "restore"], after the initial windows open

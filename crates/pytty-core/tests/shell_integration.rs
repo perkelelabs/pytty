@@ -198,6 +198,19 @@ impl Pane {
             .write(format!("{line}\r").as_bytes());
     }
 
+    /// Wait until the screen shows `expected`, for a shell without the integration.
+    fn wait_for_text(&self, expected: &str) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let text = self.ws.session(self.pane).unwrap().text(false).unwrap();
+            if text.contains(expected) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "no {expected:?}: {text:?}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     /// Wait for a title that is not the directory of the prompt.
     fn take_command_title(&mut self, what: &str) -> String {
         let command = |e: &Event| matches!(e, Event::TitleChanged(t) if !t.starts_with(['~', '/']));
@@ -429,15 +442,7 @@ fn check_remote(name: &str, shell: &str, rc: &str, rc_text: &str) {
     };
     let name = format!("{name}-blocked");
     let pane = Pane::start_remote(&name, shell, &files, blocked).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(20);
-    loop {
-        let text = pane.ws.session(pane.pane).unwrap().text(false).unwrap();
-        if text.contains("my-prompt>") {
-            break;
-        }
-        assert!(Instant::now() < deadline, "no shell: {text:?}");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    pane.wait_for_text("my-prompt>");
 }
 
 #[test]
@@ -510,6 +515,61 @@ fn zsh_started_by_bashrc() {
     let mut pane = Pane::start_with_zdotdir("bashrc-zdotdir", "bash", &files, Some("z")).unwrap();
     let test = "[[ -n $ZSH_VERSION && $mine = 2 && $ZDOTDIR = $HOME/z ]]";
     check_succeeds(&mut pane, "zdotdir", test);
+}
+
+/// As [`zsh_started_by_bashrc`], on another machine: `remote.sh` writes the files of zsh too.
+#[test]
+fn zsh_started_by_bashrc_on_another_machine() {
+    if !has_bash_and_zsh() {
+        return;
+    }
+    let clean = "-z ${PYTTY_ZSH_ZDOTDIR+x} && -z ${(M)${(k)parameters}:#PYTTY_SI*}";
+    let files = [(".bash_profile", "exec zsh\n"), (".zshrc", "mine=1\n")];
+    let mut pane = Pane::start_remote("remote-exec", "bash", &files, |_| {}).unwrap();
+    let test = format!("[[ -n $ZSH_VERSION && $mine = 1 && -z ${{ZDOTDIR+x}} && {clean} ]]");
+    check_succeeds(&mut pane, "exec", &test);
+
+    let files = [(".bash_profile", "exec zsh\n"), ("z/.zshrc", "mine=2\n")];
+    let own_zdotdir = |session: &mut SessionConfig| {
+        let state = session.env.iter().find(|(k, _)| k == "XDG_STATE_HOME");
+        let dir = PathBuf::from(&state.unwrap().1).with_file_name("z");
+        let dir = dir.to_string_lossy().into_owned();
+        session.env.push(("ZDOTDIR".into(), dir));
+    };
+    let mut pane = Pane::start_remote("remote-zdotdir", "bash", &files, own_zdotdir).unwrap();
+    let test = format!("[[ -n $ZSH_VERSION && $mine = 2 && $ZDOTDIR = $HOME/z && {clean} ]]");
+    check_succeeds(&mut pane, "zdotdir", &test);
+}
+
+/// Without the files of zsh, `pytty.bash` does not touch `ZDOTDIR`: a zsh that a startup file
+/// starts still reads the files of the user.
+#[test]
+fn bash_without_the_zsh_files_keeps_zdotdir() {
+    if !has_bash_and_zsh() {
+        return;
+    }
+    let files = [
+        (
+            "si/bash/pytty.bash",
+            include_str!("../src/shell_integration/bash/pytty.bash"),
+        ),
+        (".bashrc", "exec zsh\n"),
+        (
+            ".zshrc",
+            "print \"mine:${ZDOTDIR-unset}:${PYTTY_ZSH_ZDOTDIR-unset}\"\n",
+        ),
+    ];
+    let pane = Pane::start_config("bash-no-zsh-files", "bash", &files, |config, home| {
+        config.terminal.command.push("--posix".into());
+        let path = |name: &str| home.join(name).to_string_lossy().into_owned();
+        config.terminal.env.extend([
+            ("ENV".to_owned(), path("si/bash/pytty.bash")),
+            ("PYTTY_BASH_INJECT".to_owned(), "1".to_owned()),
+            ("PYTTY_SHELL_INTEGRATION_DIR".to_owned(), path("si")),
+        ]);
+    })
+    .unwrap();
+    pane.wait_for_text("mine:unset:unset");
 }
 
 /// A bash that stays has the `ZDOTDIR` of the user, not that of pytty.

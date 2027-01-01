@@ -21,7 +21,8 @@ pub enum ActivityGroup {
     NeedsYou,
     /// A program failed (`error`), or the pane shows progress in the error state (OSC 9;4).
     Failed,
-    /// A program finished and the user did not type in the pane after that (`done`).
+    /// A program finished, and the user did not go to the pane or act in it after that
+    /// (`done`).
     Finished,
     /// A program works (`working`), or the pane shows progress (OSC 9;4).
     Working,

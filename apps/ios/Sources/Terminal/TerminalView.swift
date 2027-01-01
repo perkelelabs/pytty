@@ -29,6 +29,9 @@ final class TerminalView: UIView, UIGestureRecognizerDelegate, UIEditMenuInterac
     private var glideSpeed = 0.0
     private var autoscroll: Timer?
     private var pinchStep = 1.0
+    /// A finger that went down at the lower edge, without a keyboard: up opens it.
+    private enum Pull { case none, waits, done }
+    private var pull = Pull.none
     private var sentPreview: Bool?
     /// Shows the terminal and changes nothing for the program: it is next to the page of the user.
     var isPreview = false {
@@ -107,8 +110,6 @@ final class TerminalView: UIView, UIGestureRecognizerDelegate, UIEditMenuInterac
     /// The conversation shows, and not the terminal.
     var isReading: Bool { reading?.isHidden == false }
     private(set) var isClosed = false
-    /// For a conversation that can still turn out not to be certain.
-    private var tookKeyboardAway = false
 
     /// Shows the conversation of the agent `name`; nil: the terminal.
     func read(_ name: String?) {
@@ -122,11 +123,8 @@ final class TerminalView: UIView, UIGestureRecognizerDelegate, UIEditMenuInterac
             placeReading()
         }
         readingShows()
-        // The way to a conversation is for reading: its keyboard opens with a tap on the field.
-        if hadKeyboard, isReading {
-            tookKeyboardAway = true
-            _ = super.resignFirstResponder()
-        }
+        // The field of the conversation takes the keyboard over, without a move of it.
+        if hadKeyboard, isReading, !becomeFirstResponder() { _ = super.resignFirstResponder() }
     }
 
     override var frame: CGRect { didSet { placeReading() } }
@@ -144,8 +142,7 @@ final class TerminalView: UIView, UIGestureRecognizerDelegate, UIEditMenuInterac
 
     /// The view of the conversation knows (no longer) whether it has the right one.
     func readingChanged() {
-        let hadKeyboard = hasKeyboard || (tookKeyboardAway && reading?.isSure == false)
-        tookKeyboardAway = false
+        let hadKeyboard = hasKeyboard
         readingShows()
         if hadKeyboard, !hasKeyboard || (isReading && isFirstResponder) { _ = becomeFirstResponder() }
         AppModel.shared.readingChanged()
@@ -335,7 +332,7 @@ final class TerminalView: UIView, UIGestureRecognizerDelegate, UIEditMenuInterac
     var hasKeyboard: Bool { isFirstResponder || reading?.field.isFirstResponder == true }
 
     override func becomeFirstResponder() -> Bool {
-        if isReading { return reading?.field.becomeFirstResponder() ?? false }
+        if isReading { return canBecomeFirstResponder && reading?.field.becomeFirstResponder() == true }
         let ok = super.becomeFirstResponder()
         if ok {
             tookKeyboard()
@@ -443,6 +440,8 @@ final class TerminalView: UIView, UIGestureRecognizerDelegate, UIEditMenuInterac
     @discardableResult
     private func send(_ code: UInt16, mods: UInt16 = 0, text: String? = nil, unshifted: Character? = nil,
                       action: PyTTYKeyAction = PY_TTY_KEY_ACTION_PRESS) -> Bool {
+        // The user sees the new terminal already.
+        if AppModel.shared.typeAhead({ $0.send(code, mods: mods, text: text, unshifted: unshifted, action: action) }) { return true }
         var event = PyTTYKeyEvent()
         event.action = action
         event.keycode = code
@@ -587,6 +586,7 @@ final class TerminalView: UIView, UIGestureRecognizerDelegate, UIEditMenuInterac
             // A program that scrolls itself wants to know where.
             mouse(PY_TTY_MOUSE_ACTION_MOTION, button: PY_TTY_MOUSE_BUTTON_NONE, at: pan.location(in: self))
         }
+        if pullsKeyboard(pan) { return }
         guard let cell = metrics.map({ Double($0.cell_height) / scale }) else { return }
         switch pan.state {
         case .changed:
@@ -599,6 +599,30 @@ final class TerminalView: UIView, UIGestureRecognizerDelegate, UIEditMenuInterac
             scrollGlide?.add(to: .main, forMode: .common)
         default: break
         }
+    }
+
+    /// Whether the finger pulls the keyboard up from the lower edge, and does not scroll.
+    private func pullsKeyboard(_ pan: UIPanGestureRecognizer) -> Bool {
+        let way = -pan.translation(in: self).y
+        switch pan.state {
+        case .began:
+            // Not the wheel of a mouse, which has no touch.
+            let isAtEdge = pan.location(in: self).y + way > bounds.height - 48
+            pull = isAtEdge && !hasKeyboard && pan.numberOfTouches == 1 && pan.velocity(in: self).y < 0 ? .waits : .none
+        case .changed where pull == .waits:
+            if way < 0 { pull = .none } else if way > 24 { pullUp() }
+        case .ended where pull == .waits:
+            if -pan.velocity(in: self).y > 200 { pullUp() }
+        default: break
+        }
+        return pull != .none
+    }
+
+    private func pullUp() {
+        pull = .done
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        if !isReading { focus() }
+        _ = becomeFirstResponder()
     }
 
     private func scroll(lines: Double) {
@@ -708,10 +732,14 @@ final class TerminalView: UIView, UIGestureRecognizerDelegate, UIEditMenuInterac
     }
 
     /// From the edit menu, the iOS keyboard and Command V: iOS knows that the user wants it.
-    override func paste(_ sender: Any?) { pasteFromClipboard() }
+    override func paste(_ sender: Any?) {
+        if AppModel.shared.opening == nil { pasteFromClipboard() }
+    }
 
     /// From the key of the row.
-    override func paste(itemProviders: [NSItemProvider]) { AppModel.shared.paste(itemProviders, pane: pane) }
+    override func paste(itemProviders: [NSItemProvider]) {
+        if AppModel.shared.opening == nil { AppModel.shared.paste(itemProviders, pane: pane) }
+    }
 
     override func canPaste(_ itemProviders: [NSItemProvider]) -> Bool { !itemProviders.isEmpty }
 

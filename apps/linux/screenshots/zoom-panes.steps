@@ -26,3 +26,13 @@ do focus_pane:left
 do toggle_zoom
 panes
 shot grid
+# Closing the zoomed pane zooms the pane that gets its space: here the right column. After
+# that it is the pane of the stack that touches the closed one.
+do close_pane_now
+check-text zoomed-right right-pane
+panes
+shot closed
+do close_pane_now
+check-text zoomed-middle middle-pane
+panes
+shot closed-again

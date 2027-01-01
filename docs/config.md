@@ -210,7 +210,7 @@ On Linux the desktop limits some options; the settings window says so on each ro
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `copy_on_select` | bool | `false` | Copy selected text as soon as it is selected (Linux always fills the primary selection too). |
+| `copy_on_select` | bool | `true` | Copy selected text as soon as it is selected (Linux always fills the primary selection too). |
 | `confirm_paste` | bool | `true` | Ask before a multi-line paste that the program would run at once. zsh, fish and most editors take a paste as text, so pytty does not ask there. |
 | `osc52_read` | `ask`, `deny`, `allow` | `"ask"` | Programs reading the clipboard through OSC 52. |
 | `osc52_write` | bool | `true` | Let programs write the clipboard through OSC 52 (e.g. copying in remote vim or tmux). |
@@ -395,6 +395,14 @@ on_exit = "shell"
 | `port` | integer, 1 to 65535 | `9090` | The port of the web page. |
 | `link_ports` | string | `""` | Ports for links to servers on this computer and on the other machines, such as `9001-9008`: a link to `http://127.0.0.1:3000` in a terminal then opens in the browser through one of them. `tailscale serve` must bring out each one with the same number. Empty: such links do not open. |
 | `agent` | string | `""` | The command of the New Agent button of the page, such as `claude`. It runs in your shell on the machine that the page shows. Empty: no button. |
+
+## `[agent_commands]` Agent Commands
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `claude` | list of strings | `["/clear", "/resume", "/model", "/remote-control"]` | The commands behind the `/` button of a conversation with Claude Code, in the order of the menu. An entry can be any text, also a message; a tap sends it at once. Empty: only the way to edit them. |
+| `codex` | list of strings | `["/clear", "/resume", "/model", "/status"]` | The same for Codex. |
+| `antigravity` | list of strings | `["/clear", "/resume", "/model", "/usage"]` | The same for Antigravity. |
 
 ## Commands
 

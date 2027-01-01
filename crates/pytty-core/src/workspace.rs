@@ -18,6 +18,7 @@ mod ended;
 mod focus_history;
 mod insert_path;
 mod link_opening;
+mod machine_ports;
 mod machines;
 mod move_machine;
 mod navigation;
@@ -273,8 +274,8 @@ pub use servers::{ServerPick, ServerRow};
 pub use sidebar_look::{STATE_CONTRAST, SidebarLook};
 pub use space_icon::ProjectIcon;
 pub use spaces::{
-    OpenedTab, SIDEBAR_SPLIT_MAX, SIDEBAR_SPLIT_MIN, SIDEBAR_WIDTH, SIDEBAR_WIDTH_MAX,
-    SIDEBAR_WIDTH_MIN, SpaceSnapshot, WindowSpaces,
+    OpenedTab, SIDEBAR_SPLIT_DEFAULT, SIDEBAR_SPLIT_MAX, SIDEBAR_SPLIT_MIN, SIDEBAR_WIDTH,
+    SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN, SpaceSnapshot, WindowSpaces,
 };
 pub use tmux::TmuxCells;
 
@@ -548,6 +549,10 @@ impl fmt::Display for Unavailable {
 
 struct Pane {
     attention: AttentionGroup,
+    /// Its `done` record came while the user was in the pane, and did not end yet: leaving the
+    /// pane ends the result too, and `attention` does not count it, so that the tab of the
+    /// user does not move.
+    done_in_focus: bool,
     session: Arc<Session>,
     window: WindowId,
     /// The profile it was started with (`None`: the default profile).
@@ -854,6 +859,7 @@ pub struct Workspace {
     /// The folder that Insert Path reads.
     insert_path: insert_path::Listing,
     sending: send_files::Sending,
+    machine_ports: machine_ports::MachinePorts,
     /// Why the last load of the config file failed, until a load succeeds: the first line
     /// of the config warnings.
     config_failure: Option<ConfigDiagnostic>,
@@ -882,7 +888,7 @@ pub struct Workspace {
     shows_machines: bool,
     own_machine: Option<machines::OwnMachine>,
     /// The connection to each other machine at the last look, for `spaces_revision`.
-    machine_links: Vec<(String, MachineLink)>,
+    machine_links: Vec<(String, MachineLink, Option<String>)>,
     /// The tabs on their way to another machine.
     moves: move_machine::TabMoves,
     /// The program names of the panes, for the agents list.
@@ -985,6 +991,7 @@ impl Workspace {
             command_problems: Default::default(),
             insert_path: Default::default(),
             sending: Default::default(),
+            machine_ports: Default::default(),
             config_failure: None,
             watch_failure: None,
             quick_exit: ended::QUICK_EXIT,
@@ -2265,6 +2272,20 @@ impl Workspace {
     /// Tell the workspace whether a window has keyboard focus (forwarded to its focused
     /// pane, which reports it to programs and draws a hollow cursor when unfocused).
     pub fn set_window_focused(&mut self, window: WindowId, focused: bool) {
+        // Before the change, which can change the window of a shared pane.
+        let left = if focused {
+            self.results_left_for(window)
+        } else {
+            Vec::new()
+        };
+        self.window_focus_changed(window, focused);
+        for pane in left {
+            self.see_result(pane);
+        }
+    }
+
+    /// [`Workspace::set_window_focused`], which also ends the results in the other windows.
+    fn window_focus_changed(&mut self, window: WindowId, focused: bool) {
         if !focused
             && self
                 .pending_sequence
@@ -2291,6 +2312,7 @@ impl Workspace {
         let Some(w) = self.window_mut(window) else {
             return;
         };
+        let came_back = focused && !w.focused;
         w.focused = focused;
         // The save writes the windows in the order of their focus.
         if focused && (w.focused_at == 0 || w.focused_at != last) {
@@ -2317,6 +2339,9 @@ impl Workspace {
             if focused {
                 self.withdraw_notifications(pane);
                 self.record_window_focus(pane);
+            }
+            // Not when the window had the focus: macOS tells it after each layout change.
+            if came_back {
                 self.see_result_in_focus(pane);
             }
         }
@@ -2820,6 +2845,9 @@ impl Workspace {
             self.consumed_keys.insert(event.code);
             return Ok(true);
         }
+        if event.action != KeyAction::Release && !event.code.is_modifier() {
+            self.acknowledge_result(pane);
+        }
         let Some(session) = self.session(pane) else {
             return Ok(false);
         };
@@ -3058,10 +3086,11 @@ impl Workspace {
             }
             Some((_, Binding::Send(send))) => {
                 self.end_first_agent_cycle();
-                if let Some(session) = self.session(pane)
+                if let Some(session) = self.session_handle(pane)
                     && !session.copy_mode()
                     && (send.scope == SendScope::Always || session.is_primary_legacy_keys())
                 {
+                    self.acknowledge_result(pane);
                     session.send_typed_bytes(&send.bytes);
                     for peer in self.broadcast_peers(pane) {
                         let _ = peer.send_typed_bytes(&send.bytes);
@@ -3177,7 +3206,11 @@ impl Workspace {
     pub fn text_without_key(&mut self, pane: PaneId) -> bool {
         self.end_key_sequence();
         self.end_first_agent_cycle();
-        !self.navigating_in(pane)
+        if self.navigating_in(pane) {
+            return false;
+        }
+        self.acknowledge_result(pane);
+        true
     }
 
     /// The key that the core holds until its release: the second key of the last key
@@ -3288,9 +3321,10 @@ impl Workspace {
             ..press.clone()
         };
         // The program below copy mode does not get it: the user does not see its effect.
-        let Some(session) = self.session(pane).filter(|s| !s.copy_mode()) else {
+        let Some(session) = self.session_handle(pane).filter(|s| !s.copy_mode()) else {
             return Ok(false);
         };
+        self.acknowledge_result(pane);
         session.key(&press)?;
         session.key(&release)?;
         for peer in self.broadcast_peers(pane) {
@@ -3307,6 +3341,7 @@ impl Workspace {
             self.end_key_sequence();
             self.end_first_agent_cycle();
             self.end_sidebar_navigation();
+            self.acknowledge_result(pane);
         }
         let Some(session) = self.session(pane) else {
             return Ok(MouseOutcome::Ignored);
@@ -3387,18 +3422,21 @@ impl Workspace {
                 .paste_unchecked(pane, text)
                 .map(|()| PasteOutcome::Pasted);
         }
-        let Some(session) = self.session(pane) else {
+        let Some(session) = self.session_handle(pane) else {
             return Ok(PasteOutcome::Pasted);
         };
         // Pasting goes to the program: copy mode is over.
         session.exit_copy_mode();
         let peers = self.broadcast_peers(pane);
-        if !peers.iter().all(|peer| peer.paste_is_safe(text)) {
+        if !session.paste_is_safe(text) || !peers.iter().all(|peer| peer.paste_is_safe(text)) {
             return Ok(PasteOutcome::NeedsConfirmation);
+        }
+        if !text.is_empty() {
+            self.acknowledge_result(pane);
         }
         let outcome = session.paste(text)?;
         if outcome == PasteOutcome::Pasted {
-            for peer in peers {
+            for peer in self.broadcast_peers(pane) {
                 let _ = peer.paste(text);
             }
             if self.config.restore.commands && text.contains(['\n', '\r']) {
@@ -3471,10 +3509,13 @@ impl Workspace {
     pub fn paste_unchecked(&mut self, pane: PaneId, text: &str) -> Result<()> {
         self.end_key_sequence();
         self.end_first_agent_cycle();
-        let Some(session) = self.session(pane) else {
+        let Some(session) = self.session_handle(pane) else {
             return Ok(());
         };
         session.exit_copy_mode();
+        if !text.is_empty() {
+            self.acknowledge_result(pane);
+        }
         session.paste_unchecked(text)?;
         for peer in self.broadcast_peers(pane) {
             let _ = peer.paste_unchecked(text);
@@ -3537,6 +3578,9 @@ impl Workspace {
     pub fn send_composer(&mut self, pane: PaneId, text: &str, submit: bool) -> Result<()> {
         self.end_key_sequence();
         self.end_first_agent_cycle();
+        if submit || !text.is_empty() {
+            self.acknowledge_result(pane);
+        }
         if let Some(session) = self.session(pane) {
             session.send_composer(text, submit)?;
             for peer in self.broadcast_peers(pane) {
@@ -3554,10 +3598,46 @@ impl Workspace {
     /// accumulate per pane. Routed like wheel events: reported to programs that enabled
     /// mouse reporting, arrow keys on the alternate screen with DECSET 1007, otherwise the
     /// viewport scrolls.
-    pub fn scroll(&self, pane: PaneId, delta_lines: f64) -> Result<MouseOutcome> {
+    pub fn scroll(&mut self, pane: PaneId, delta_lines: f64) -> Result<MouseOutcome> {
+        if delta_lines.is_finite() && delta_lines != 0.0 {
+            self.acknowledge_result(pane);
+        }
         match self.session(pane) {
             Some(session) => session.scroll_lines(delta_lines),
             None => Ok(MouseOutcome::Ignored),
+        }
+    }
+
+    /// The user dragged the scrollbar of `pane`: `row` of the scrollback (0 is the oldest) is
+    /// the first row that shows.
+    pub fn scroll_to_row(&mut self, pane: PaneId, row: usize) {
+        self.acknowledge_result(pane);
+        if let Some(session) = self.session(pane) {
+            let offset = session.scrollbar().offset as isize;
+            session.scroll(Scroll::Lines(row as isize - offset));
+        }
+    }
+
+    /// The `scroll_*` actions on `pane`.
+    fn scroll_action(&mut self, action: Action, pane: PaneId) {
+        // Read it first: a pane that is an agent pane only through its report is none after
+        // the result ends. The jump can send wheel events to the program, so it comes last.
+        let agent = self.agent_pane(pane).is_some();
+        self.acknowledge_result(pane);
+        let Some(session) = self.session_handle(pane) else {
+            return;
+        };
+        match action {
+            Action::ScrollLineUp => session.scroll(Scroll::Lines(-1)),
+            Action::ScrollLineDown => session.scroll(Scroll::Lines(1)),
+            Action::ScrollPageUp => session.scroll(Scroll::Pages(-1)),
+            Action::ScrollPageDown => session.scroll(Scroll::Pages(1)),
+            Action::ScrollToTop => session.scroll(Scroll::Top),
+            Action::ScrollToBottom => session.scroll(Scroll::Bottom),
+            // The prompts of an agent are the messages of the user.
+            Action::ScrollToPrompt(n) if agent && session.jump_to_message(n < 0) => {}
+            Action::ScrollToPrompt(n) => session.scroll(Scroll::Prompt(isize::from(n))),
+            _ => {}
         }
     }
 
@@ -3690,6 +3770,7 @@ impl Workspace {
     /// [`Workspace::poll_events`] starts the program of a rule or the editor, or gives the
     /// pane's [`Event::OpenUrl`], [`Event::OpenFile`] or [`Event::ShowInFileManager`].
     pub fn open_link(&mut self, pane: PaneId, at: Option<CellPoint>) -> bool {
+        self.acknowledge_result(pane);
         self.session(pane).is_some_and(|s| s.open_link(at))
     }
 
@@ -4428,6 +4509,10 @@ impl Workspace {
                 self.refresh_timestamps(target);
             }
             Action::CopyMode => {
+                self.acknowledge_result(target);
+                let Some(session) = self.session(target) else {
+                    return Ok(false);
+                };
                 if session.copy_mode() {
                     session.exit_copy_mode();
                 } else if !session.enter_copy_mode() {
@@ -4454,19 +4539,13 @@ impl Workspace {
                 // starts at the prompt. The session reports the new selection.
                 session.search_next(action == Action::FindNext)?;
             }
-            Action::ScrollLineUp => session.scroll(Scroll::Lines(-1)),
-            Action::ScrollLineDown => session.scroll(Scroll::Lines(1)),
-            Action::ScrollPageUp => session.scroll(Scroll::Pages(-1)),
-            Action::ScrollPageDown => session.scroll(Scroll::Pages(1)),
-            Action::ScrollToTop => session.scroll(Scroll::Top),
-            Action::ScrollToBottom => session.scroll(Scroll::Bottom),
-            // The prompts of an agent are the messages of the user.
-            Action::ScrollToPrompt(n)
-                if self.agent_pane(target).is_some()
-                    && self
-                        .session_handle(target)
-                        .is_some_and(|session| session.jump_to_message(n < 0)) => {}
-            Action::ScrollToPrompt(n) => session.scroll(Scroll::Prompt(isize::from(n))),
+            Action::ScrollLineUp
+            | Action::ScrollLineDown
+            | Action::ScrollPageUp
+            | Action::ScrollPageDown
+            | Action::ScrollToTop
+            | Action::ScrollToBottom
+            | Action::ScrollToPrompt(_) => self.scroll_action(action, target),
             Action::ClearScrollback => session.clear_scrollback(),
             Action::ResetTerminal => session.reset(),
             Action::IncreaseFontSize | Action::DecreaseFontSize | Action::ResetFontSize => {
@@ -4584,6 +4663,7 @@ impl Workspace {
         self.take_command_check();
         self.take_insert_path_ready();
         self.take_sent_files();
+        self.close_unused_machine_ports();
         self.take_installed_build();
         self.take_space_names();
         self.take_project_icons();
@@ -4598,12 +4678,11 @@ impl Workspace {
         let mut regroup = HashSet::new();
         let mut cwd_changed = false;
         let mut command_activity = false;
-        let in_view = if self.focus_history_paused() {
-            Vec::new()
-        } else {
-            self.keyboard_focus(&self.all_windows())
-        };
-        let mut seen = Vec::new();
+        let mut in_view = self.keyboard_focus(&self.all_windows());
+        if self.focus_history_paused() {
+            // The user only passes the other panes.
+            in_view.retain(|&pane| self.navigation_started_in(pane));
+        }
         let mut title_changed = Vec::new();
         for (&pane, state) in &mut self.panes {
             for event in state.session.poll_events() {
@@ -4617,18 +4696,15 @@ impl Workspace {
                     continue;
                 }
                 match &event {
-                    // A result that comes in a pane in view is seen at once (`see_result`
-                    // below). This status goes: the status without the `done` record comes
-                    // at the next poll.
-                    Event::StatusChanged(status)
-                        if in_view.contains(&pane)
-                            && status.records.iter().any(|r| r.state == ProgramState::Done) =>
-                    {
-                        seen.push(pane);
-                        continue;
-                    }
                     Event::StatusChanged(status) => {
-                        let group = status.group();
+                        let done = status.records.iter().any(|r| r.state == ProgramState::Done);
+                        state.done_in_focus =
+                            done && (state.done_in_focus || in_view.contains(&pane));
+                        let group = if state.done_in_focus {
+                            status.group_without_done()
+                        } else {
+                            status.group()
+                        };
                         if std::mem::replace(&mut state.attention, group) != group
                             && self.config.window.tab_order == TabOrder::Attention
                         {
@@ -4665,9 +4741,7 @@ impl Workspace {
                 self.events.push(WorkspaceEvent::Pane { pane, event });
             }
         }
-        for pane in seen {
-            self.see_result_in_focus(pane);
-        }
+        let time = self.agents_batch_time();
         title_changed.dedup();
         if title_changed
             .iter()
@@ -4711,7 +4785,7 @@ impl Workspace {
         for window in windows {
             self.refresh_tab_order(window);
         }
-        self.update_agent_panes();
+        self.update_agent_panes(time);
         self.navigation_rows_check();
         if self.events.iter().any(activity::changes_list) {
             self.activity_revision += 1;
@@ -4957,6 +5031,9 @@ impl Workspace {
         let still = self.keyboard_focus(&self.all_windows());
         for pane in before.iter().filter(|p| !still.contains(p)) {
             self.with_session(*pane, |s| s.focus(false));
+            if self.done_in_focus(*pane) {
+                self.see_result(*pane);
+            }
         }
         for pane in after.iter().filter(|p| !before.contains(p)) {
             self.with_session(*pane, |s| s.focus(true));
@@ -5068,8 +5145,9 @@ impl Workspace {
                 // The shell there reports it; the files and processes of this computer do not
                 // tell anything about it. A program does not start in a directory that is gone,
                 // but `shell_integration::prepare_remote` lets a shell do so.
-                let shell = spawn.command.is_none() && self.config.shell_integration.enabled;
-                return sess.cwd().filter(|_| shell).map(|cwd| cwd.path);
+                let keeps_cwd = self.config.shell_integration.enabled
+                    && keeps_remote_cwd(self.platform, spawn, &config.command);
+                return sess.cwd().filter(|_| keeps_cwd).map(|cwd| cwd.path);
             }
             sess.working_directory()
         });
@@ -5174,6 +5252,7 @@ impl Workspace {
             pane,
             Pane {
                 attention: AttentionGroup::Other,
+                done_in_focus: false,
                 session,
                 window,
                 profile: spawn.profile.clone(),
@@ -5930,6 +6009,16 @@ fn integrates_shell(platform: Platform, host: Option<&str>) -> bool {
     host.is_none_or(|host| host == "local" && platform != Platform::Windows)
 }
 
+/// Whether a new pane on another machine starts in the directory of the current pane: only a
+/// shell that `shell_integration::prepare_remote` starts goes on when that directory is gone.
+/// `command` is that of the config. From Windows it does not go to the other machine, and the
+/// login shell starts there.
+fn keeps_remote_cwd(platform: Platform, spawn: &SpawnOptions, command: &[String]) -> bool {
+    spawn.command.is_none()
+        && (platform == Platform::Windows
+            || crate::shell_integration::integrates_remote_command(command))
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -6013,6 +6102,31 @@ mod tests {
         }
         assert!(integrates_shell(Platform::Windows, None));
         assert!(!integrates_shell(Platform::Windows, Some("server")));
+    }
+
+    #[test]
+    fn only_a_shell_with_integration_keeps_the_directory_on_another_machine() {
+        let keeps = |platform, spawn: &SpawnOptions, command: &[&str]| {
+            let command: Vec<String> = command.iter().map(|&arg| arg.to_owned()).collect();
+            keeps_remote_cwd(platform, spawn, &command)
+        };
+        let shell = SpawnOptions::default();
+        let program = SpawnOptions {
+            command: Some(vec!["zsh".into()]),
+            ..SpawnOptions::default()
+        };
+        for platform in [Platform::MacOs, Platform::Linux] {
+            for command in [&[][..], &["zsh"], &["/usr/bin/bash", "-l"]] {
+                assert!(keeps(platform, &shell, command), "{command:?}");
+            }
+            for command in [&["fish"][..], &["htop"], &["bash", "-c", "make"]] {
+                assert!(!keeps(platform, &shell, command), "{command:?}");
+            }
+            assert!(!keeps(platform, &program, &[]), "a command of the user");
+        }
+        // The command of the config stays on this computer.
+        assert!(keeps(Platform::Windows, &shell, &["pwsh", "-NoLogo"]));
+        assert!(!keeps(Platform::Windows, &program, &[]));
     }
 
     #[test]

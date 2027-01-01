@@ -538,8 +538,8 @@ pub unsafe extern "C" fn pytty_app_set_sidebar_width(
 
 /// Where the divider between the spaces list and the agents list of the sidebar of a window
 /// is: the share of the spaces list in the height of the sidebar, in parts of 1000 (100 to
-/// 900). 0 until the user drags the divider: then put it below the last row of the
-/// spaces list, with some empty room between them (Linux: five rows).
+/// 900). 0 until the user drags the divider: then put it at 300, for any
+/// number of spaces.
 ///
 /// # Safety
 /// `app` is a live `PyTTYApp` (main thread).

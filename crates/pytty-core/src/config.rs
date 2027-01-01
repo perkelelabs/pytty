@@ -108,6 +108,7 @@ pub struct Config {
     pub sidebar: SidebarConfig,
     pub cluster: ClusterConfig,
     pub web: WebConfig,
+    pub agent_commands: AgentCommandsConfig,
     pub profiles: BTreeMap<String, Profile>,
     /// `"shortcut" = "action"`, layered over the platform defaults. `"unbind"` removes one.
     pub keybindings: BTreeMap<String, String>,
@@ -546,7 +547,7 @@ section! {
     /// `[clipboard]`.
     pub struct ClipboardConfig {
         /// Copy selected text as soon as it is selected (Linux always fills the primary selection too).
-        copy_on_select: bool = false, "Copy on select";
+        copy_on_select: bool = true, "Copy on select";
         /// Ask before a multi-line paste that the program would run at once. zsh, fish and most editors take a paste as text, so pytty does not ask there.
         confirm_paste: bool = true, "Confirm risky paste";
         /// Programs reading the clipboard through OSC 52.
@@ -747,6 +748,22 @@ section! {
         /// The command of the New Agent button of the page, such as `claude`. It runs in your shell on the machine that the page shows. Empty: no button.
         agent: String = String::new(), "New Agent command";
     }
+}
+
+section! {
+    /// `[agent_commands]`: what the button in the conversation of an agent sends.
+    pub struct AgentCommandsConfig {
+        /// The commands behind the `/` button of a conversation with Claude Code, in the order of the menu. An entry can be any text, also a message; a tap sends it at once. Empty: only the way to edit them.
+        claude: Vec<String> = texts(&["/clear", "/resume", "/model", "/remote-control"]), "Commands for Claude Code";
+        /// The same for Codex.
+        codex: Vec<String> = texts(&["/clear", "/resume", "/model", "/status"]), "Commands for Codex";
+        /// The same for Antigravity.
+        antigravity: Vec<String> = texts(&["/clear", "/resume", "/model", "/usage"]), "Commands for Antigravity";
+    }
+}
+
+fn texts(all: &[&str]) -> Vec<String> {
+    all.iter().map(|&text| text.to_owned()).collect()
 }
 
 choice! {
@@ -1184,6 +1201,7 @@ impl Config {
             sidebar,
             cluster,
             web,
+            agent_commands,
             profiles: _,
             keybindings: _,
             triggers: _,
@@ -1270,6 +1288,11 @@ impl Config {
             &mut out,
         );
         web.collect_options(&defaults.web, section("web", "Web Page"), &mut out);
+        agent_commands.collect_options(
+            &defaults.agent_commands,
+            section("agent_commands", "Agent Commands"),
+            &mut out,
+        );
         out
     }
 
