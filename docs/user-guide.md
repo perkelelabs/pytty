@@ -1098,6 +1098,10 @@ beside the rows goes back to its place. On macOS, you can also drag a tab from a
 in addition to Move Tab to Space in the Window menu and the command palette. On Linux and
 macOS, the Show Spaces button (the sidebar icon), the New Space button and the New Tab button
 sit at the left end of the top row (on macOS, after the window controls in the title bar).
+On macOS, a window has no tab bar while each of its spaces has one tab. When a space has two or more
+tabs, the tab bar shows in all spaces of the window, so that a change of the space does not move the
+sidebar and the panes.
+
 Turn off **Show tab bar buttons** (`window.tab_bar_buttons = false`) in Settings > Window to
 hide them. On Windows, the + button beside the `spaces` heading of the sidebar and **New
 Space** in the window menu (Alt+Space, or a right-click on the tab strip) make a space, and

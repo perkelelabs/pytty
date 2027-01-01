@@ -1150,7 +1150,8 @@ enum DebugAutomation {
             // Each visible window with its frame, its full screen state, whether it is on the
             // macOS Space on screen and the visible frame of its screen (AppKit coordinates,
             // points); then the indicator of a key sequence
-            // that waits ("⌃F …") and the content area of the window, on the screen too.
+            // that waits ("⌃F …") and the content area of the window, on the screen too. A second
+            // line has the tab bar and the height of the content area.
             let out = NSApp.windows.filter(\.isVisible).map { w in
                 let sequences = (w.contentView?.subviews ?? []).filter {
                     ($0.subviews.first as? NSTextField)?.stringValue.hasSuffix("\u{2026}") == true
@@ -1159,7 +1160,8 @@ enum DebugAutomation {
                         + " content \(w.convertToScreen(w.contentLayoutRect))\n"
                 }
                 return "\(Swift.type(of: w)) frame \(w.frame) fullscreen \(w.styleMask.contains(.fullScreen))"
-                    + " space \(w.isOnActiveSpace) visible \(w.screen?.visibleFrame ?? .zero) screen \(w.screen?.frame ?? .zero)\n" + sequences.joined()
+                    + " space \(w.isOnActiveSpace) visible \(w.screen?.visibleFrame ?? .zero) screen \(w.screen?.frame ?? .zero)\n"
+                    + "  tabbar \(w.tabGroup?.isTabBarVisible ?? false) content \(Int(w.contentLayoutRect.height))\n" + sequences.joined()
             }.joined()
             try? out.write(toFile: arg, atomically: true, encoding: .utf8)
         case "setframe":

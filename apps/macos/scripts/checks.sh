@@ -2347,7 +2347,8 @@ STEPS
   state 2 | grep -q ' sidebar true/200 width 200 host tab 2' || fail "no sidebar with two spaces: $(state 2)"
   state 2 | grep -q '^  pane2 frame 201,0 ' || fail "the sidebar did not take its width from the pane: $(state 2)"
   state 3 | grep -q 'core tabs \[2, 3, 4\] .* native \[2, 3, 4\]' || fail "three tabs in the second space: $(state 3)"
-  state 4 | grep -q 'core tabs \[1\] panes \["pane1"\] active 0 native \[\] focus pane1 responder pane1' \
+  # The tab bar stays for its one tab, because the second space has three.
+  state 4 | grep -q 'core tabs \[1\] panes \["pane1"\] active 0 native \[1\] focus pane1 responder pane1' \
     || fail "the first space did not show: $(state 4)"
   # The window of the selected tab (4) took the tab of the first space; the others closed.
   grep -qx 'tab window of 4 to tab 1' "$tmp/sp-log.txt" || fail "the window on screen did not stay: $(cat "$tmp/sp-log.txt")"

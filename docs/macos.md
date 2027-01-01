@@ -109,6 +109,10 @@ config. The Swift side mirrors it and does platform work only:
   answer that cannot come. When no tab window is free (the only tab of the space on screen
   went to another window by a tab drag or Merge All Windows, and its space closed), the
   window's new tab window goes behind the window that has the keyboard, which keeps it.
+  `keepTabBar` shows the native tab bar for a space with one tab while another space of the
+  window has two or more, so that a space change does not move the sidebar and the panes. AppKit
+  saves each show or hide of the bar as the choice of the user for new windows
+  (`NSWindowTabbingShoudShowTabBarKey...`), so `keepTabBar` puts the saved choice back.
   Ordering in a new tab window (or adding/selecting tabs of a non-full-screen window)
   temporarily clears `tabbingMode` (`.disallowed`) and `.fullScreenPrimary` so AppKit neither
   auto-tabs it into a full-screen key window nor promotes it to full screen; `setFullScreen`
