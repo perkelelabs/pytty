@@ -896,10 +896,8 @@ and no sidebar.
   does not give a scrolled window less than the minimum height of its scrollbar (about 57
   px, more than two rows). The place comes from `Workspace::sidebar_split`, the share of
   the spaces list (with its heading) in parts of 1000 of the height of the lists, less
-  the line. With no share (a new window, or no drag yet), the line is below the last space
-  row with a gap of five space rows between them (`GAP_ROWS`; the height of a row follows
-  the font). The gap gets smaller when the agents list would not have room for its
-  heading and two rows (a short window, many spaces). Each list keeps its heading and its
+  the line. With no share (a new window, or no drag yet), the spaces list has the share
+  `SIDEBAR_SPLIT_DEFAULT` (300) of the core, for any number of spaces. Each list keeps its heading and its
   first two rows (or its placeholder): the line does not go nearer to a heading, also when
   the share says so, and the core keeps the share between 100 and 900. The two rows
   limit only where the line can go, not the height of the window: the minimum height of the
@@ -2751,8 +2749,8 @@ COMPOSITOR=x11 scripts/linux.sh screenshot sidebar-width  # a drag of the edge o
                                              # prints
                                              # "sidebar-width-check <name>: ok|FAIL"
 COMPOSITOR=x11 scripts/linux.sh screenshot sidebar-divider  # the divider between the
-                                             # lists: five rows below the last space row with
-                                             # no drag, also in a short window,
+                                             # lists: its place with no drag, also in a short
+                                             # window,
                                              # a drag (xdotool), a click that does not move
                                              # it, a double click that puts it back, a tab
                                              # dropped over a space row that is scrolled

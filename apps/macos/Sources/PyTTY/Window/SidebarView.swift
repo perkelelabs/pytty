@@ -77,7 +77,7 @@ final class SidebarView: NSView {
         }
     }
     /// The share of the spaces list in parts of 1000 (`pytty_app_sidebar_split`), or nil for
-    /// the default place (5 empty space rows below the last space row).
+    /// the default place (`SidebarSplitLayout.defaultShare`).
     var dividerShare: UInt32? {
         didSet { if oldValue != dividerShare { needsLayout = true } }
     }

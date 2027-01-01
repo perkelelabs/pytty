@@ -1132,11 +1132,10 @@ sidebar shows narrower, so that the panes keep at least 240 pixels. It gets its 
 make the window wider. To show the sidebar even with a single space, set `[sidebar] show = "always"`
 in the config file or **Show** on the Sidebar settings page.
 
-A line divides the spaces from the agents list. When you have not moved
-it, it is below the last space, with five empty rows between them (fewer in a short window
-or with many spaces). Drag it up or down to give more room to one list. Each list keeps its
-heading and two rows, and a list with more rows than its room scrolls. On Linux and macOS,
-double-click the line to put it back to this place.
+A line divides the spaces from the agents list. When you have not moved it, the spaces have 30% of
+the height, and the line does not move when you add or close a space. Drag it up or down to give
+more room to one list. Each list keeps its heading and two rows, and a list with more rows than its
+room scrolls. On Linux, macOS and the web page, double-click the line to put it back to this place.
 Each window keeps its own place of the line, also after a restart; a new window starts
 with the line at this place. After a drag, the line keeps its part of the height
 when the window gets taller or shorter. In navigation mode, the selected row scrolls
