@@ -1779,7 +1779,8 @@ if let Some(program) = Workspace::find_process_daemon() {
 
 A package manager or an app store can replace the files of pytty while it runs. The core
 sees this and tells the frontend, which shows a row with the button "Relaunch to Update"
-in each terminal window. Not on Windows: there setup does not replace a running pytty.
+in each terminal window. Not on Windows yet: there setup can replace a running pytty
+([windows.md](windows.md#packaging)), but the core does not see it.
 
 ```rust
 // once, at start, after enable_process_daemon

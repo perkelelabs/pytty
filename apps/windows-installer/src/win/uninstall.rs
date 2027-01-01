@@ -10,8 +10,9 @@ use anyhow::{Context, Result, bail};
 
 use super::install::Installed;
 use super::log::log;
-use super::{Report, fsops, reg, shell};
+use super::{Report, backup, fsops, reg, shell};
 use crate::files::same_path;
+use crate::folders::Kind;
 use crate::pathenv;
 use crate::payload::SETUP;
 use crate::registry::{APP_KEY, AUMID_KEY, UNINSTALL, VERBS};
@@ -31,6 +32,9 @@ pub fn uninstall(installed: &Installed, report: &dyn Report) -> Result<()> {
         .collect();
 
     report.step("Removing pytty's files");
+    // First the folders of earlier versions: a file in use stops the uninstall before it
+    // changes the install.
+    remove_leftovers(installed)?;
     fsops::delete_all_or_nothing(dir, &files)?;
     log!("removed {} files from {}", files.len(), dir.display());
     report.fraction(0.6);
@@ -63,6 +67,27 @@ pub fn uninstall(installed: &Installed, report: &dyn Report) -> Result<()> {
     remove_folders(dir, &files);
     reg::delete(UNINSTALL)?;
     report.fraction(1.0);
+    Ok(())
+}
+
+/// The folders that setup left next to the install folder.
+fn remove_leftovers(installed: &Installed) -> Result<()> {
+    let dir = installed.dir.as_path();
+    for left in backup::find(dir) {
+        let path = left.path.as_path();
+        let files = if left.kind == Kind::New || left.is_done() {
+            fsops::list_files(path)?
+        } else {
+            // An interrupted setup: it can hold files that setup did not install.
+            installed.files_or_default()
+        };
+        fsops::delete_all_or_nothing(path, &files)?;
+        fsops::remove_folders_of(path, &files, dir.parent().unwrap_or(dir));
+        // Also when a program works in it: then it has no files.
+        if path.exists() {
+            log!("kept {}", path.display());
+        }
+    }
     Ok(())
 }
 
@@ -112,5 +137,49 @@ fn remove_folders(dir: &Path, files: &[String]) {
         )
     {
         let _ = fs::remove_dir(parent);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::payload::{APP, native_path};
+    use crate::win::stand_in::StandIn;
+
+    #[test]
+    fn the_folders_of_earlier_versions_go_and_files_of_the_user_stay() {
+        let temp = tempfile::tempdir().unwrap();
+        let installed = Installed {
+            dir: temp.path().join("pytty"),
+            version: None,
+            files: vec![APP.into(), "web/index.html".into()],
+        };
+        let make = |name: &str, more: &str| {
+            let dir = temp.path().join(name);
+            for file in installed.files.iter().map(String::as_str).chain([more]) {
+                let path = native_path(&dir, file);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(path, "x").unwrap();
+            }
+            dir
+        };
+        let done = make("pytty.pytty-setup-old-2", "removed/since.dll");
+        backup::mark_done(&done).unwrap();
+        let interrupted = make("pytty.pytty-setup-old-3", "web/mine.txt");
+        let staging = make("pytty.pytty-setup-new-3", "other.dll");
+        let other = make("pytty.pytty-setup-old-x", "other.dll");
+
+        // A program that still runs from one stops the uninstall.
+        StandIn::copy_to(&done.join(APP));
+        let program = StandIn::start(&done.join(APP), temp.path());
+        remove_leftovers(&installed).unwrap_err();
+        assert!(done.join("removed").join("since.dll").exists());
+        drop(program);
+
+        remove_leftovers(&installed).unwrap();
+        assert!(!done.exists() && !staging.exists());
+        assert!(interrupted.join("web").join("mine.txt").exists());
+        assert!(!interrupted.join(APP).exists());
+        assert!(other.join(APP).exists());
     }
 }

@@ -8,6 +8,8 @@
 
 mod cli;
 mod files;
+mod folders;
+mod message;
 mod pathenv;
 mod payload;
 mod registry;

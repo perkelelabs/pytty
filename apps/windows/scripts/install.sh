@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Installs the package of package.sh for the current user of the Windows that this WSL runs on,
-# with pytty-setup (docs/windows.md#packaging). It does not close or start pytty: it can run in
-# a pane of pytty.
+# with pytty-setup (docs/windows.md#packaging). It can run while pytty runs, also in a pane of
+# pytty: it does not close or start pytty, which continues with the old version.
 #   apps/windows/scripts/install.sh [triple]    default: x86_64-pc-windows-msvc
 # The exit code is the one of pytty-setup, or 1.
 set -euo pipefail
@@ -34,29 +34,35 @@ cd "$temp"
 cp "$setup" "$dir/pytty-setup.exe"
 # WSL waits for a program without a console too, and gives its exit code.
 code=0
-"$dir/pytty-setup.exe" --quiet --log "$(wslpath -w "$dir")\\setup.log" \
+"$dir/pytty-setup.exe" --quiet --replace-running --log "$(wslpath -w "$dir")\\setup.log" \
   </dev/null >"$dir/output.txt" 2>&1 || code=$?
 
+# A line of the log starts with the date and the time. The lines of a message after its first
+# one do not.
+log=$dir/setup.log
+stamp='^[0-9-]* [0-9:.]*'
+read_log() { [[ ! -s $log ]] || tr -d '\r' <"$log"; }
+
 # What happened and how to correct it, for each exit code in
-# apps/windows-installer/src/cli.rs. Setup changes nothing, or puts everything back: it logs
-# "rollback: ..." for what it could not put back.
+# apps/windows-installer/src/cli.rs. For 1, setup itself says it, and what is installed now.
 if ((code != 0)); then
   again="run 'just windows install' again"
   old="Nothing changed: if pytty was installed before, that version is still there."
   case $code in
-    1) reason="the install failed. $old
-To correct it: read the reason in the log below. If a file or a folder is in use, close the
-programs and shells that use the install folder, then $again."
-      if grep -q ' rollback: ' "$dir/setup.log" 2>/dev/null; then
-        reason="the install failed, and pytty-setup could not put everything back.
-To correct it: restart Windows, so that no program uses the files, then $again.
-It repairs the install. Your settings are not affected."
+    1) reason=$(read_log | sed -n "/$stamp error: /,/$stamp exit code /{/$stamp exit code /d; s/$stamp error: //; p}")
+      if [[ -n $reason ]]; then
+        reason+="
+(To install again, run 'just windows install'.)"
+      else
+        reason="the install failed, and pytty-setup did not say why.
+To correct it: read the log below, then $again. It also repairs an install that
+stopped in the middle."
       fi ;;
     2) reason="pytty-setup does not accept the options of install.sh. $old
 To correct it: the installer and install.sh are from different versions, so $again." ;;
     3) reason="the install was cancelled. $old
 To install pytty, $again." ;;
-    4) reason="pytty runs, so pytty-setup did not replace it. $old
+    4) reason="pytty runs, and pytty-setup cannot replace it while it runs. $old
 To correct it: quit pytty (this ends the programs in its panes), then $again.
 If this shell is in pytty, use another terminal." ;;
     5) reason="a newer pytty is installed. $old
@@ -69,16 +75,16 @@ To correct it: $again, which also repairs an install that stopped in the middle.
 If it fails again, look for a message of your antivirus program about pytty-setup.exe." ;;
   esac
   printf 'error: %s\n' "$reason" >&2
-  log=$dir/setup.log
   [[ -s $log ]] || log=$dir/output.txt
   echo "The end of the log of pytty-setup:" >&2
-  tail -n 15 "$log" | tr -d '\r' | sed 's/^/  /' >&2
+  read_log | sed "/$stamp error: /,/$stamp exit code /{/$stamp exit code /!d}" |
+    tail -n 15 | sed 's/^/  /' >&2
   exit "$code"
 fi
 
 # An upgrade stays in the folder of the installed copy, so ask the log for it:
 # "... installed pytty 0.1.0 into C:\...\pytty (reinstall)", from install.rs.
-folder=$(sed -n 's/\r$//; s/^.* installed pytty [^ ]* into \(.*\) ([^()]*)$/\1/p' "$dir/setup.log")
+folder=$(read_log | sed -n 's/^.* installed pytty [^ ]* into \(.*\) ([^()]*)$/\1/p')
 [[ -n $folder ]] || die "the log of pytty-setup does not name the install folder, so the" \
   "version is not checked. Run 'pytty --version' in a new Windows shell: it must print '$("$built" --version)'"
 want=$("$built" --version)
@@ -88,3 +94,8 @@ have=$("$(wslpath -u "$folder")/bin/pytty.exe" --version) ||
 [[ $have == "$want" ]] || die "$folder has '$have', but the build is '$want'." \
   "Run 'just windows install' again, which builds and installs the two from the same source"
 echo "installed $have in $folder"
+# Until the Windows app shows "Relaunch to Update", nothing else tells it to the user.
+if read_log | grep "$stamp pytty still runs " >/dev/null; then
+  echo "pytty still runs, and it continues with the old version. To use the new version, quit" \
+    "pytty and start it again. This ends the programs in its panes."
+fi

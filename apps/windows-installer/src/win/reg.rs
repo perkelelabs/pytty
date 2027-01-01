@@ -56,6 +56,12 @@ pub fn delete(path: &str) -> Result<()> {
 /// Replaces the tree's root key with exactly what the tree describes.
 pub fn write(tree: &Tree) -> Result<()> {
     delete(tree.root)?;
+    set(tree)
+}
+
+/// Sets the values of the tree, and leaves other values alone. Unlike [`write`], the key is
+/// there all the time.
+pub fn set(tree: &Tree) -> Result<()> {
     for key in &tree.keys {
         let path = match key.path {
             "" => tree.root.to_string(),

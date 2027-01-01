@@ -23,7 +23,7 @@ test:
 package target=windows_target:
     apps/windows/packaging/package.sh "$1"
 
-# Build pytty in WSL and install it in Windows for daily use; pytty must not run
+# Build pytty in WSL and install it in Windows for daily use, also while pytty runs
 install target=windows_target: (package target)
     apps/windows/scripts/install.sh "$1"
 

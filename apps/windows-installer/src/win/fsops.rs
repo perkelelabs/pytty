@@ -51,15 +51,30 @@ pub fn rename(from: &Path, to: &Path) -> Result<()> {
         .with_context(|| format!("cannot move {} to {}", from.display(), to.display()))
 }
 
-pub fn remove_dir_all(path: &Path) -> Result<()> {
-    retry(
-        || match fs::remove_dir_all(path) {
-            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
-            other => other,
-        },
-        transient,
-    )
-    .with_context(|| format!("cannot remove {}", path.display()))
+/// Removes the folder `dir` only if no program uses a file in it, a running program of the
+/// folder included: otherwise every file stays. `order`: the files that go first and last, so
+/// that a stop in the middle leaves a folder that shows what it is. `wait`: give a scanner that
+/// reads a fresh file the time to finish.
+pub fn remove_unused_dir(dir: &Path, order: (&str, &str), wait: bool) -> Result<()> {
+    let mut files = list_files(dir)?;
+    files.sort_by_key(|file| match file {
+        file if file == order.0 => 0,
+        file if file == order.1 => 2,
+        _ => 1,
+    });
+    if wait {
+        delete_all_or_nothing(dir, &files)?;
+    } else {
+        try_delete(dir, &files).map_err(Busy::error)?;
+    }
+    // Only folders are left. One that a program has as its working directory stays, empty.
+    fs::remove_dir_all(dir).with_context(|| format!("cannot remove {}", dir.display()))
+}
+
+/// The Windows error code behind `err`, if it comes from a file operation.
+pub fn os_code(err: &anyhow::Error) -> Option<i32> {
+    err.chain()
+        .find_map(|cause| cause.downcast_ref::<io::Error>()?.raw_os_error())
 }
 
 /// Removes `dir` and the folders above it up to (not including) `stop` while they are empty
@@ -112,14 +127,19 @@ pub fn list_files(dir: &Path) -> Result<Vec<String>> {
 /// app never results. Files that are already gone are skipped. A sharing violation (a
 /// scanner reading a file) is retried like the renames above.
 pub fn delete_all_or_nothing(dir: &Path, files: &[String]) -> Result<()> {
-    retry(|| try_delete(dir, files), |busy| busy.sharing)
-        .map_err(|busy| anyhow!("{} is in use: {}", busy.path, busy.why))
+    retry(|| try_delete(dir, files), |busy| busy.sharing).map_err(Busy::error)
 }
 
 struct Busy {
     path: String,
     why: String,
     sharing: bool,
+}
+
+impl Busy {
+    fn error(self) -> anyhow::Error {
+        anyhow!("{} is in use: {}", self.path, self.why)
+    }
 }
 
 fn try_delete(dir: &Path, files: &[String]) -> Result<(), Busy> {
@@ -192,9 +212,8 @@ fn try_delete(dir: &Path, files: &[String]) -> Result<(), Busy> {
 
 #[cfg(test)]
 mod tests {
-    use std::process::{Command, Stdio};
-
     use super::*;
+    use crate::win::stand_in::StandIn;
 
     #[test]
     fn nothing_goes_while_one_file_is_open() {
@@ -261,33 +280,16 @@ mod tests {
         assert!(!dir.join("bin").exists() && !dir.join("web").join("client").exists());
     }
 
-    /// Started by the test below as a copy of this test binary: just keeps running.
-    #[test]
-    #[ignore = "helper process for a_running_exe_is_never_half_deleted"]
-    fn helper_keep_running() {
-        thread::sleep(Duration::from_secs(60));
-    }
-
     #[test]
     fn a_running_exe_is_never_half_deleted() {
         let dir = tempfile::tempdir().unwrap();
         let exe = dir.path().join("running.exe");
-        fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+        StandIn::copy_to(&exe);
         fs::write(dir.path().join("data.txt"), b"x").unwrap();
-        let mut child = Command::new(&exe)
-            .args([
-                "--ignored",
-                "--exact",
-                "win::fsops::tests::helper_keep_running",
-            ])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
+        let child = StandIn::start(&exe, dir.path());
         let files: Vec<String> = ["data.txt", "running.exe"].map(String::from).to_vec();
         let result = try_delete(dir.path(), &files);
-        child.kill().unwrap();
-        child.wait().unwrap();
+        drop(child);
         let busy = result.expect_err("a running exe stops the delete");
         assert!(
             busy.path.ends_with("running.exe"),

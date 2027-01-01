@@ -19,9 +19,16 @@ elevation):
 7. An upgrade while pytty runs: `--quiet` alone must refuse with exit code 4 and change
    nothing; with --close-running pytty closes and the files are replaced. A file setup did
    not install survives the swap.
-8. The uninstall entry's QuietUninstallString: everything above must be gone, the user PATH
-   exactly as in step 1, and the uninstaller must have deleted itself.
-9. A quiet install into a folder with a space in its name, without the context menu, and
+8. --replace-running, two times, over a pytty with open panes that was started in the install
+   folder: it runs on, its panes work and it opens new ones. Each old version stays whole.
+   Then the failures, with the old pytty still there: in the middle (a locked shortcut), a
+   shell in the install folder and an open file, also in the dialog. Each leaves the installed
+   version as it was and says how to correct the problem. The uninstaller refuses while an old
+   pytty runs. The next pytty removes the old versions.
+9. The uninstall entry's QuietUninstallString, with one old version left: everything above
+   must be gone, the user PATH exactly as in step 1, and the uninstaller must have deleted
+   itself.
+10. A quiet install into a folder with a space in its name, without the context menu, and
    its uninstall: the quoting of the registered commands.
 
 .PARAMETER Setup
@@ -63,6 +70,51 @@ function Invoke-Setup([string] $Exe, [string[]] $Arguments, [string] $Log, [int]
         throw "$(Split-Path $Exe -Leaf) $Arguments exited with $($process.ExitCode), expected $Expect"
     }
     "ok: $(Split-Path $Exe -Leaf) $Arguments exited with $Expect"
+}
+
+# The log of a setup run must contain each text.
+function Check-Log([string] $Log, [string[]] $Texts) {
+    $text = Get-Content (Join-Path $Out $Log) -Raw
+    foreach ($part in $Texts) { Check ($text.Contains($part)) "$Log says '$part'" }
+}
+
+# A command of the running pytty, through the installed CLI.
+function Invoke-Pytty([string[]] $Arguments) {
+    $output = & (Join-Path $binDir 'pytty.exe') @Arguments 2>&1
+    if ($LASTEXITCODE -ne 0) { throw "pytty $Arguments exited with ${LASTEXITCODE}: $output" }
+    $output -join "`n"
+}
+
+# Starts pytty in $WorkingDirectory; the smoke timer ends it after ten minutes at the latest.
+function Start-Pytty([string] $WorkingDirectory) {
+    $env:PYTTY_SMOKE_EXIT_MS = '600000'
+    $process = Start-Process $app -WorkingDirectory $WorkingDirectory -PassThru
+    Remove-Item Env:PYTTY_SMOKE_EXIT_MS
+    Wait-Until { $process.Refresh(); $process.HasExited -or $process.MainWindowHandle -ne [IntPtr]::Zero } 'pytty opens its window'
+    if ($process.HasExited) { throw "pytty exited with $($process.ExitCode)" }
+    $process
+}
+
+# A new tab with cmd.exe; returns the id of its pane.
+function New-Pane {
+    $tab = Invoke-Pytty 'new-tab', '--', 'cmd.exe', '/d' | ConvertFrom-Json
+    "$($tab.pane)"
+}
+
+# The pane runs a command and shows its result.
+$script:sum = 41000
+function Test-Pane([string] $Pane, [string] $What) {
+    $script:sum += 1
+    $want = "$script:sum"
+    $null = Invoke-Pytty 'send-text', '--pane', $Pane, "set /a $($script:sum - 1000)+1000`r"
+    Wait-Until { (Invoke-Pytty 'get-text', '--pane', $Pane) -match $want } "$What prints $want" 30
+    "ok: $What works"
+}
+
+# The folders of old versions that setup keeps next to the install folder. The uninstaller also
+# removes the folder above when it is empty.
+function Get-OldVersion {
+    Get-ChildItem (Split-Path $installDir) -Directory -Filter 'pytty.pytty-setup-*' -ErrorAction Ignore
 }
 
 # The user PATH as stored: unexpanded, with its registry type.
@@ -123,6 +175,27 @@ function Save-Window([IntPtr] $Hwnd, [string] $Png) {
     $bitmap.Dispose()
 }
 
+# Clicks through the dialog: Install on the welcome page, Close on the last one, which must be
+# $Page. Saves a picture of the two pages.
+function Invoke-SetupDialog([string[]] $Arguments, [string] $Log, [string] $Page, [int] $Expect) {
+    $logPath = Join-Path $Out $Log
+    $dialog = Start-Process $Setup -ArgumentList ($Arguments + "--log `"$logPath`"") -PassThru
+    $null = $dialog.Handle
+    Wait-Page $logPath 'Welcome' | Out-Null
+    $script:hwnd = [IntPtr]::Zero
+    Wait-Until {
+        $script:hwnd = [PyTTYTest.Win32]::FindWindowW('#32770', 'pytty Setup')
+        $script:hwnd -ne [IntPtr]::Zero -and [PyTTYTest.Win32]::IsWindowVisible($script:hwnd)
+    } 'the setup window shows'
+    Save-Window $script:hwnd (Join-Path $Out 'setup-welcome.png')
+    $null = [PyTTYTest.Win32]::SendMessageW($script:hwnd, $TDM_CLICK_BUTTON, [IntPtr] $ID_INSTALL, [IntPtr]::Zero)
+    $shown = Wait-Page $logPath 'Done|Failed'
+    Save-Window $script:hwnd (Join-Path $Out "setup-$($shown.ToLower()).png")
+    $null = [PyTTYTest.Win32]::SendMessageW($script:hwnd, $TDM_CLICK_BUTTON, [IntPtr] $IDCLOSE, [IntPtr]::Zero)
+    if ($shown -ne $Page) { Get-Content $logPath; throw "the dialog shows $shown, not $Page" }
+    Check ($dialog.WaitForExit(30000) -and $dialog.ExitCode -eq $Expect) "the dialog exited with $($dialog.ExitCode) after the page $shown"
+}
+
 $original = Get-UserPath
 try {
     # 1. Sentinels.
@@ -131,22 +204,7 @@ try {
     Set-ItemProperty 'HKCU:\Environment' -Name Path -Value $testPath -Type ExpandString
 
     # 2. The dialog.
-    $dialogLog = Join-Path $Out 'install.log'
-    $dialog = Start-Process $Setup -ArgumentList "--log `"$dialogLog`"" -PassThru
-    $null = $dialog.Handle
-    Wait-Page $dialogLog 'Welcome' | Out-Null
-    $hwnd = [IntPtr]::Zero
-    Wait-Until {
-        $script:hwnd = [PyTTYTest.Win32]::FindWindowW('#32770', 'pytty Setup')
-        $script:hwnd -ne [IntPtr]::Zero -and [PyTTYTest.Win32]::IsWindowVisible($script:hwnd)
-    } 'the setup window shows'
-    Save-Window $hwnd (Join-Path $Out 'setup-welcome.png')
-    $null = [PyTTYTest.Win32]::SendMessageW($hwnd, $TDM_CLICK_BUTTON, [IntPtr] $ID_INSTALL, [IntPtr]::Zero)
-    $page = Wait-Page $dialogLog 'Done|Failed'
-    Save-Window $hwnd (Join-Path $Out "setup-$($page.ToLower()).png")
-    if ($page -ne 'Done') { Get-Content $dialogLog; throw 'the dialog install failed' }
-    $null = [PyTTYTest.Win32]::SendMessageW($hwnd, $TDM_CLICK_BUTTON, [IntPtr] $IDCLOSE, [IntPtr]::Zero)
-    Check ($dialog.WaitForExit(30000) -and $dialog.ExitCode -eq 0) "the dialog install exited with $($dialog.ExitCode)"
+    Invoke-SetupDialog @() 'install.log' -Page 'Done' -Expect 0
 
     # 3. What the install leaves.
     foreach ($file in $files) { Check (Test-Path (Join-Path $installDir $file)) "installed $file" }
@@ -216,11 +274,93 @@ try {
     Get-Process pytty, OpenConsole -ErrorAction Ignore | Where-Object { $_.Path -like "$installDir*" } |
         ForEach-Object { if (-not $_.WaitForExit(10000)) { throw "$($_.Path) is still running" } }
 
-    # 8. Uninstall the way Apps & features and winget do: the registered quiet command.
+    # 8. Replace a pytty that runs. Started in the install folder, as by a double click on
+    # pytty.exe: it must leave the folder, or the rename fails.
+    $mine = Join-Path $binDir 'mine.txt'
+    Set-Content $mine 'not from setup'
+    $old = Start-Pytty $installDir
+    $panes = @(New-Pane)
+    Test-Pane $panes[0] 'a pane before the install'
+    foreach ($round in 1, 2) {
+        $stamp = (Get-Item $app).LastWriteTimeUtc
+        Invoke-Setup $Setup @('--quiet', '--replace-running') "replace-$round.log"
+        Check-Log "replace-$round.log" 'pytty still runs (', 'quit it and start it again'
+        Check (-not $old.HasExited) "pytty still runs after install $round"
+        Check ((Get-Item $app).LastWriteTimeUtc -ne $stamp) "install $round replaced pytty.exe"
+        Check ((Get-Content $mine) -eq 'not from setup') "install $round kept the file of the user"
+        $panes += New-Pane
+        for ($i = 0; $i -lt $panes.Count; $i++) { Test-Pane $panes[$i] "pane $($i + 1) after install $round" }
+        Check (@(Get-OldVersion).Count -eq $round) "$round old versions are there"
+    }
+    Check ((Get-UserPath).Text -eq "$testPath;$binDir") 'the installs left the PATH alone'
+
+    # The failures. Each leaves the installed version, the registration and the old pytty.
+    function Check-Unchanged([string] $What) {
+        Check ((Get-Item $app).LastWriteTimeUtc -eq $stamp) "$What`: pytty.exe is as before"
+        foreach ($file in $files) { if (-not (Test-Path (Join-Path $installDir $file))) { throw "$What`: no $file" } }
+        Check ((Get-Content $mine) -eq 'not from setup') "$What`: the file of the user is there"
+        Check ((Get-ItemProperty $uninstallKey).InstallLocation -eq $installDir) "$What`: the uninstall entry is there"
+        Check ((Get-ItemProperty $aumidKey).DisplayName -eq 'pytty') "$What`: the toast registration is there"
+        Check ((Get-UserPath).Text -eq "$testPath;$binDir") "$What`: the PATH is as before"
+        Check (Test-Path $shortcut) "$What`: the shortcut is there"
+        Check (@(Get-OldVersion).Count -eq 2) "$What`: no other folder is left"
+        Check (-not $old.HasExited) "$What`: the old pytty runs"
+        Test-Pane $panes[-1] "$What`: a pane of the old pytty"
+        Check-Log "$What.log" 'The old version of pytty is still installed and works', 'To correct it: '
+    }
+    $stamp = (Get-Item $app).LastWriteTimeUtc
+    $lock = [IO.File]::Open($shortcut, 'Open', 'Read', 'None')
+    try { Invoke-Setup $Setup @('--quiet', '--replace-running') 'fail-middle.log' -Expect 1 } finally { $lock.Close() }
+    Check-Log 'fail-middle.log' 'pytty.lnk', 'rolling back'
+    Check-Unchanged 'fail-middle'
+
+    $shell = Start-Process cmd.exe -ArgumentList '/d', '/k' -WorkingDirectory $installDir -WindowStyle Hidden -PassThru
+    try { Invoke-Setup $Setup @('--quiet', '--replace-running') 'fail-shell.log' -Expect 1 } finally { $shell.Kill(); $shell.WaitForExit() }
+    Check-Log 'fail-shell.log' "the folder $installDir (Windows error 32)", 'as its working directory', 'close the terminals and programs'
+    Check-Unchanged 'fail-shell'
+
+    $lock = [IO.File]::Open((Join-Path $installDir 'licenses.md'), 'Open', 'Read', 'ReadWrite, Delete')
+    try { Invoke-Setup $Setup @('--quiet', '--replace-running') 'fail-file.log' -Expect 1 } finally { $lock.Close() }
+    Check-Log 'fail-file.log' "the folder $installDir (Windows error 5)", 'These programs have a file in it open: '
+    Check-Unchanged 'fail-file'
+
+    # The same in the dialog, whose last page has the text (setup-failed.png).
+    $lock = [IO.File]::Open((Join-Path $installDir 'licenses.md'), 'Open', 'Read', 'ReadWrite, Delete')
+    try { Invoke-SetupDialog @('--replace-running') 'fail-dialog.log' -Page 'Failed' -Expect 1 } finally { $lock.Close() }
+    Check-Unchanged 'fail-dialog'
+
+    # A clean-up takes nothing from the old pytty, and the uninstaller refuses.
+    Start-Process (Join-Path $installDir 'pytty-setup.exe') -ArgumentList '--quiet', '--clean-up' -Wait
+    foreach ($dir in Get-OldVersion) {
+        foreach ($file in $files) { if (-not (Test-Path (Join-Path $dir.FullName $file))) { throw "the clean-up took $file from $dir" } }
+    }
+    'ok: the clean-up left the old versions in use alone'
+    Invoke-Setup (Join-Path $installDir 'pytty-setup.exe') @('--uninstall', '--quiet', '--wait 0') 'uninstall-refused.log' -Expect 4
+    Check (Test-Path $app) 'the refused uninstall removed nothing'
+    Test-Pane (New-Pane) 'a new pane of the old pytty after all that'
+
+    # The next pytty removes them. Then one more install, whose old version the uninstaller gets.
+    $old.Kill($true)
+    $null = $old.WaitForExit(10000)
+    $next = Start-Pytty $env:USERPROFILE
+    Wait-Until { @(Get-OldVersion).Count -eq 0 } 'the next pytty removes the old versions' 30
+    'ok: the next pytty removed the old versions'
+    Invoke-Setup $Setup @('--quiet', '--replace-running') 'replace-3.log'
+    Check (@(Get-OldVersion).Count -eq 1) 'an old version is left for the uninstaller'
+    $next.Kill($true)
+    $null = $next.WaitForExit(10000)
+    Remove-Item $mine
+
+    # Nothing of the installed copy may still run, or uninstall would refuse.
+    Get-Process pytty, OpenConsole -ErrorAction Ignore | Where-Object { $_.Path -like "$installDir*" } |
+        ForEach-Object { if (-not $_.WaitForExit(10000)) { throw "$($_.Path) is still running" } }
+
+    # 9. Uninstall the way Apps & features and winget do: the registered quiet command.
     $quiet = (Get-ItemProperty $uninstallKey).QuietUninstallString
     Check ($quiet -match '^"([^"]+)" (.+)$') "QuietUninstallString $quiet"
     Invoke-Setup $Matches[1] ($Matches[2] -split ' ') 'uninstall.log'
     Check (-not (Test-Path $installDir)) "removed $installDir"
+    Check (@(Get-OldVersion).Count -eq 0) 'removed the old version'
     foreach ($key in @($uninstallKey, $aumidKey, 'HKCU:\Software\PyTTY') + $verbs) {
         Check (-not (Test-Path $key)) "removed $key"
     }
@@ -230,7 +370,7 @@ try {
     Wait-Until { -not (Get-ChildItem $env:TEMP -Filter '.pytty-setup.*' -Force -ErrorAction Ignore) } 'the uninstaller has deleted itself' 15
     'ok: the uninstaller deleted itself'
 
-    # 9. A folder with a space, no context menu.
+    # 10. A folder with a space, no context menu.
     $customDir = Join-Path $env:LOCALAPPDATA 'pytty test\pytty'
     Invoke-Setup $Setup @('--quiet', '--no-context-menu', "--dir `"$customDir`"") 'custom-install.log'
     Check (Test-Path (Join-Path $customDir 'pytty.exe')) "installed into $customDir"
