@@ -26,6 +26,8 @@ const HELLO: Duration = Duration::from_secs(10);
 const DIAL: Duration = Duration::from_secs(10);
 const RETRY_FIRST: Duration = Duration::from_secs(1);
 const RETRY_LAST: Duration = Duration::from_secs(60);
+/// The same for a device that never answered as a member: most of them have no pytty.
+const RETRY_LAST_STRANGER: Duration = Duration::from_secs(15 * 60);
 /// Changes that come together go out together.
 const GATHER: Duration = Duration::from_millis(30);
 const SAVE_AFTER: Duration = Duration::from_secs(1);
@@ -125,6 +127,8 @@ pub(crate) struct Settings {
     /// Empty: the login of this device.
     pub owner: String,
     pub peers: Vec<String>,
+    /// The addresses of other devices of the user, which can have no pytty.
+    pub found: Vec<String>,
     /// The address of this device, when the app knows it.
     pub address: Option<String>,
     /// The machines with a move command.
@@ -153,7 +157,7 @@ pub(crate) struct Inner {
     refused: HashSet<String>,
     next_link: u64,
     stopped: bool,
-    /// Forget the waits after failed attempts.
+    /// Do not wait for the next attempts.
     dial_now: bool,
     /// Questions and answers for the workspace, with the member that sent them.
     notes: Vec<(String, MoveNote)>,
@@ -508,7 +512,16 @@ impl Inner {
         }
     }
 
-    /// The addresses without a connection: those of the config, then those of the members.
+    /// Whether nothing says that a member is at `address`: the app only found a device there.
+    fn is_stranger(&self, address: &str) -> bool {
+        let is_member = |member: &Member| member.address.as_deref() == Some(address);
+        !self.at.contains_key(address)
+            && !self.settings.peers.iter().any(|peer| peer == address)
+            && !self.members.values().any(is_member)
+    }
+
+    /// The addresses without a connection: those of the config and of the app, then those of the
+    /// members.
     fn to_dial(&self) -> Vec<String> {
         let is_open = |address: &str| {
             let has_it = |member: &&Member| member.address.as_deref() == Some(address);
@@ -521,7 +534,8 @@ impl Inner {
         let members = self.members.values();
         let members = members.filter(|member| !self.links.contains_key(&member.id));
         let learnt = members.filter_map(|member| member.address.as_ref());
-        let all = self.settings.peers.iter().chain(learnt);
+        let named = self.settings.peers.iter().chain(&self.settings.found);
+        let all = named.chain(learnt);
         let all: HashSet<&String> = all.filter(|address| !is_open(address)).collect();
         all.into_iter().cloned().collect()
     }
@@ -566,15 +580,22 @@ fn keep(shared: &Arc<Shared>) {
         let mut next = now + Duration::from_secs(10);
         if inner.active {
             if std::mem::take(&mut inner.dial_now) {
-                retry.clear();
+                // A stranger gets one attempt, and not all the quick ones again.
+                retry.retain(|address, _| inner.is_stranger(address));
+                retry.values_mut().for_each(|(at, _)| *at = now);
             }
             let wanted = inner.to_dial();
             retry.retain(|address, _| wanted.contains(address));
             for address in wanted {
+                let last = match inner.is_stranger(&address) {
+                    true => RETRY_LAST_STRANGER,
+                    false => RETRY_LAST,
+                };
                 let (at, wait) = retry.entry(address.clone()).or_insert((now, RETRY_FIRST));
                 if *at <= now && busy.lock().insert(address.clone()) {
+                    *wait = (*wait).min(last);
                     *at = now + *wait;
-                    *wait = (*wait * 2).min(RETRY_LAST);
+                    *wait = (*wait * 2).min(last);
                     let (shared, busy) = (shared.clone(), busy.clone());
                     spawn("cluster-out", move || {
                         shared.dial(&address);

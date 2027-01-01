@@ -489,8 +489,11 @@ not changed. With it:
 
 It never changes how your prompt looks (powerlevel10k, starship and similar keep working).
 Programs you run directly and shells started with a script or `-c` are left alone, and so
-is macOS's built-in bash 3.2 (install a newer bash, or use zsh). Shells on
-[other machines](#machines) do not get it: its files are on this computer. Turn it off with
+is macOS's built-in bash 3.2 (install a newer bash, or use zsh). On
+[other machines](#machines) zsh and bash get it too: pytty sends its scripts when a session
+starts and writes them there to `~/.local/state/pytty/shell-integration`. Other shells there
+start without it. A new tab or split there starts in the current directory only for the login
+shell, zsh and bash. Turn it off with
 `shell_integration.enabled = false`, or pick parts with `shell_integration.features`.
 
 ## Links and semantic history
@@ -653,8 +656,8 @@ The list has these groups, in this order:
 
 - **Needs you**: the program waits for you, for example for a permission or an answer.
 - **Failed**: the program reported an error, or its progress shows an error.
-- **Finished**: the program reported that it is done, and you did not see the pane after
-  that.
+- **Finished**: the program reported that it is done, and you did not go to the pane or act
+  in it after that.
 - **Working**: the program reported that it works, or it shows progress.
 - **Notifications**: the pane sent desktop notifications that are still on the desktop.
 
@@ -705,8 +708,10 @@ when the list shows the Grouped order or `Agents of = This space`. Press it agai
 through the remaining panes in priority order: while any pane needs attention (Needs you,
 Failed or Finished), the cycle visits only those panes, marks each Finished pane as seen,
 and stops when the last Finished pane clears (or when the only pane that needs attention
-already has the focus). When no pane needs attention at the start of a fresh cycle, it
-cycles through all agent panes. Any other key, click or action resets the cycle to the top.
+is Needs you or Failed and already has the focus). When no pane needs attention at the start of a fresh cycle, it
+cycles through all agent panes. A Finished pane that has the focus does not count here, so
+the action leaves it for the next agent pane. Any other key, click or action resets the
+cycle to the top.
 You can press Ctrl+F, then Space repeatedly, hold Ctrl+F (or hold Ctrl after tapping F, or
 hold a single-key prefix) and tap Space repeatedly, or hold Space down to repeat; while the
 prefix or its modifier stays held, the prefix indicator remains visible on screen and
@@ -774,12 +779,14 @@ Idle, or Unknown when the program reports no state. The symbols are `×` (Needs 
 blue-grey) and `·` (Unknown, dim), and the first line of a row that needs you (Needs you,
 Failed, Finished) is bold. **Order of agents** (`agents_sort`) puts the list in the order of
 the windows, spaces and tabs (Grouped, `spaces`, the default) or puts the panes that need
-you first (Priority, `priority`): Needs you, then Failed, then Finished, and in each of these
-the newest first. A finished pane leaves the top when you look at it. But when you go to a
+you first (Priority, `priority`): Needs you, then Failed, Finished, Working and Idle, and in each
+of these the one whose work began or ended last. A finished pane leaves the top when you look
+at it: then its place among the idle ones is by the time when it finished. But when you go to a
 finished pane with First Agent by Priority, or when the agent finishes while you are in its
-pane, it keeps its Finished position (below Needs you and Failed, above Working) until you
-send something and the agent starts to work, or until you go to another pane. Cycling
-between Needs you, Failed, or Working panes moves only the selection and keeps the list
+pane and you then act in the pane, it keeps its Finished position (below Needs you and
+Failed, above Working) until you send something and the agent starts to work, or until you
+go to another pane. Cycling between Needs you, Failed, or Working panes moves only the
+selection and keeps the list
 order unchanged. **Sort Agents by Priority** (`toggle_agents_sort`) changes
 the order of the list of one window only. The label at the right of the `agents` heading
 shows the order of the window (`grouped` or `priority`): click it to change the order. Sort
@@ -791,16 +798,21 @@ panes of the space on screen (This space, the default), of all windows or of the
 This space, the symbol of a space or a machine shows that an agent there needs you, and First
 Agent by Priority goes to the first one, in any space, machine or window.
 
-When a result ends: a result (Finished) ends when you see it. You see it when the pane
-comes into view (its window is the active window, its tab shows and the pane has the
-keyboard focus), or when you type in the pane. A result that comes while the pane is in
-view ends at once. Then the pane of an agent program shows Idle until the program starts
-new work or ends. A pane that is an agent pane only through the report leaves the list.
-The tab indicator and the activity list show the result until it ends. A failure (Failed)
-stays until you type in the pane. In navigation mode with **Show the selection while
-navigating**, a result stays in the panes that you only move through: it ends in the
-pane where you end the mode. Text from a script (`pytty send-text`) does not end a
-result.
+When a result ends: a result (Finished) ends when you go to its pane, also when you come
+back from another application to the window where the pane has the keyboard focus. A
+result that comes while you are in the pane stays until you act, because you can look at
+another screen then. It ends when you type, paste, click or scroll in the pane, use copy
+mode there, or go to another pane, tab, space or window. A modifier key alone (such as
+the Alt of Alt+Tab) and a change to another application do not end it. Then the pane of
+an agent program shows Idle until the program starts new work or ends. A pane that is an
+agent pane only through the report leaves the list. The tab indicator and the activity
+list show the result until it ends. A failure (Failed) stays until you type in the pane,
+and a modifier key alone does not end it. In navigation mode with **Show the selection
+while navigating**, a result stays in the panes that you only move through: it ends in
+the pane where you end the mode. A result that came in the pane where you started stays
+when you go back there with Esc. Text from a script (`pytty send-text`) does not end a
+result. When more than one of your devices shows the same `tyttyy` session, a result that
+you see on one of them ends on the others too.
 
 The name of the program has limits:
 
@@ -1311,10 +1323,18 @@ While a tab is zoomed:
   a thin strip shows all panes again.
 - You can move the focus between the zoomed panes, and drag the dividers between them. The
   zoom stays.
-- When you close a pane, the zoom stays. All panes show again when you close the pane that
-  is zoomed alone, or when after the close the zoom contains all the panes of the tab. For
-  example, zoom the group of panes 1 and 2 in a tab with three panes, then close pane 3.
+- When you close a pane, the zoom stays. When you close the pane that is zoomed alone, the
+  zoom and the focus move to the pane that gets the focus after a close (below). All panes
+  show again when after the close the zoom contains all the panes of the tab. For example,
+  zoom the group of panes 1 and 2 in a tab with three panes, then close pane 3.
+- When you move the pane that is zoomed alone to another place, or show it in every tab,
+  all panes show again.
 - Zoom Pane has a check mark only when the focused pane is zoomed alone.
+
+When you close the focused pane, the focus moves to a pane next to it, in the part of the
+split that gets its space. When more than one of these panes touches the closed pane, the
+one with the longest shared edge gets the focus. If the edges are equal, it is the left or
+top one. The same occurs when the program of the pane ends.
 
 A pane group is not the same as the group of pinned panes in the next section.
 
@@ -1468,7 +1488,7 @@ it on disk is your choice. Restored state lives in a directory only your user ca
 On macOS and Linux the programs in your panes also keep running when you quit pytty, when
 it crashes and when you update it (`restore.processes`, on by default): the next launch
 shows the same shells and programs where they were, with their screens. A small helper
-(`pytty-ptyd`) holds them meanwhile; it keeps each screen and the end of what the programs
+(`tyttyy`, or `pytty-ptyd` where there is none) holds them meanwhile; it keeps each screen and the end of what the programs
 print in memory, never on disk, and exits when the last program has ended. Closing a
 pane, tab or window ends its programs as always; on Linux, where pytty ends with its last
 window, the close button of that window is a quit and keeps them (Close Window, its

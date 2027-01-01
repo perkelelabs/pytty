@@ -108,6 +108,7 @@ pub struct Config {
     pub sidebar: SidebarConfig,
     pub cluster: ClusterConfig,
     pub web: WebConfig,
+    pub agent_commands: AgentCommandsConfig,
     pub profiles: BTreeMap<String, Profile>,
     /// `"shortcut" = "action"`, layered over the platform defaults. `"unbind"` removes one.
     pub keybindings: BTreeMap<String, String>,
@@ -546,7 +547,7 @@ section! {
     /// `[clipboard]`.
     pub struct ClipboardConfig {
         /// Copy selected text as soon as it is selected (Linux always fills the primary selection too).
-        copy_on_select: bool = false, "Copy on select";
+        copy_on_select: bool = true, "Copy on select";
         /// Ask before a multi-line paste that the program would run at once. zsh, fish and most editors take a paste as text, so pytty does not ask there.
         confirm_paste: bool = true, "Confirm risky paste";
         /// Programs reading the clipboard through OSC 52.
@@ -683,7 +684,7 @@ section! {
 section! {
     /// `[shell_integration]`: shells report prompts, commands and directories by themselves.
     pub struct ShellIntegrationConfig {
-        /// Load pytty's integration into zsh, bash 4.4+, fish, nushell and PowerShell automatically (nothing to install).
+        /// Load pytty's integration into zsh, bash 4.4+, fish, nushell and PowerShell automatically (nothing to install). On other machines: zsh and bash.
         enabled: bool = true, "Shell integration";
         /// What shells report: `marks` (prompts and commands), `cwd` (directory), `host` (user@host), `title`.
         features: Vec<String> = crate::shell_integration::FEATURES.iter().map(|f| (*f).to_owned()).collect(), "Features";
@@ -749,6 +750,22 @@ section! {
     }
 }
 
+section! {
+    /// `[agent_commands]`: what the button in the conversation of an agent sends.
+    pub struct AgentCommandsConfig {
+        /// The commands behind the `/` button of a conversation with Claude Code, in the order of the menu. An entry can be any text, also a message; a tap sends it at once. Empty: only the way to edit them.
+        claude: Vec<String> = texts(&["/clear", "/resume", "/model", "/remote-control"]), "Commands for Claude Code";
+        /// The same for Codex.
+        codex: Vec<String> = texts(&["/clear", "/resume", "/model", "/status"]), "Commands for Codex";
+        /// The same for Antigravity.
+        antigravity: Vec<String> = texts(&["/clear", "/resume", "/model", "/usage"]), "Commands for Antigravity";
+    }
+}
+
+fn texts(all: &[&str]) -> Vec<String> {
+    all.iter().map(|&text| text.to_owned()).collect()
+}
+
 choice! {
     /// Which panes the agents list of a window shows.
     pub enum AgentsScope {
@@ -794,7 +811,7 @@ section! {
         width: u32 = crate::workspace::SIDEBAR_WIDTH, "Width", int(crate::workspace::SIDEBAR_WIDTH_MIN as i64, crate::workspace::SIDEBAR_WIDTH_MAX as i64);
         /// The agent panes of the `space` on screen, of `all` windows, or of the `window`. Next Agent and Previous Agent follow it. First Agent by Priority looks in all windows with `space` too.
         agents_scope: AgentsScope = AgentsScope::Space, "Agents of";
-        /// `spaces` (Grouped): the order of the windows, spaces and tabs, with a heading row for each space. `priority` (Priority): needs you, failed, finished (in each of these the newest first), working, idle, unknown. Sort Agents by Priority (`toggle_agents_sort`) changes the order of one window, until this setting changes.
+        /// `spaces` (Grouped): the order of the windows, spaces and tabs, with a heading row for each space. `priority` (Priority): needs you, failed, finished, working, idle, unknown, and in each of these the newest work first (to look at a result does not count). Sort Agents by Priority (`toggle_agents_sort`) changes the order of one window, until this setting changes.
         agents_sort: AgentsSort = AgentsSort::Spaces, "Order of agents";
         /// Foreground program names that make a pane an agent pane. A pane whose program reports its state (OSC 7501) or a status (OSC 21337) is an agent pane also without its name here. Names match exactly (on Windows, case and a final `.exe` are optional), and on macOS the name of the file that runs or the name that started the program (the `claude` of the installer runs a file `2.1.345`; the Homebrew cask of `agy` runs `antigravity`). Linux keeps only the first 15 characters of a program name, so a longer name never matches there. Empty: only the reports make agent panes.
         agent_programs: Vec<String> = default_agent_programs(), "Agent programs";
@@ -1184,6 +1201,7 @@ impl Config {
             sidebar,
             cluster,
             web,
+            agent_commands,
             profiles: _,
             keybindings: _,
             triggers: _,
@@ -1270,6 +1288,11 @@ impl Config {
             &mut out,
         );
         web.collect_options(&defaults.web, section("web", "Web Page"), &mut out);
+        agent_commands.collect_options(
+            &defaults.agent_commands,
+            section("agent_commands", "Agent Commands"),
+            &mut out,
+        );
         out
     }
 

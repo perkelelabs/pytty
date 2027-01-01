@@ -38,6 +38,7 @@ mod spaces;
 mod surface;
 mod tailnet;
 mod update;
+mod usb;
 
 use std::ffi::{CStr, CString, c_char};
 use std::sync::LazyLock;

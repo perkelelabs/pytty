@@ -18,7 +18,11 @@ desktop-file-validate "$data/com.perkelelabs.PyTTY.desktop"
 appstreamcli validate --no-net --explain "$data/com.perkelelabs.PyTTY.metainfo.xml"
 
 cargo build --release -p pytty-linux -p pytty-ptyd
-strip -s "$CARGO_TARGET_DIR/release/pytty-linux" "$CARGO_TARGET_DIR/release/pytty-ptyd"
+# tyttyy keeps the programs of the panes. pytty-ptyd stays for those that an older pytty started
+# in it: they move to tyttyy at the next launch.
+install -m 755 "$(scripts/tyttyy.sh)" "$CARGO_TARGET_DIR/release/tyttyy"
+strip -s "$CARGO_TARGET_DIR/release/pytty-linux" "$CARGO_TARGET_DIR/release/pytty-ptyd" \
+    "$CARGO_TARGET_DIR/release/tyttyy"
 # /usr/share/pytty/build-info: a running pytty reads it to find a newer installed build.
 scripts/build-info.sh "$CARGO_TARGET_DIR/release/pytty-linux" "$CARGO_TARGET_DIR/release/build-info"
 # The web page of `scripts/linux.sh web`.
@@ -26,7 +30,13 @@ rm -rf "$CARGO_TARGET_DIR/release/web"
 cp -r build/web "$CARGO_TARGET_DIR/release/web"
 
 case "$kind" in
-    rpm) cargo generate-rpm -p apps/linux -o "$out/" ;;
-    deb) cargo deb -p pytty-linux --no-build --no-strip -o "$out/" ;;
+    rpm)
+        rm -f "$out"/pytty-*.rpm
+        cargo generate-rpm -p apps/linux -o "$out/"
+        ;;
+    deb)
+        rm -f "$out"/pytty_*.deb
+        cargo deb -p pytty-linux --no-build --no-strip -o "$out/"
+        ;;
     *) echo "usage: package.sh rpm|deb" >&2; exit 2 ;;
 esac

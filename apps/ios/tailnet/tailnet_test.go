@@ -80,6 +80,23 @@ func TestALongSleepEndsTheConnections(t *testing.T) {
 	})
 }
 
+func TestAConnectionAfterTheSleepStays(t *testing.T) {
+	old, _ := bridged(t)
+	ends := openEnds()
+	local, far := bridged(t)
+	for _, end := range ends {
+		end()
+	}
+	if n, err := old.Read(make([]byte, 1)); n != 0 || err != io.EOF {
+		t.Fatalf("old: %d, %v", n, err)
+	}
+	go far.Write([]byte("x"))
+	if _, err := io.ReadFull(local, make([]byte, 1)); err != nil {
+		t.Fatal(err)
+	}
+	endConns()
+}
+
 func TestADeviceThatIsTakenOffTheListLosesItsConnection(t *testing.T) {
 	near, far := net.Pipe()
 	var permitted atomic.Bool

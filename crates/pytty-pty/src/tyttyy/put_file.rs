@@ -46,6 +46,15 @@ fi
 printf '\n%s\n' "$d/$1"
 "#;
 
+/// Runs `"$@"` and writes its output and its exit status, each with a NUL behind it. A program of the
+/// user can be in a folder that only the login shell knows.
+const RUN: &str = r#"
+stty raw -echo 2>/dev/null
+PATH="$HOME/.local/bin:$PATH:/usr/local/bin:/opt/homebrew/bin"
+out=$("$@" 2>&1 </dev/null)
+printf '%s\000%s\000' "$out" "$?"
+"#;
+
 /// What the session wrote and nobody took yet.
 struct Answers<'a> {
     bridge: &'a SessionBridge,
@@ -67,14 +76,14 @@ impl Answers<'_> {
                 loop {
                     match st.chunks.pop_front()? {
                         super::StreamItem::Data(data) => break Some(data),
-                        super::StreamItem::Resize(_) => continue,
+                        super::StreamItem::Resize(_) | super::StreamItem::Status(_) => continue,
                     }
                 }
             });
             if let Some(chunk) = chunk {
                 self.unread.extend(chunk);
             } else if st.eof {
-                return Err(io::Error::other("the machine could not save the file"));
+                return Err(io::Error::other("the command on the machine ended early"));
             } else if self.bridge.cv.wait_until(&mut st, deadline).timed_out() {
                 return Err(io::ErrorKind::TimedOut.into());
             }
@@ -144,6 +153,35 @@ impl TyttyyConnection {
             });
         self.end_receiver(&id, &pty);
         path
+    }
+
+    /// Runs a short command without input on this machine and returns its exit status with its
+    /// output and its errors. 127: the machine has no such program. This function waits for the
+    /// command: do not call it on the UI thread.
+    pub fn run(self: &Arc<Self>, command: &[&str]) -> io::Result<(i32, String)> {
+        // The name of the receiver keeps the session out of the lists of all pyttys.
+        let command: Vec<String> = (["/bin/sh", "-c", RUN, super::RECEIVER].iter())
+            .chain(command)
+            .map(|&word| word.to_owned())
+            .collect();
+        let (id, pty) =
+            self.spawn_and_attach(None, &command, None, &[], PtySize::default(), &[])?;
+        let bridge = (self.sessions.lock().get(&id)).and_then(std::sync::Weak::upgrade);
+        let answer = bridge
+            .ok_or_else(|| io::ErrorKind::NotConnected.into())
+            .and_then(|bridge| {
+                let mut answers = Answers {
+                    bridge: &bridge,
+                    unread: Vec::new(),
+                };
+                let output = answers.until(0)?;
+                let status = answers.until(0)?;
+                let status = String::from_utf8_lossy(&status).parse();
+                let output = String::from_utf8_lossy(&output).into_owned();
+                Ok((status.map_err(io::Error::other)?, output))
+            });
+        self.end_receiver(&id, &pty);
+        answer
     }
 
     /// The session must not stay in the list of the machine. The server keeps one that has a

@@ -873,8 +873,8 @@ fn a_report_sets_the_state_of_its_pane() {
             std::thread::sleep(Duration::from_millis(20));
         }
 
-        // A result in the pane in view is seen at once.
+        // A result in the pane in view stays until the user acts.
         c.call(report(ReportState::Done, Some("codex"))).unwrap();
-        assert_eq!(listed(&mut c).agent, None);
+        assert_eq!(listed(&mut c).agent_state.as_deref(), Some("done"));
     });
 }

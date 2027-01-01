@@ -244,7 +244,6 @@ impl Workspace {
         self.windows.push(window);
         self.drop_hidden();
         self.push(WorkspaceEvent::WindowOpened(id));
-        self.set_window_focused(id, true);
         match pane {
             Some((pane, machine)) => {
                 let space = self.space_of_machine(id, machine.as_deref());
@@ -266,6 +265,12 @@ impl Workspace {
                 self.push(WorkspaceEvent::LayoutChanged(id));
             }
         }
+        // After the new tab has the focus, and as a window that has the focus already: a window
+        // that opens in the background ends no result.
+        if let Some(w) = self.window_mut(id) {
+            w.focused = true;
+        }
+        self.window_focus_changed(id, true);
         Some(Ok(id))
     }
 

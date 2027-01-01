@@ -31,7 +31,7 @@ int tailnet_dial(const char *address, int timeout_ms, char **error);
 /// An error goes to the status.
 void tailnet_listen(uint16_t port, tailnet_allowed_fn allowed, tailnet_accept_fn accept);
 /// The app is in the foreground again: iOS can have ended the sockets while it slept. After a long
-/// sleep it also ends all connections, so that their owners make new ones.
+/// sleep it then also ends the connections that it had, so that their owners make new ones.
 void tailnet_wake(int slept_long);
 /// The network changed; `interface` is the one that has it now ("en0"). iOS does not tell the library.
 void tailnet_network(const char *interface);

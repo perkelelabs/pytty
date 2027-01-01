@@ -374,9 +374,6 @@ impl Workspace {
         closed.pane.window = window;
         for event in closed.pane.session.poll_events() {
             match event {
-                Event::StatusChanged(status) => {
-                    closed.pane.attention = status.group();
-                }
                 Event::Semantic(_) => closed.prompt = true,
                 Event::CwdChanged(cwd) if cwd.is_local() => {
                     closed.pane.cwd = Some(cwd.path);
@@ -387,6 +384,8 @@ impl Workspace {
                 _ => {}
             }
         }
+        closed.pane.done_in_focus = false;
+        closed.pane.attention = closed.pane.session.status().group();
         self.panes.insert(pane, closed.pane);
         self.agent_watcher_dirty = true;
         if closed.prompt {

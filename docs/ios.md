@@ -40,7 +40,9 @@ on a keyboard) finds an open tab of any machine by its title, space, machine or 
 *Undo Close*: it is the [command palette](core-api.md#command-palette) of the core. *New Agent* runs the
 command from the settings in a new tab. With *Close Keyboard After Return* in the settings, a Return without
 Control or Option closes the keyboard of iOS. A finger that pulls the row of keys, the message bar or the text above them
-down closes the keyboard too.
+down closes the keyboard too, also with a quick flick on the row. Without a keyboard, a finger that pulls up from the lower
+edge of the terminal or from the message bar opens it. iOS gives an app no touches on its own keys.
+A new terminal shows at once, before its machine answers, and what the user types meanwhile goes to it.
 
 Each space lists its tabs. A tap on the row of a space shows or hides them, and only a tap on a tab goes to a terminal. A tab with an agent has the state of the agent, what it works on, and below that the number and
 the name of the tab. With the order *Priority* (the button with the arrows, on without a choice) the tabs with an agent
@@ -97,8 +99,8 @@ settings is the name of the device.
   loopback, sends each connection through `tyttyy` to the machine, and shows the page in the app: behind Safari, iOS would
   stop the app and the port with it. *Open in Safari* is in the page for the rest.
 - When the network changes (Wi-Fi, mobile), the app tells the library, which iOS does not do. The connections stay.
-- iOS ends the sockets of an app that sleeps. After more than a minute the app ends all connections when it wakes, and the
-  core connects again.
+- iOS ends the sockets of an app that sleeps. After more than 15 s the app ends the connections that it had when it
+  wakes, after it made new sockets, and the core connects again.
 
 The app and the Tailscale in the Linux (below) are two devices.
 
@@ -157,6 +159,8 @@ stays for the session (its machine and its id in `tyttyy`).
 
 - `ReadView` lies over the `TerminalView`, beside it and not in it, so that the pages, the size of the session and the focus stay the same. In it are
   the page `read.html` of `apps/web/page` and a native composer bar with attach, paste, the message field, send, and a hide-keyboard button while the keyboard is open. Terminal mode keeps its own `KeyBar` with terminal keys only.
+- The attach button also has the commands of the agent, from `[agent_commands]` in the config of the phone. "Edit Commands…"
+  changes them; the list of the web page of a computer is another one. The page sends one back to the app only when the agent asks nothing: the Enter would be the answer.
 - `PageFiles` gives the page only the files of the app (`pytty-page:`). The page has no network and no navigation: its links
   and paths go to the app as messages. A link then opens as one of the terminal does.
 - The terminal of the user and those next to it have a live reader (`pytty_app_read_open`), so that a swipe shows a
@@ -165,7 +169,8 @@ stays for the session (its machine and its id in `tyttyy`).
 - *Reply* in the menu of a selected text puts the text into the message as a quote (`>`).
 - When it is not certain which conversation the terminal has, the terminal shows. The button then tells why. The conversation
   comes by itself when it is certain.
-- The keyboard opens with a tap on the field, not with the page. Paste, photos and files go into the field.
+- The keyboard opens with the conversation. After the user closed it, it stays closed in the other tabs too, until a tap on the
+  field or on the button with the speech bubble. Paste, photos and files go into the field.
 - A swipe to the side on the text turns the page. A table or code that is wider than the screen goes to the side itself.
 
 ### Talk

@@ -594,8 +594,8 @@ STEPS
     || fail "seen: background done did not show ✓ bold: $(cat "$tmp/sr-done-bg.txt")"
   grep -q 'Idle | current | .* | sym:○' "$tmp/sr-done-seen.txt" && ! grep -q 'sym:✓' "$tmp/sr-done-seen.txt" \
     || fail "seen: bringing done pane into view did not turn it to ○: $(cat "$tmp/sr-done-seen.txt")"
-  grep -q 'Idle | current | .* | sym:○' "$tmp/sr-done-inview.txt" && ! grep -q 'sym:✓' "$tmp/sr-done-inview.txt" \
-    || fail "seen: done while in view showed ✓ instead of ○: $(cat "$tmp/sr-done-inview.txt")"
+  grep -q 'Finished | current | .* | sym:✓ | bold' "$tmp/sr-done-inview.txt" \
+    || fail "seen: done while in view did not stay ✓ bold: $(cat "$tmp/sr-done-inview.txt")"
   grep -q 'Failed | .* | sym:! | bold' "$tmp/sr-err-bg.txt" \
     || fail "seen: background error did not show ! bold: $(cat "$tmp/sr-err-bg.txt")"
   grep -q 'Failed | current | .* | sym:! | bold' "$tmp/sr-err-inview.txt" \

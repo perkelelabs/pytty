@@ -210,7 +210,7 @@ On Linux the desktop limits some options; the settings window says so on each ro
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `copy_on_select` | bool | `false` | Copy selected text as soon as it is selected (Linux always fills the primary selection too). |
+| `copy_on_select` | bool | `true` | Copy selected text as soon as it is selected (Linux always fills the primary selection too). |
 | `confirm_paste` | bool | `true` | Ask before a multi-line paste that the program would run at once. zsh, fish and most editors take a paste as text, so pytty does not ask there. |
 | `osc52_read` | `ask`, `deny`, `allow` | `"ask"` | Programs reading the clipboard through OSC 52. |
 | `osc52_write` | bool | `true` | Let programs write the clipboard through OSC 52 (e.g. copying in remote vim or tmux). |
@@ -351,7 +351,7 @@ on_exit = "shell"
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `enabled` | bool | `true` | Load pytty's integration into zsh, bash 4.4+, fish, nushell and PowerShell automatically (nothing to install). |
+| `enabled` | bool | `true` | Load pytty's integration into zsh, bash 4.4+, fish, nushell and PowerShell automatically (nothing to install). On other machines: zsh and bash. |
 | `features` | list of strings | `["marks", "cwd", "host", "title"]` | What shells report: `marks` (prompts and commands), `cwd` (directory), `host` (user@host), `title`. |
 
 ## `[images]` Images
@@ -374,7 +374,7 @@ on_exit = "shell"
 | `show` | `auto`, `always` | `"auto"` | When a window shows its sidebar by default. `auto`: with two or more spaces; `always`: also with one space. Show Sidebar (`toggle_sidebar`) overrides one window, until this setting changes. |
 | `width` | integer, 140 to 960 | `200` | Default width of the sidebar in logical pixels (points on macOS), 140 to 960. Dragging the edge changes one window, until this setting changes. |
 | `agents_scope` | `space`, `all`, `window` | `"space"` | The agent panes of the `space` on screen, of `all` windows, or of the `window`. Next Agent and Previous Agent follow it. First Agent by Priority looks in all windows with `space` too. |
-| `agents_sort` | `spaces`, `priority` | `"spaces"` | `spaces` (Grouped): the order of the windows, spaces and tabs, with a heading row for each space. `priority` (Priority): needs you, failed, finished (in each of these the newest first), working, idle, unknown. Sort Agents by Priority (`toggle_agents_sort`) changes the order of one window, until this setting changes. |
+| `agents_sort` | `spaces`, `priority` | `"spaces"` | `spaces` (Grouped): the order of the windows, spaces and tabs, with a heading row for each space. `priority` (Priority): needs you, failed, finished, working, idle, unknown, and in each of these the newest work first (to look at a result does not count). Sort Agents by Priority (`toggle_agents_sort`) changes the order of one window, until this setting changes. |
 | `agent_programs` | list of strings | `["claude", "codex", "agy", "antigravity", "pi", "opencode"]` | Foreground program names that make a pane an agent pane. A pane whose program reports its state (OSC 7501) or a status (OSC 21337) is an agent pane also without its name here. Names match exactly (on Windows, case and a final `.exe` are optional), and on macOS the name of the file that runs or the name that started the program (the `claude` of the installer runs a file `2.1.345`; the Homebrew cask of `agy` runs `antigravity`). Linux keeps only the first 15 characters of a program name, so a longer name never matches there. Empty: only the reports make agent panes. |
 | `navigation_follows` | bool | `false` | In navigation mode (`navigate_sidebar`), show each space and agent pane while the selection moves; Esc goes back to the pane where the mode started. Off: the window changes only at Enter. An agent pane of another window shows only at Enter. |
 
@@ -395,6 +395,14 @@ on_exit = "shell"
 | `port` | integer, 1 to 65535 | `9090` | The port of the web page. |
 | `link_ports` | string | `""` | Ports for links to servers on this computer and on the other machines, such as `9001-9008`: a link to `http://127.0.0.1:3000` in a terminal then opens in the browser through one of them. `tailscale serve` must bring out each one with the same number. Empty: such links do not open. |
 | `agent` | string | `""` | The command of the New Agent button of the page, such as `claude`. It runs in your shell on the machine that the page shows. Empty: no button. |
+
+## `[agent_commands]` Agent Commands
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `claude` | list of strings | `["/clear", "/resume", "/model", "/remote-control"]` | The commands behind the `/` button of a conversation with Claude Code, in the order of the menu. An entry can be any text, also a message; a tap sends it at once. Empty: only the way to edit them. |
+| `codex` | list of strings | `["/clear", "/resume", "/model", "/status"]` | The same for Codex. |
+| `antigravity` | list of strings | `["/clear", "/resume", "/model", "/usage"]` | The same for Antigravity. |
 
 ## Commands
 
@@ -477,7 +485,7 @@ dark_theme = "nord"                # instead of theme.dark
 light_theme = "nord-light"         # instead of theme.light
 colors = { background = "#101820" } # over all other colours
 font_family = "Iosevka"
-font_size = 14.0                    # scaled by window zoom
+font_size = 14.0                    # scaled by the zoom of the pane
 badge = "WORK"                      # large translucent label in the pane
 timestamps = true                   # instead of terminal.timestamps
 when = [{ host = "*.corp.example.com" }, { cwd = "~/work/**", command = "*vim" }]

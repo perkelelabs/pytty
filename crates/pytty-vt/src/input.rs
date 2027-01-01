@@ -55,6 +55,7 @@ impl KeyCode {
                 | Self::MetaRight
                 | Self::CapsLock
                 | Self::NumLock
+                | Self::Fn
         )
     }
 }

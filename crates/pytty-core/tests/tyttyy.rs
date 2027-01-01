@@ -723,6 +723,62 @@ fn bidirectional_live_migration_ptyd_to_tyttyy_and_back() {
     assert!(sess_back.send_typed_bytes(b"exit\n"));
 }
 
+/// The first launch with `tyttyy` moves the programs of `pytty-ptyd` to it. The launch after
+/// that knows only what `tyttyy` has.
+#[test]
+fn title_directory_modes_and_screen_outlive_the_launch_after_a_migration() {
+    let Ok(_bin) = find_tyttyy_bin() else {
+        eprintln!("skipping: tyttyy binary not present");
+        return;
+    };
+    let Some(ptyd_bin) = Workspace::find_process_daemon() else {
+        eprintln!("skipping: pytty-ptyd binary not present");
+        return;
+    };
+    let state = TempState::new("mig-relaunch");
+    let ptyd_dir = state.dir.join("ptyd");
+    std::fs::create_dir_all(&ptyd_dir).unwrap();
+    // SAFETY: `TempState` holds the lock of the tests that use the environment.
+    unsafe { std::env::set_var("XDG_STATE_HOME", &state.dir) };
+
+    let mut cfg = Config::default();
+    cfg.restore.enabled = true;
+    cfg.restore.processes = true;
+
+    // A full-screen program that sets its title, directory and modes one time.
+    let script = r#"trap 'printf "\033[H\033[2JREPAINTED"' WINCH
+        printf '\033]2;My title\007\033]7;file:///usr/share\007\033[?1049h\033[?2004hFIRST'
+        while :; do sleep 0.1; done"#;
+    let (mut ws, _) = Workspace::new(cfg.clone(), Arc::new(|_: Notify| {}));
+    ws.enable_process_daemon_in(ptyd_bin.clone(), ptyd_dir.clone());
+    let spawn = SpawnOptions {
+        command: Some(vec!["/bin/bash".into(), "-c".into(), script.into()]),
+        ..SpawnOptions::default()
+    };
+    let win = ws.open_window_with(None, &spawn).unwrap();
+    let pane = ws.focused_pane(win).unwrap();
+    wait_for_text(ws.session(pane).unwrap(), "FIRST", Duration::from_secs(5));
+    ws.save_on_quit().unwrap();
+    drop(ws);
+
+    for launch in ["migration", "launch after it"] {
+        let (mut ws, _) = Workspace::new(cfg.clone(), Arc::new(|_: Notify| {}));
+        ws.enable_process_daemon_in(ptyd_bin.clone(), ptyd_dir.clone());
+        ws.enable_local_tyttyy();
+        let opened = ws.restore_on_launch().unwrap();
+        let pane = ws.focused_pane(opened[0]).unwrap();
+        let session = ws.session(pane).unwrap();
+        assert!(session.tyttyy_running_identity().is_some(), "{launch}");
+        wait_for_text(session, "REPAINTED", Duration::from_secs(5));
+        assert_eq!(session.title(), "My title", "{launch}");
+        let cwd = session.cwd().map(|cwd| cwd.path);
+        assert_eq!(cwd, Some(PathBuf::from("/usr/share")), "{launch}");
+        assert!(ws.diagnostics(false).panes[0].alt_screen, "{launch}");
+        ws.save_on_quit().unwrap();
+    }
+    unsafe { std::env::remove_var("XDG_STATE_HOME") };
+}
+
 #[test]
 fn tyttyy_exposes_pids_and_preserves_restore_override() {
     let Ok(bin) = find_tyttyy_bin() else {
@@ -1428,6 +1484,82 @@ fn a_remote_pane_continues_after_a_lost_network_with_what_was_typed() {
     assert!(session.send_typed_bytes(b"after\r"));
     let text = wait_for_text(session, "after", Duration::from_secs(5));
     assert!(text.contains("before"), "{text}");
+}
+
+/// Two devices show the same session. A result that the user sees on one of them ends on the
+/// other one too: at once, and when the other one had no network at that moment.
+#[test]
+fn a_result_seen_on_one_device_ends_on_the_other() {
+    let Ok(bin) = find_tyttyy_bin() else {
+        eprintln!("skipping: tyttyy binary not present");
+        return;
+    };
+    let state = TempState::new("devices");
+    let network = Network::new(&state);
+    network.connect();
+    let (mut far, _) = Workspace::new(network.config(&bin), Arc::new(|_: Notify| {}));
+    // Each line that comes in is a new result.
+    let script = "stty -echo; echo ready
+        while read -r line; do printf '\\033]7501;state=done:app=claude\\007%s\\n' \"$line\"; done";
+    let options = SpawnOptions {
+        host: Some("far".into()),
+        command: Some(vec!["/bin/sh".into(), "-c".into(), script.into()]),
+        ..SpawnOptions::default()
+    };
+    let win = far.open_window_with(None, &options).unwrap();
+    let far = far.session(far.focused_pane(win).unwrap()).unwrap();
+    wait_for_text(far, "ready", Duration::from_secs(5));
+    let (_, id) = far.tyttyy_identity().unwrap();
+
+    let conn = TyttyyConnection::connect("local", vec![bin, "serve".into()]).unwrap();
+    let config = SessionConfig {
+        size: GridSize::new(80, 24),
+        tyttyy: Some(conn),
+        tyttyy_session: Some(id),
+        ..SessionConfig::default()
+    };
+    let near = Session::spawn(config, Arc::new(|| {})).unwrap();
+    wait_for_text(&near, "ready", Duration::from_secs(5));
+
+    let wait_for_done = |session: &Session, want: bool, step: &str| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let records = session.status().records;
+            if records.iter().any(|r| r.state == ProgramState::Done) == want {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{step}: want {want}, got {records:?}"
+            );
+            thread::sleep(Duration::from_millis(25));
+        }
+    };
+    near.write(b"one\n");
+    wait_for_done(&near, true, "new here");
+    wait_for_done(far, true, "new there");
+    // The key is no full line: the program does not answer it.
+    assert!(near.send_typed_bytes(b"t"));
+    wait_for_done(&near, false, "seen here");
+    wait_for_done(far, false, "seen there");
+
+    near.write(b"wo\n");
+    wait_for_done(&near, true, "second here");
+    wait_for_done(far, true, "second there");
+    network.lose();
+    thread::sleep(Duration::from_millis(300));
+    assert!(near.send_typed_bytes(b"t"));
+    wait_for_done(&near, false, "seen while away");
+    wait_for_done(far, true, "away");
+    network.connect();
+    wait_for_done(far, false, "back");
+
+    // A new result comes to both.
+    near.write(b"hree\n");
+    wait_for_done(&near, true, "third here");
+    wait_for_done(far, true, "third there");
+    thread::sleep(Duration::from_millis(300));
+    wait_for_done(far, true, "third stays");
 }
 
 #[test]

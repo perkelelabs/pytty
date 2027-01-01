@@ -12,15 +12,28 @@ set -euo pipefail
 flatpak install -y --noninteractive --reinstall --bundle /src/build/linux/packages/pytty.flatpak >/dev/null
 # The build-info of the deployment names the version of the app. A running pytty reads it
 # on the host through the link `active`, because the sandbox sees only its own deployment.
-info=$(flatpak info --show-location com.perkelelabs.PyTTY)/../active/files/share/pytty/build-info
+deploy=$(flatpak info --show-location com.perkelelabs.PyTTY)
+info=$deploy/../active/files/share/pytty/build-info
 cat "$info"
 grep -qx "version = \"$(flatpak run com.perkelelabs.PyTTY --version 2>/dev/null | cut -d' ' -f2)\"" "$info" \
     || { echo "flatpak: $info does not name the version of pytty" >&2; exit 1; }
+# The bundled tyttyy runs on the host and must be statically linked with musl (no host libc).
+bundled_tyttyy=$deploy/files/libexec/tyttyy
+test -x "$bundled_tyttyy" || { echo "flatpak: missing bundled $bundled_tyttyy" >&2; exit 1; }
+if ldd "$bundled_tyttyy" 2>&1 | grep -q '=>'; then
+    echo "flatpak: $bundled_tyttyy is not statically linked:" >&2
+    ldd "$bundled_tyttyy" >&2 || true
+    exit 1
+fi
 export PYTTY_FLATPAK=1
 # One session bus for all launches, as in a desktop session: its Flatpak session helper runs
-# what the app starts on the host (the host agent, the pty daemon) and outlives each launch.
+# what the app starts on the host (the host agent, tyttyy) and outlives each launch.
 PYTTY_SHELL_BUS=$(dbus-daemon --session --fork --print-address)
 export PYTTY_SHELL_BUS
+# `pytty doctor` inside the sandbox reports the bundled host tyttyy path and protocol.
+doctor_out=$(DBUS_SESSION_BUS_ADDRESS="$PYTTY_SHELL_BUS" flatpak run com.perkelelabs.PyTTY doctor 2>/dev/null || true)
+grep -q "^ok   tyttyy .*$bundled_tyttyy, version " <<< "$doctor_out" \
+    || { echo "flatpak: doctor did not report bundled tyttyy ($bundled_tyttyy):" >&2; echo "$doctor_out" >&2; exit 1; }
 export PYTTY_DEBUG_SCRIPT=$'type test -e /.flatpak-info && echo "shell in the SANDBOX" || echo "shell on the HOST: $(. /etc/os-release; echo $PRETTY_NAME)"\\n\nexpect shell \nexpect-windows 1\nshot host-shell\ntype sleep 600\\n\ndo quit'
 log=build/linux/package-flatpak.log
 : >"/src/$log"
@@ -63,56 +76,65 @@ grep -q "^ShowFolders file://$link " "$link/shown" \
     || fail "Ctrl-click on a folder of the host did not call the file manager of the host"
 rm ~/.config/pytty/config.toml
 
-# Programs outlive the app (`[restore] processes`): the daemon is the host agent's --ptyd
-# mode on the host. The first launch leaves a program waiting for input and quits
-# (`keep-programs`); the daemon must still run. The second launch must show the same
-# program, which answers into a file on the host. That run ends the programs, and the
-# daemon must be gone afterwards. The daemon starts detached, so no sandbox stays after a
-# quit. (No systemd here: scopes and logout are not exercised.)
+# Programs outlive the app (`[restore] processes`) in the bundled static musl tyttyy on the
+# host. The first launch leaves a program waiting for input and quits (`keep-programs`); its
+# holder must run from the deployment's libexec/tyttyy and no pytty-host-agent --ptyd starts.
+# The sandbox of the first launch must end with the app while the holder stays alive. The
+# second launch reattaches and answers into a file on the host.
 marker=/tmp/pytty-flatpak-reattach
-rm -f "$marker"
-daemon() { pgrep -f 'pytty-host-agent --ptyd' >/dev/null; }
-export PYTTY_DEBUG_SCRIPT=$'keep-programs\ntype sh -c \'echo waiting; read word; echo "got-$word" | tee '"$marker"$'\'\\n\nexpect waiting'
+keep_holder=/tmp/pytty-flatpak-keep-holder
+rm -f "$marker" "$keep_holder"
+ptyd_running() { pgrep -f '[p]ytty-host-agent --ptyd' >/dev/null; }
+export PYTTY_DEBUG_SCRIPT=$'keep-programs\ntype echo $PPID > '"$keep_holder"$'; sh -c \'echo waiting; read word; echo "got-$word" | tee '"$marker"$'\'\\n\nexpect waiting'
 run package-flatpak-keep.png
-daemon || fail "no pty daemon on the host after the app quit"
-# The daemon started detached: no `flatpak-spawn` waits for it, so the sandbox of the first
-# launch ended with the app. `flatpak ps` lists an instance for some seconds after its
-# processes are gone.
-pgrep -af 'pytty-host-agent --ptyd' | grep -q -- --detach \
-    && fail "the pty daemon still has --detach: the agent did not start it again"
-pgrep -f 'flatpak-spawn.*--ptyd' >/dev/null && fail "flatpak-spawn waits for the pty daemon"
+keep_pid=$(cat "$keep_holder" 2>/dev/null || true)
+if [[ -z "$keep_pid" ]] || ! kill -0 "$keep_pid" 2>/dev/null; then
+    fail "no bundled tyttyy holder on the host after the app quit ($keep_pid)"
+fi
+[[ "$(readlink "/proc/$keep_pid/exe" 2>/dev/null || true)" == "$bundled_tyttyy" ]] \
+    || fail "holder $keep_pid runs $(readlink "/proc/$keep_pid/exe" 2>/dev/null || true), not $bundled_tyttyy"
+ptyd_running && fail "pytty-host-agent --ptyd started even though bundled tyttyy is present"
+# `flatpak ps` lists an instance for some seconds after its processes are gone.
 for _ in $(seq 100); do flatpak ps --columns=application | grep -q com.perkelelabs.PyTTY || break; sleep 0.1; done
 flatpak ps --columns=application | grep -q com.perkelelabs.PyTTY \
     && fail "the sandbox of the first launch outlived the app"
-daemon || fail "the pty daemon ended with the sandbox"
+kill -0 "$keep_pid" 2>/dev/null || fail "the bundled tyttyy holder $keep_pid ended with the sandbox"
 export PYTTY_DEBUG_SCRIPT=$'expect-windows 1\nexpect waiting\ntype again\\n\nexpect got-again'
 run package-flatpak-reattach.png
 [[ $(cat "$marker" 2>/dev/null) == got-again ]] \
     || fail "the program of the first launch did not answer in the second"
-for _ in $(seq 50); do daemon || break; sleep 0.1; done
-if daemon; then fail "the pty daemon outlived its last program"; fi
+ptyd_running && fail "pytty-host-agent --ptyd started during reattach"
 
-# Relaunch to Update (docs/linux.md "Relaunch to Update"). Bundle B is the deployment of A
-# with another version in build-info, as a new commit. The first launch keeps a program and
-# waits while B is installed: /app/.updated, then the notice with the version of B. Its
-# "Relaunch to Update" calls the Spawn of the portal and ends. The new sandbox has the
-# commit of B, shows the same program, and the daemon runs the file of B (ADR 0023). The new
-# instance has only the permissions of the app (the override), and its output goes to the
-# bus, so this bus writes to the log.
+# Relaunch to Update and deployment removal: build bundle B (v99.0.0) and bundle C (v99.0.1)
+# from deployment A, each with a modified tyttyy binary so ostree gives each commit its own
+# inode. Launch A starts a shell waiting on `read` inside A's tyttyy holder. Installing B
+# triggers Relaunch to Update: the new sandbox runs commit B, tyttyy serve runs from B, and
+# A's holder keeps its PID and shell. Then installing C causes Flatpak to remove deployment A
+# from disk while A's holder is still running; launch C must still reattach and interact with
+# that running shell, and no deployment may remain in .removed.
 app=com.perkelelabs.PyTTY
 commit_a=$(flatpak info --show-commit $app)
+deploy_a=$(flatpak info --show-location $app)
 b=/tmp/pytty-b
-rm -rf "$b" /tmp/pytty-b-repo
-cp -a "$(flatpak info --show-location $app)" "$b"
+c=/tmp/pytty-c
+rm -rf "$b" /tmp/pytty-b-repo "$c" /tmp/pytty-c-repo /tmp/pytty-b.flatpak /tmp/pytty-c.flatpak
+cp -a "$deploy_a" "$b"
 sed -i 's/^version = .*/version = "99.0.0"/' "$b/files/share/pytty/build-info"
-# ostree keeps a file of the same content as one file (one inode): one more byte at the end
-# makes the agent of B another file, so the daemon must replace itself with it.
-printf '\0' >> "$b/files/libexec/pytty-host-agent"
+printf '\0' >> "$b/files/libexec/tyttyy"
 flatpak build-export /tmp/pytty-b-repo "$b" stable >/dev/null
 flatpak build-bundle /tmp/pytty-b-repo /tmp/pytty-b.flatpak $app stable
+cp -a "$deploy_a" "$c"
+sed -i 's/^version = .*/version = "99.0.1"/' "$c/files/share/pytty/build-info"
+printf '\0\0' >> "$c/files/libexec/tyttyy"
+flatpak build-export /tmp/pytty-c-repo "$c" stable >/dev/null
+flatpak build-bundle /tmp/pytty-c-repo /tmp/pytty-c.flatpak $app stable
+
 dir=/src/build/linux/flatpak-restart
 rm -rf "$dir"
 mkdir -p "$dir"
+after_prune=/tmp/pytty-flatpak-after-prune
+restart_holder=/tmp/pytty-flatpak-restart-holder
+rm -f "$after_prune" "$restart_holder"
 flatpak override --filesystem=/src/build/linux --env=PYTTY_LOG=info $app
 PYTTY_SHELL_BUS=unix:path=$(mktemp -u /tmp/pytty-bus.XXXXXX)
 dbus-daemon --session --nofork --address="$PYTTY_SHELL_BUS" 2>>"/src/$log" &
@@ -121,10 +143,9 @@ for _ in $(seq 50); do [[ -S ${PYTTY_SHELL_BUS#unix:path=} ]] && break; sleep 0.
 host() { echo "exec flatpak-spawn --host sh -c '$1' > $dir/$2"; }
 PYTTY_DEBUG_SCRIPT=$(cat <<STEPS
 keep-programs
-type clear; echo "marker-\$((40+2))"; sleep 600\\n
+type clear; echo \$PPID > $restart_holder; sh -c 'echo "marker-\$((40+2))"; read word; echo "after-prune-\$word" | tee $after_prune'\\n
 expect marker-42
-$(host 'pgrep -f "^sleep 600"' sleep-before)
-$(host 'pgrep -f "[p]ytty-host-agent --ptyd"' daemon-before)
+$(host "h=\$(cat $restart_holder); echo \"\$h \$(readlink /proc/\$h/exe)\"" holder-before)
 exec touch $dir/ready
 exec while [ ! -e $dir/installed ]; do sleep 0.2; done
 exec test -e /app/.updated && echo "package-flatpak-restart-check updated: ok" >&2 || echo "package-flatpak-restart-check updated: FAIL" >&2
@@ -132,12 +153,14 @@ check-update
 notice shown New version v99.0.0 is installed.
 notice-click Relaunch to Update
 restarted
+keep-programs
 expect-windows 1
 check-text marker marker-42
 notice no-notice hidden
 exec sed -n "s/^app-commit=//p" /.flatpak-info > $dir/commit
-$(host 'pgrep -f "^sleep 600"' sleep-after)
-$(host 'd=$(pgrep -f "[p]ytty-host-agent --ptyd"); echo "$d $(readlink /proc/$d/exe)"' daemon)
+$(host "h=\$(cat $restart_holder); kill -0 \"\$h\" && echo \"\$h\"" holder-after)
+$(host 'for p in $(pgrep -f "/libexec/[t]yttyy serve"); do echo "$p $(readlink /proc/$p/exe)"; done' serve-after)
+$(host 'pgrep -f "[p]ytty-host-agent --ptyd" || true' ptyd-after)
 STEPS
 )
 export PYTTY_DEBUG_SCRIPT
@@ -148,9 +171,6 @@ export PYTTY_DEBUG_SCRIPT
 ) &
 run package-flatpak-restart.png
 commit_b=$(flatpak info --show-commit $app)
-kill "$bus"
-flatpak override --reset $app
-pkill -f 'sleep 600' || true
 grep -a -- '-check ' "/src/$log" | grep -a package-flatpak-restart
 grep -aq -- '-check .*: FAIL' "/src/$log" && fail "a check of Relaunch to Update failed"
 grep -aq -- 'package-flatpak-restart-restarted-check marker: ok' "/src/$log" \
@@ -158,12 +178,38 @@ grep -aq -- 'package-flatpak-restart-restarted-check marker: ok' "/src/$log" \
 [[ $commit_b != "$commit_a" ]] || fail "bundle B did not install a new commit"
 [[ $(cat "$dir/commit") == "$commit_b" ]] \
     || fail "the new instance runs commit $(cat "$dir/commit"), not $commit_b of B"
-grep -q "^$(cat "$dir/daemon-before") .*/$commit_b/" "$dir/daemon" \
-    || fail "the daemon (pid $(cat "$dir/daemon-before")) does not run the file of B: $(cat "$dir/daemon")"
-[[ -s $dir/sleep-before && $(cat "$dir/sleep-before") == $(cat "$dir/sleep-after") ]] \
-    || fail "the program did not stay: $(cat "$dir/sleep-before") / $(cat "$dir/sleep-after")"
-# One more install removes the deployment of A, which no instance uses now.
+grep -q " $deploy_a/files/libexec/tyttyy$" "$dir/holder-before" \
+    || fail "the holder did not start from deployment A ($deploy_a): $(cat "$dir/holder-before")"
+holder_pid=$(awk '{print $1}' "$dir/holder-before")
+[[ -n "$holder_pid" && "$holder_pid" == "$(cat "$dir/holder-after")" ]] \
+    || fail "the tyttyy holder did not stay: $(cat "$dir/holder-before") / $(cat "$dir/holder-after")"
+grep -q "/$commit_b/files/libexec/tyttyy$" "$dir/serve-after" \
+    || fail "tyttyy serve does not run commit B ($commit_b): $(cat "$dir/serve-after")"
+[[ ! -s $dir/ptyd-after ]] || fail "pytty-host-agent --ptyd started during Relaunch to Update"
+
+# Wait for B's sandbox to exit, then install bundle C so Flatpak removes deployment A (and
+# its .removed copy) from disk while A's tyttyy holder is still running.
+for _ in $(seq 100); do flatpak ps --columns=application | grep -q com.perkelelabs.PyTTY || break; sleep 0.1; done
+flatpak install -y --noninteractive --bundle /tmp/pytty-c.flatpak >>"/src/$log" 2>&1
+[[ ! -e "$deploy_a" ]] || fail "deployment A ($deploy_a) was not removed after installing bundle C"
+removed=$(find /var/lib/flatpak -maxdepth 7 -path '*/.removed/*' -prune -print)
+[[ -z $removed ]] || fail "deployments stay in .removed while holder runs: $removed"
+kill -0 "$holder_pid" 2>/dev/null || fail "tyttyy holder $holder_pid died when deployment A was removed"
+exe_after_prune=$(readlink "/proc/$holder_pid/exe" 2>/dev/null || true)
+[[ "$exe_after_prune" == *" (deleted)" ]] \
+    || fail "expected holder $holder_pid exe to be deleted after deployment removal, got: $exe_after_prune"
+
+# Launch C: reattach to A's surviving holder, feed it input, and verify it responds after A's
+# deployment is gone from disk.
+export PYTTY_DEBUG_SCRIPT=$'expect-windows 1\nexpect marker-42\ntype survived\\n\nexpect after-prune-survived'
+run package-flatpak-after-prune.png
+[[ $(cat "$after_prune" 2>/dev/null) == after-prune-survived ]] \
+    || fail "the holder from removed deployment A did not answer in deployment C"
+
+kill "$bus"
+flatpak override --reset $app
+# Reinstall the built bundle and verify no deployments stay in .removed.
 flatpak install -y --noninteractive --bundle /src/build/linux/packages/pytty.flatpak >>"/src/$log" 2>&1
 removed=$(find /var/lib/flatpak -maxdepth 7 -path '*/.removed/*' -prune -print)
 [[ -z $removed ]] || fail "deployments stay in .removed: $removed"
-echo "Flatpak install test passed (programs outlive the app, Relaunch to Update), log: $log"
+echo "Flatpak install test passed (bundled static musl tyttyy, Relaunch to Update, holder survives deployment removal), log: $log"
