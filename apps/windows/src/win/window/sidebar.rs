@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use pytty_core::{
     AgentPaneState, AgentsListRow, AgentsSort, MachineLink, MachineRow, MouseButton, PaneId,
-    STATE_CONTRAST, SidebarLook, SpaceId, TabId, Unavailable,
+    STATE_CONTRAST, SidebarItem, SidebarLook, SidebarNavigation, SpaceId, TabId, Unavailable,
 };
 use windows::Win32::Foundation::POINT;
 use windows::Win32::Graphics::Direct2D::ID2D1DeviceContext;
@@ -125,6 +125,8 @@ pub(super) struct Sidebar {
     drag: Option<Drag>,
     /// The space row under a dragged tab.
     tab_drop: Option<usize>,
+    /// Active keyboard navigation selection (`Workspace::sidebar_navigation`).
+    navigation: Option<SidebarNavigation>,
     fonts: Option<SidebarFonts>,
     dwrite: Option<IDWriteFactory>,
 }
@@ -249,6 +251,9 @@ impl Sidebar {
                 selected: row.active,
                 hovered: !dragging && self.hover == SidebarHit::Machine(i),
                 target: false,
+                nav_focus: self
+                    .navigation
+                    .is_some_and(|n| matches!(n.item, SidebarItem::Machine(_)) && n.row == i),
                 symbol: symbol(row.state, row.active),
                 number: None,
                 name: &row.name,
@@ -270,6 +275,9 @@ impl Sidebar {
                     selected: row.active,
                     hovered: !dragging && self.hover == SidebarHit::Space(i),
                     target: target == Some(i),
+                    nav_focus: self
+                        .navigation
+                        .is_some_and(|n| n.item == SidebarItem::Space(row.id)),
                     symbol: symbol(row.state, row.active || target == Some(i)),
                     number: Some(row.number),
                     name: &row.name,
@@ -291,6 +299,10 @@ impl Sidebar {
                 bold: row.state.is_some_and(AgentPaneState::needs_attention),
                 selected: row.focused,
                 hovered: !dragging && row.pane.is_some() && self.hover == SidebarHit::Agent(i),
+                nav_focus: self.navigation.is_some_and(|n| {
+                    row.pane
+                        .is_some_and(|p| n.item == SidebarItem::AgentPane(p))
+                }),
                 dim: agent_drag
                     .is_some_and(|(pane, ..)| row.tab.is_some() && row.pane == Some(pane)),
             })
@@ -307,6 +319,7 @@ impl Sidebar {
                 place: row.place.moved(by),
                 selected: true,
                 hovered: false,
+                nav_focus: false,
                 dim: false,
                 ..*row
             })
@@ -459,6 +472,7 @@ impl Window {
                     ws.sidebar_width(self.core),
                     ws.machines(self.core),
                     spaces,
+                    ws.sidebar_navigation(self.core),
                 )
             })
         };
@@ -471,8 +485,9 @@ impl Window {
         let was_active = active(&bar.spaces);
         let focused = |agents: &[AgentRow]| agents.iter().find(|a| a.focused).and_then(|a| a.pane);
         let was_focused = focused(&bar.agents);
+        let was_navigation = bar.navigation;
         match read {
-            Some(((agents, sort, split), look, width, machines, spaces)) => {
+            Some(((agents, sort, split), look, width, machines, spaces, navigation)) => {
                 bar.agents = agents;
                 bar.sort = sort;
                 bar.split = split;
@@ -480,6 +495,7 @@ impl Window {
                 bar.width = width;
                 bar.machines = machines;
                 bar.spaces = spaces;
+                bar.navigation = navigation;
             }
             None => {
                 bar.look = None;
@@ -490,6 +506,7 @@ impl Window {
                 bar.pressed = SidebarHit::None;
                 bar.drag = None;
                 bar.tab_drop = None;
+                bar.navigation = None;
             }
         }
         // The dragged space or the pane of the dragged agent row closed.
@@ -522,6 +539,23 @@ impl Window {
             st.sidebar.agents_scroll = st.sidebar.layout.scroll_to_agent(index);
             st.relayout_chrome(self.kind);
         }
+        // Navigation mode: scroll the selected row into view.
+        if let Some(nav) = st.sidebar.navigation
+            && st.sidebar.navigation != was_navigation
+        {
+            match nav.item {
+                SidebarItem::Machine(_) => {
+                    st.sidebar.scroll = st.sidebar.layout.scroll_to_machine(nav.row);
+                }
+                SidebarItem::Space(_) => {
+                    st.sidebar.scroll = st.sidebar.layout.scroll_to_space(nav.row);
+                }
+                SidebarItem::AgentPane(_) => {
+                    st.sidebar.agents_scroll = st.sidebar.layout.scroll_to_agent(nav.row);
+                }
+            }
+            st.relayout_chrome(self.kind);
+        }
         let text = logs.then(|| st.sidebar.describe());
         if let Some(text) = text.filter(|text| Some(text) != text_before.as_ref()) {
             log!("{text}");
@@ -549,6 +583,7 @@ impl Window {
         if hit == SidebarHit::None {
             return false;
         }
+        self.app.ws().end_sidebar_navigation();
         if button == MouseButton::Left {
             // SAFETY: capture for our own window so a drag keeps reporting outside it.
             unsafe { SetCapture(self.hwnd()) };
