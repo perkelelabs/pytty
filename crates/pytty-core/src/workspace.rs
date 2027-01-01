@@ -273,8 +273,8 @@ pub use servers::{ServerPick, ServerRow};
 pub use sidebar_look::{STATE_CONTRAST, SidebarLook};
 pub use space_icon::ProjectIcon;
 pub use spaces::{
-    OpenedTab, SIDEBAR_SPLIT_MAX, SIDEBAR_SPLIT_MIN, SIDEBAR_WIDTH, SIDEBAR_WIDTH_MAX,
-    SIDEBAR_WIDTH_MIN, SpaceSnapshot, WindowSpaces,
+    OpenedTab, SIDEBAR_SPLIT_DEFAULT, SIDEBAR_SPLIT_MAX, SIDEBAR_SPLIT_MIN, SIDEBAR_WIDTH,
+    SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN, SpaceSnapshot, WindowSpaces,
 };
 pub use tmux::TmuxCells;
 

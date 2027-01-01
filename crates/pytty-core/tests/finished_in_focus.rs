@@ -593,7 +593,9 @@ fn a_result_that_answers_the_key_press_stays() {
 
 #[test]
 fn a_paste_ends_the_result_only_when_the_user_confirms_it() {
-    let mut h = Harness::with("read x", |config| config.clipboard.confirm_paste = true);
+    let mut h = Harness::with("while read x; do :; done", |config| {
+        config.clipboard.confirm_paste = true;
+    });
     h.finish();
     let text = "one\ntwo";
     let outcome = h.ws.paste(h.pane, text).unwrap();

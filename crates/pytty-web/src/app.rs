@@ -727,8 +727,14 @@ impl App {
                 }
             }
             "sidebar" => {
-                let width = number(message, "width") as u32;
-                ws.set_sidebar_width(view, width);
+                if message.get("width").is_some() {
+                    ws.set_sidebar_width(view, number(message, "width") as u32);
+                }
+                // Null puts the divider back to its first place.
+                if let Some(split) = message.get("split") {
+                    let share = split.as_u64().map(|share| share.min(1000) as u32);
+                    ws.set_sidebar_split(view, share);
+                }
             }
             "palette" | "activity" => {
                 let query = text(message, "query");

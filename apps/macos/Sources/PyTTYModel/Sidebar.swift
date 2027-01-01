@@ -56,13 +56,9 @@ public enum SidebarSplitLayout {
     public static let grip = 6.0
     /// Minimum number of rows each list keeps visible when room allows.
     public static let leastRows = 2
-    /// Empty space rows between the last space row and the divider when no share is saved.
-    public static let gapRows = 5
-
-    /// Height of the spaces section with no saved share: natural height plus the 5-row gap.
-    public static func defaultTop(_ top: SidebarSectionExtent) -> Double {
-        top.natural + Double(gapRows) * top.row
-    }
+    /// Default share of the spaces section in parts of 1000 when no share is saved.
+    /// Kept fixed so adding/removing spaces or switching machines does not shift the divider.
+    public static let defaultShare: UInt32 = 300
 
     /// Clamps `wanted` so both lists keep at least their `least` heights.
     public static func keepLeast(height: Double, wanted: Double,
@@ -79,7 +75,8 @@ public enum SidebarSplitLayout {
             // keeps its heading.
             return max(0, min(top.least, room - bottom.heading))
         }
-        let wanted = share.map { (room * Double($0) / 1000.0).rounded() } ?? defaultTop(top)
+        let effectiveShare = share ?? defaultShare
+        let wanted = (room * Double(effectiveShare) / 1000.0).rounded()
         return keepLeast(height: height, wanted: wanted, top: top, bottom: bottom)
     }
 
