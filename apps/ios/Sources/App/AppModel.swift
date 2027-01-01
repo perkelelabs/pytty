@@ -534,10 +534,19 @@ final class AppModel {
 
     // MARK: The conversation of an agent
 
+    /// One choice for all agents, or one for each.
+    var oneView = Preferences.oneView {
+        didSet {
+            Preferences.oneView = oneView
+            views.values.forEach(updateReading)
+            readingChanged()
+        }
+    }
+
     /// Remembered for the session: the number of a pane is only for a while.
     @ObservationIgnored private var choices: [UInt64: Bool] = [:]
 
-    private func choiceKey(_ pane: UInt64) -> String? { session(pane).map { "read:" + $0 } }
+    private func choiceKey(_ pane: UInt64) -> String? { oneView ? "read" : session(pane).map { "read:" + $0 } }
 
     private func session(_ pane: UInt64) -> String? {
         guard let core, let session = pytty_app_pane_session(core.handle, pane) else { return nil }
@@ -554,13 +563,14 @@ final class AppModel {
     /// A phone starts with the conversation: the terminal of an agent is hard to read there.
     func updateReading(_ view: TerminalView) {
         let agent = readAgent(view.pane)
-        let chosen = choiceKey(view.pane).flatMap { UserDefaults.standard.object(forKey: $0) as? Bool } ?? choices[view.pane]
+        let chosen = choiceKey(view.pane).flatMap { UserDefaults.standard.object(forKey: $0) as? Bool } ?? (oneView ? nil : choices[view.pane])
         view.read(chosen ?? (UIDevice.current.userInterfaceIdiom == .phone) ? agent : nil)
     }
 
     func read(_ reads: Bool, pane: UInt64) {
-        choices[pane] = reads
+        if !oneView { choices[pane] = reads }
         if let key = choiceKey(pane) { UserDefaults.standard.set(reads, forKey: key) }
+        if oneView { for (other, view) in views where other != pane { updateReading(view) } }
         guard let view = views[pane] else { return }
         if reads, let reading = view.reading {
             // It waits until the conversation is certain.

@@ -246,7 +246,8 @@ await phone.waitForTimeout(2500);
 await run(phone, "close_tab");
 await phone.waitForTimeout(800);
 
-// The terminal and back, remembered for this pane.
+// The terminal and back, remembered for this pane, or for all agents (`[web] one_view`).
+const chosen = await state(phone, "S.focus");
 await phone.getByRole("button", { name: "Show the Terminal" }).tap();
 await check("one tap shows the terminal", async () => await (await view(phone)).count() === 0);
 await check("terminal mode shows terminal keys without agent jumps", async () =>
@@ -258,6 +259,22 @@ await shot(phone, "terminal");
 await phone.reload();
 await phone.waitForTimeout(2500);
 await check("the choice stays", async () => await phone.getByRole("button", { name: "Show the Conversation" }).isVisible() && await (await view(phone)).count() === 0);
+await phone.evaluate(async () => { const { go, S } = await use("./main.js"); go(S.agents.find((agent) => agent.pane && agent.pane !== S.focus).pane); });
+await phone.waitForTimeout(700);
+await check("another agent keeps its own view", async () => await phone.getByRole("button", { name: "Show the Terminal" }).isVisible());
+const oneView = (value) => phone.evaluate(async (value) => { (await use("./link.js")).send("option", { key: "web.one_view", value }); }, value);
+await oneView(true);
+await check("the setting comes to the page", async () => state(phone, "S.one_view"));
+await phone.evaluate(async (pane) => { (await use("./main.js")).go(pane); }, chosen);
+await check("with one view the choice for one agent does not count", async () => await phone.getByRole("button", { name: "Show the Terminal" }).isVisible());
+await phone.getByRole("button", { name: "Show the Terminal" }).tap();
+await phone.evaluate(async () => { const { go, S } = await use("./main.js"); go(S.agents.find((agent) => agent.pane && agent.pane !== S.focus).pane); });
+await phone.waitForTimeout(700);
+await check("one choice is for all agents", async () => await phone.getByRole("button", { name: "Show the Conversation" }).isVisible() && await (await view(phone)).count() === 0);
+await oneView(null);
+await check("without it each agent has its own again", async () => await phone.getByRole("button", { name: "Show the Terminal" }).isVisible());
+await phone.evaluate(async (pane) => { (await use("./main.js")).go(pane); }, chosen);
+await phone.waitForTimeout(700);
 await phone.getByRole("button", { name: "Show the Conversation" }).tap();
 await check("and back", async () => (await items(phone)).includes("after the clear"));
 

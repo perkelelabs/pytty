@@ -273,10 +273,11 @@ mod tests {
         assert_eq!(&spaces[1..1 + sidebar.len()], sidebar);
         let agents = keys(&config, "agents");
         assert_eq!(
-            &agents[..sidebar.len()],
+            &agents[..=sidebar.len()],
             [
                 "sidebar.agents_scope",
                 "sidebar.agents_sort",
+                "web.one_view",
                 "sidebar.show",
                 "sidebar.width",
                 "sidebar.agent_programs",

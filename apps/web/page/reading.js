@@ -108,8 +108,9 @@ setOnDropReading(attachReading);
 
 export const agentOf = (pane) => AGENTS[pane?.agent];
 
-/** The same after a restart of the server. A number of a pane is only for a while. */
-const keyOf = (pane) => `read:${pane.machine ?? ""}/${pane.session ?? `pane-${S.server}-${pane.id}`}`;
+/** One choice for all agents (`[web] one_view`), or one for each: the same after a restart of the server.
+ * A number of a pane is only for a while. */
+const keyOf = (pane) => (S.one_view ? "read" : `read:${pane.machine ?? ""}/${pane.session ?? `pane-${S.server}-${pane.id}`}`);
 
 export function reads(pane) {
   if (!agentOf(pane) || pane.strip) return false;

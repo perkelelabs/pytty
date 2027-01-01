@@ -171,6 +171,7 @@
 # port = 9090
 # link_ports = "9001-9008"    # links to servers of the machines open through these ports; empty: off
 # agent = "claude"            # the command of the New Agent button of the page; empty: no button
+# one_view = false            # true: conversation or terminal is one choice for all agents in a browser
 
 [agent_commands]              # the menu of the `/` button in the conversation of an agent
 # claude = ["/clear", "/resume", "/model", "/remote-control"]
