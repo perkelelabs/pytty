@@ -295,7 +295,7 @@ from the ziglang.org tarball, as `scripts/vm/linux-provision.sh` does.
 | Sideloaded ConPTY next to the exe (pinned NuGet package) | `apps/windows/scripts/fetch-conpty.sh [triple] [profile]` |
 | Installer and zip (on Windows, after a release build and `fetch-conpty.sh <triple> release`, see [windows.md](windows.md#packaging)) | `apps/windows/packaging/package.ps1 -Target x86_64-pc-windows-msvc` |
 | Install, self-test, upgrade and uninstall it (on Windows) | `apps/windows/packaging/test-install.ps1 -Setup dist\pytty-setup-<version>-x64.exe -Out install-test` |
-| Installer logic tests (any host) | `cargo test -p pytty-setup` |
+| Installer logic tests (any host, on Windows also the swap with running programs) | `cargo test -p pytty-setup` |
 | Installer from macOS (stage the files that `apps/windows/packaging/stage.sh` lists, without `build-info`, and the payload-less build as `pytty-setup.exe`) | `PYTTY_SETUP_STAGE=<stage> CARGO_TARGET_DIR=target/windows cargo xwin build --release -p pytty-setup --target x86_64-pc-windows-msvc` |
 | Wine smoke run (starts without GPU, logs the pane screen, exits 0 after 4 s) | `PYTTY_SMOKE_EXIT_MS=4000 WINEPREFIX=/tmp/pytty-wine "$HOME/Library/Application Support/com.isaacmarovitz.Whisky/Libraries/Wine/bin/wine64" target/windows/x86_64-pc-windows-msvc/debug/pytty.exe` |
 
@@ -308,19 +308,23 @@ crate builds as a stub binary so `cargo build --workspace` keeps working. Logs g
 ### Install in Windows from WSL
 
 `just windows install` builds pytty in WSL and installs it in the Windows that WSL runs on, for
-the current Windows user. Quit pytty first: the command does not close it. Each part also runs
-alone:
+the current Windows user. It works while pytty runs, also in a pane of pytty. The running pytty
+continues with the old version. To use the new one, quit pytty and start it again, which ends the
+programs in its panes. Each part also runs alone:
 
 1. `just windows package` (`apps/windows/packaging/package.sh`) makes
    `dist/pytty-setup-<version>-<arch>.exe`. It stops when a tool is missing and names the
    command that installs it. It installs no tool. It makes no zip and signs nothing.
 2. `apps/windows/scripts/install.sh` copies the installer to a new folder in the `%TEMP%` of
-   Windows, runs it with `--quiet`, removes the folder, and compares the version of the
-   installed `bin\pytty.exe` with the build.
+   Windows, runs it with `--quiet --replace-running`, removes the folder, and compares the
+   version of the installed `bin\pytty.exe` with the build. It also tells if an old pytty still
+   runs.
 
 When a step fails, the command says what to do. For a failure of the installer, it also prints
 the end of the log, and its exit code is the one of `pytty-setup`
-([windows.md](windows.md#packaging)). The installed version stays as it was.
+([windows.md](windows.md#packaging)). The installed version stays as it was. The usual cause is a
+terminal whose working directory is the install folder, or a program that has a file there open:
+close it and run the command again.
 
 The two commands work only in WSL. `build-info` has the version that `pytty-console.exe`
 prints, and macOS cannot run that program. An x64 computer cannot run the arm64 build, so it

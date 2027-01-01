@@ -9,8 +9,8 @@
 //!    package, or on the host for a Flatpak.
 //! 3. The rule of [`notice_due`]: a newer release, or any change of a development build.
 //!
-//! Windows has no sign: setup does not replace pytty while it runs, so a running pytty never
-//! has a newer build on disk.
+//! Windows has no sign yet. Setup can replace pytty while it runs (`--replace-running`), but
+//! [`FileId::of`] gives nothing there.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

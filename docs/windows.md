@@ -670,7 +670,7 @@ of Git for Windows):
 | `web\` | The files of the web page ([web.md](web.md)), from `apps/web/build.sh target/windows/web` |
 | `LICENSE.txt`, `licenses.md` | pytty's license and third-party notices |
 | `build-info` | The version, the `git describe` output and a random text of this package ([building](building.md#version)) |
-| `pytty-setup.exe` | Installed copies only: the uninstaller Apps & features runs |
+| `pytty-setup.exe` | Installed copies only: the uninstaller Apps & features runs, and the clean-up that pytty runs at its start ([below](#packaging)) |
 
 The app takes `--cwd <dir>` (first window's shell starts there; no session restore) and
 `--toggle-quick-terminal` (opens the hotkey window; the CLI forwards it when no pytty runs).
@@ -706,10 +706,12 @@ stays where the installed copy is) and adds, all under HKCU:
 | `--dir <DIR>`, `/D=<DIR>` | Install folder. Must be new, empty, the registered install, or hold a `pytty.exe` (the swap moves whole folders); moving an install removes the old folder's files |
 | `--context-menu`, `--no-context-menu` | "Open PyTTY here" on or off |
 | `--close-running` | Close a running pytty first (quiet mode) |
+| `--replace-running` | Install while pytty runs: it continues with the old version until it starts again. Not with `--close-running`. When `--dir` moves the install, a pytty must not run from the old folder |
 | `--wait <SECONDS>` | Quiet mode: how long a running pytty may take to exit (5, or 60 with `--close-running`) |
 | `--allow-downgrade` | Quiet mode: replace a newer installed version (the dialog asks instead) |
 | `--launch` | Start pytty when done |
 | `--uninstall` | Remove pytty; a build without a payload does this by default |
+| `--clean-up` | Not in `--help`: delete the old versions next to this exe that no program uses. pytty runs it at its start |
 | `--log <FILE>` | Append a timestamped log; setup also writes it to a redirected stderr |
 
 Exit codes (a contract: the winget manifest maps them): 0 done, 1 failed (an install rolled
@@ -719,10 +721,10 @@ so the shells of Windows do not wait for it: use `Start-Process -Wait` or `start
 shell in WSL waits for it and gets the exit code. `--help` prints to
 the console it was started from.
 
-Because setup does not replace a running pytty, a running pytty never has a newer build on
-disk. So the Windows app does not watch for an installed build: it shows no "Relaunch to
-Update" notice, and the action `relaunch_to_update` is never available
-([core API](core-api.md#relaunch-to-update)).
+With `--replace-running` a running pytty can have a newer build on disk. The Windows app does
+not watch for it yet: it shows no "Relaunch to Update" notice, and the action
+`relaunch_to_update` is never available ([core API](core-api.md#relaunch-to-update)). Until
+then, `just windows install` prints that pytty must quit and start again.
 
 The window is one task dialog (the system's own dialog, Common Controls 6 and per-monitor DPI
 aware, so it looks like the rest of Windows 11) that moves through its pages: what will happen,
@@ -746,26 +748,67 @@ payload and 1.2 MB of setup. Without `PYTTY_SETUP_STAGE` the payload is empty an
 only uninstalls: the two scripts build that first and stage it as `pytty-setup.exe`, so the
 installed uninstaller is not a second copy of the payload.
 
-**Upgrades and rollback.** Setup extracts into `<dir>.pytty-setup-new` next to the install
-folder (the same volume, each file flushed to disk), renames the installed folder to
-`<dir>.pytty-setup-old` and the new one into its place, then writes the shortcut, the registry
-and the PATH. Every step records its undo (the renames reversed, registry keys restored from
-snapshots, the old shortcut and PATH value written back); any failure, a panic included,
-replays them, so a failed install leaves the previous version as it was. A run killed halfway
-is repaired by the next one: an `-old` folder without the install folder is renamed back.
-Files in the old folder that setup did not install (not in `InstalledFiles`) are carried over.
+**Upgrades and rollback.** Setup extracts into `<dir>.pytty-setup-new-<N>` next to the install
+folder (the same volume, each file flushed to disk), renames the installed folder to the backup
+`<dir>.pytty-setup-old-<N>` and the new one into its place, carries over the files in the old
+folder that setup did not install (not in `InstalledFiles`), then writes the shortcut, the
+registry and the PATH. Every step records its undo (the renames reversed, registry keys restored
+from snapshots, the old shortcut and PATH value written back). Any failure, a panic included,
+replays them, so a failed install leaves the previous version as it was.
 
-pytty must not run from the install folder during the swap: a running exe or loaded DLL cannot
-be replaced, and a folder with open files cannot be renamed. Setup looks for processes whose
-image lies in the folder (pytty, the CLI, the ConPTY hosts). The dialog offers "Close pytty",
-which posts `WM_CLOSE` to its windows (pytty saves its session and asks about tabs where
-programs still run) and goes on once they have exited. Quiet, setup waits `--wait` and then
-fails with 4: it does not close a terminal unasked, since winget may be running inside it;
-winget shows 4 as "close the application and try again". Setup also leaves the caller's working
-directory at once, so a shell sitting in the install folder does not keep it from renaming.
+**The backups.** Several can exist: an old pytty can still run from each of them.
+
+- `<N>` is one more than the highest number that is there, so the highest number is the newest
+  version. Setup accepts only the names that it makes (`src/folders.rs`), and the two names
+  without a number of earlier setups. It never touches another folder.
+- When an install is complete, setup writes the file `pytty-setup-done` into its backup. Without
+  the file, a setup can still need the backup for its undo, or a setup stopped before the end.
+- Setup deletes a backup only when no program uses a file in it: it opens each file exclusively
+  and marks it for deletion, and one failure (an open file, a running exe, a loaded DLL) keeps
+  them all. So an old pytty always has all its files.
+- At its start, pytty runs its own `pytty-setup.exe --clean-up` when there is a backup
+  (`src/old_versions.rs`, on a thread). It deletes only backups with the file
+  `pytty-setup-done`, and nothing while a setup runs. Each setup run also cleans up.
+- A run that stopped halfway is finished by the next one. When the install folder is missing,
+  the newest backup that has a `pytty.exe` is renamed back. When it is there, the files that
+  setup did not install are first carried over from a backup without `pytty-setup-done`.
+
+**A running pytty.** Setup looks for processes whose image lies in the install folder or in a
+backup (pytty, the CLI, the ConPTY hosts). Windows keeps the path that a program started from,
+also after one or more renames of the folder, so each old pytty is found. Without
+`--replace-running`, pytty must not run. The dialog offers "Close pytty", which posts `WM_CLOSE`
+to its windows (pytty saves its session and asks about tabs where programs still run) and goes
+on once they have exited. Quiet, setup waits `--wait` and then fails with 4: it does not close a
+terminal unasked, since winget may be running inside it. winget shows 4 as "close the
+application and try again".
+
+With `--replace-running`, setup does the same swap while pytty runs (ADR 0045). Windows cannot
+overwrite or delete a running exe or a loaded DLL, but it can rename the folder that holds it.
+The old pytty continues with the old files in the backup. Its new panes load the ConPTY that it
+has in memory and start the `OpenConsole.exe` of the new version. The toast registration is
+written without a delete, so the notifications of the old pytty work all the time.
+
+**What stops the rename.** Windows refuses to rename the folder in these cases, measured on
+Windows 11 x64. Setup tries again for 5 s, puts everything back and exits with 1:
+
+| Cause | Windows error | What setup tells |
+|---|---|---|
+| A program has the folder as its working directory | 32 | The folder and the cause. Windows does not tell which program |
+| A program has a file in the folder open | 5 | Also the names of the programs, from the Restart Manager |
+| A program has a subfolder as its working directory or has it open | 5 | That a file or a subfolder is in use. Windows does not tell which program |
+
+A program that only runs from the folder does not stop the rename, so setup leaves it out of
+the names. Setup leaves the caller's working directory at once, and pytty leaves the install
+folder at its start (a double click on `pytty.exe` starts it there).
+
+Each message of a failed install has three parts (`src/message.rs`): what failed, what is
+installed now, and how to correct it. If setup cannot put the old version back, the message gives
+the folder that has it. The next install then puts it back first. The dialog, the log (the line
+with `error:`) and `just windows install` show the same text.
 
 **Uninstall.** `pytty-setup.exe --uninstall` (what Apps & features runs; `--quiet` for the
-`QuietUninstallString` and winget) deletes the recorded files all or nothing: each is opened
+`QuietUninstallString` and winget) needs that no pytty runs, an old one included. It deletes the
+backups first, then the recorded files all or nothing: each is opened
 exclusively, then marked for deletion, and any failure (an open file, a running exe) unmarks the
 rest. Then the shortcut, the verbs, the toast key, `HKCU\Software\PyTTY` (the app's own key,
 `WindowsTerminalImportDeclined`) and the PATH entry; if one of those
@@ -779,7 +822,7 @@ the folder that setup did not install.
 **Why our own installer.** The WiX v7 toolset the MSI was built with comes under the Open
 Source Maintenance Fee EULA (organisations with US$10,000 or more annual revenue that use it
 for revenue-generating work must sponsor the WiX project). Our installer has no EULA, is small
-(about 2,700 lines of Rust, a quarter of them the dialog, plus 700 lines of tests), is built
+(about 3,800 lines of Rust, a fifth of them the dialog, plus 1,400 lines of tests), is built
 by the same cargo toolchain in the same job (no dotnet tool, no WiX version to track), cross-checks from macOS
 with `cargo xwin`, and its logic is unit-tested on any host. Like rustup-init, it is one exe.
 What an MSI would add if enterprise deployment ever matters: Group Policy and Intune or SCCM
@@ -818,17 +861,22 @@ release assets, which need a public repository, and the hashes are zeros until a
 ConPTY, `package.ps1` (the uninstaller build, the zip, the installer build), the installer and
 the zip as the `pytty-windows-<target>` artifact, then `test-install.ps1`: sentinel entries
 (one with a `%variable%`) go into the user PATH; the dialog is driven with task dialog messages
-(the welcome and done pages are captured as `setup-welcome.png` and `setup-done.png`); the
+(the pages are captured as `setup-welcome.png`, `setup-done.png` and, after a failure, `setup-failed.png`); the
 files, shortcut target and AppUserModelID, toast key, verb commands, uninstall entry and PATH
 (type and text) are checked; `pytty help` through PATH must reach `bin\`, and `build-info` must name its version; the full self-test
 runs against the app the shortcut points to; the verb's `--cwd "<dir>\."` must start the shell
 in that folder; with pytty running, `--quiet` must exit 4 and change nothing, and
 `--quiet --close-running` must close it and replace the files while keeping a foreign file;
+with `--replace-running`, two installs over a pytty with open panes must leave it and its panes
+running, and it must open new ones, an install that fails (a locked shortcut, a shell in the
+install folder, an open file) must leave everything as it was and say how to correct it, the
+uninstaller must refuse while the old pytty runs, and the next pytty must remove the old
+versions;
 the registered `QuietUninstallString` must remove everything, leave the PATH exactly as it was
 and delete the uninstaller; last, an install into a folder with a space and without the context
 menu, and its uninstall. Setup's logs, the captures and the self-test go to
 `install-test-<target>`. The Win32 wrappers (registry snapshots, the all-or-nothing delete
-against a running exe, the shortcut's AppUserModelID) have unit tests that the `windows` job's
+against a running exe, the swap with stand-ins for a running pytty and each of its failures, the shortcut's AppUserModelID) have unit tests that the `windows` job's
 `cargo test` runs.
 
 ## Not done yet
@@ -858,6 +906,7 @@ against a running exe, the shortcut's AppUserModelID) have unit tests that the `
 | `scripts/fetch-conpty.sh` | Sideloaded ConPTY next to the exe |
 | `scripts/self-test.ps1`, `scripts/run-logged.ps1` | CI self-test script; start pytty with its log in a file and wait |
 | `packaging/` | `stage.sh` (the list of the files), `package.ps1` (installer, zip, signing hook), `package.sh` (installer, in WSL), `test-install.ps1`, `winget/` draft; the installer itself is `apps/windows-installer` (crate `pytty-setup`, see [Packaging](#packaging)) |
+| `src/old_versions.rs` | Leaves the install folder at the start, and starts the clean-up of old versions ([Packaging](#packaging)) |
 | `src/launch.rs`, `src/console.rs` | App arguments (`--cwd`, `--toggle-quick-terminal`); `bin\pytty.exe` console CLI |
 | `build/main.rs`, `build/res.rs`, `build/icon.rs` | `.res` writer (icon group, `RT_MANIFEST`, `VS_VERSIONINFO`), procedural icon, linker args (`pytty.res`, `/MANIFEST:NO`) |
 | `resources/pytty.manifest` | PerMonitorV2, long paths, UTF-8 code page, segment heap, Common Controls 6, asInvoker |

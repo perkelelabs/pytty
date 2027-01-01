@@ -4,7 +4,7 @@
 
 mod format;
 #[cfg(test)]
-mod pack;
+pub mod pack;
 
 use std::collections::HashSet;
 use std::fs::{self, File};

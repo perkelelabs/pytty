@@ -6,7 +6,6 @@
 
 use std::cell::RefCell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 
@@ -30,7 +29,7 @@ use windows::core::{HRESULT, PCWSTR};
 
 use super::install::{self, Installed, Plan, VERSION};
 use super::log::{self, log};
-use super::{Report, exit_code, process, shell};
+use super::{Report, backup, exit_code, process, shell};
 use crate::cli::Exit;
 use crate::payload::Payload;
 use crate::registry::URL;
@@ -134,7 +133,7 @@ impl Work {
             }))
             .unwrap_or_else(|_| Err(anyhow!("internal error (see the log)")));
             if let Err(err) = &result {
-                log!("{err:#}");
+                log!("error: {err:#}");
             }
             *shared.outcome.lock().unwrap_or_else(|e| e.into_inner()) =
                 Some(result.map_err(|err| (exit_code(&err), format!("{err:#}"))));
@@ -196,17 +195,12 @@ impl Wizard {
         wizard.into_inner().exit
     }
 
-    fn dirs(&self) -> Vec<PathBuf> {
-        match &self.job {
-            Job::Install { plan, .. } => plan.dirs().into_iter().map(Path::to_path_buf).collect(),
-            Job::Uninstall { installed } => vec![installed.dir.clone()],
-        }
-    }
-
+    /// The pytty processes that must end first.
     fn running(&self) -> Vec<process::Running> {
-        let dirs = self.dirs();
-        let dirs: Vec<&Path> = dirs.iter().map(PathBuf::as_path).collect();
-        process::running_in(&dirs)
+        process::running_in(&match &self.job {
+            Job::Install { plan, .. } => plan.must_close(),
+            Job::Uninstall { installed } => backup::with_leftovers(&installed.dir),
+        })
     }
 
     fn on(
@@ -335,7 +329,11 @@ impl Wizard {
                     self.stage = Stage::Done;
                     self.done()
                 }
-                Err((exit, message)) => {
+                Err((exit, mut message)) => {
+                    // Every other failure says itself what is installed now.
+                    if exit == Exit::InUse {
+                        message.push_str("\n\nNothing was changed.");
+                    }
                     self.exit = exit;
                     self.stage = Stage::Failed;
                     self.failed(&message)
@@ -487,10 +485,16 @@ impl Wizard {
                     Change::Upgrade => format!("pytty is updated to {VERSION}"),
                     _ => format!("pytty {VERSION} is installed"),
                 };
+                // Only with --replace-running.
+                let old = !plan.still_running().is_empty();
                 self.page(Spec {
                     instruction: &instruction,
-                    content: "Start it from the Start menu, or type pytty in a new terminal window.",
-                    buttons: &[(ID_LAUNCH, "Launch pytty")],
+                    content: if old {
+                        "The pytty that runs now continues with the old version. Quit it and start it again to use the new version."
+                    } else {
+                        "Start it from the Start menu, or type pytty in a new terminal window."
+                    },
+                    buttons: if old { &[] } else { &[(ID_LAUNCH, "Launch pytty")] },
                     common: TDCBF_CLOSE_BUTTON,
                     ..Spec::default()
                 })
@@ -505,17 +509,14 @@ impl Wizard {
     }
 
     fn failed(&self, message: &str) -> Box<Page> {
-        let (instruction, content) = match &self.job {
-            Job::Install { .. } => (
-                "pytty could not be installed",
-                format!("{message}\n\nNothing was changed."),
-            ),
-            Job::Uninstall { .. } => ("pytty could not be uninstalled", message.to_string()),
+        let instruction = match &self.job {
+            Job::Install { .. } => "pytty could not be installed",
+            Job::Uninstall { .. } => "pytty could not be uninstalled",
         };
         let details = log::text();
         self.page(Spec {
             instruction,
-            content: &content,
+            content: message,
             icon: Icon::Error,
             common: TDCBF_CLOSE_BUTTON,
             expanded: Some(&details),

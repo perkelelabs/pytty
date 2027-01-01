@@ -53,6 +53,10 @@ pub struct Cli {
     #[arg(long)]
     pub close_running: bool,
 
+    /// Install while pytty runs: it continues with the old version until it starts again
+    #[arg(long, conflicts_with = "close_running")]
+    pub replace_running: bool,
+
     /// With --quiet: how long a running pytty may take to exit before setup gives up with 4
     /// [default: 5, or 60 with --close-running]
     #[arg(long, value_name = "SECONDS")]
@@ -67,8 +71,13 @@ pub struct Cli {
     pub launch: bool,
 
     /// Remove pytty (what Apps & features runs); settings and history stay
-    #[arg(long, conflicts_with_all = ["dir", "context_menu", "no_context_menu", "allow_downgrade", "launch"])]
+    #[arg(long, conflicts_with_all = ["dir", "context_menu", "no_context_menu", "allow_downgrade", "launch", "replace_running"])]
     pub uninstall: bool,
+
+    /// Delete the replaced versions next to this program that no program uses, and stop.
+    /// pytty runs this at its start. It shows no window
+    #[arg(long, hide = true, conflicts_with_all = ["dir", "context_menu", "no_context_menu", "close_running", "replace_running", "wait", "allow_downgrade", "launch", "uninstall"])]
+    pub clean_up: bool,
 
     /// Append a log of what setup does to FILE
     #[arg(long, value_name = "FILE")]
@@ -136,6 +145,7 @@ mod tests {
     fn defaults() {
         let cli = parse(&[]).unwrap();
         assert!(!cli.quiet && !cli.uninstall && !cli.close_running && !cli.launch);
+        assert!(!cli.replace_running && !cli.clean_up);
         assert_eq!(cli.context_menu(), None);
         assert_eq!(cli.wait().as_secs(), 5);
         assert_eq!(parse(&["--close-running"]).unwrap().wait().as_secs(), 60);
@@ -173,6 +183,8 @@ mod tests {
             Some(true)
         );
         assert!(parse(&["-q", "--uninstall"]).unwrap().uninstall);
+        assert!(parse(&["-q", "--replace-running"]).unwrap().replace_running);
+        assert!(parse(&["-q", "--clean-up"]).unwrap().clean_up);
     }
 
     #[test]
@@ -181,6 +193,9 @@ mod tests {
             &["--context-menu", "--no-context-menu"][..],
             &["--uninstall", "--dir", "x"],
             &["--uninstall", "--launch"],
+            &["--uninstall", "--replace-running"],
+            &["--close-running", "--replace-running"],
+            &["--clean-up", "--uninstall"],
             &["--bogus"],
             &["--wait", "soon"],
         ] {

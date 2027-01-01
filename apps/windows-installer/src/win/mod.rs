@@ -1,34 +1,40 @@
 //! Everything that touches Win32. [`main`] parses the command line and installs or
 //! uninstalls, quietly (`--quiet`: exit code and log only) or in a task dialog (`ui`).
 
+mod backup;
 mod fsops;
 mod install;
 mod log;
 mod process;
 mod reg;
 mod shell;
+#[cfg(test)]
+mod stand_in;
 mod ui;
 mod uninstall;
 
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
 use anyhow::Result;
 use clap::error::ErrorKind;
-use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
+use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError};
 use windows::Win32::System::Console::{
     ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE,
 };
-use windows::Win32::System::Threading::CreateMutexW;
-use windows::core::w;
+use windows::Win32::System::Threading::{CreateMutexW, OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
+use windows::core::{PCWSTR, w};
 
 use crate::cli::{Cli, Exit};
 use crate::payload::Payload;
 use crate::version::Change;
 use install::{Installed, Plan, VERSION};
 use log::log;
+
+/// Exists while a setup runs.
+const MUTEX: PCWSTR = w!(r"Local\pytty-setup");
 
 /// An error that ends setup with its own exit code (any other error is [`Exit::Failed`]).
 #[derive(Debug)]
@@ -91,6 +97,10 @@ pub fn main(blob: &'static [u8]) -> ExitCode {
     }
     let _ = std::env::set_current_dir(std::env::temp_dir());
     log::init(cli.log.as_deref());
+    if cli.clean_up {
+        clean_up();
+        return ExitCode::SUCCESS;
+    }
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         log!("internal error: {info}");
@@ -99,7 +109,7 @@ pub fn main(blob: &'static [u8]) -> ExitCode {
     let exit = match run(&cli, blob) {
         Ok(exit) => exit,
         Err(err) => {
-            log!("{err:#}");
+            log!("error: {err:#}");
             if !cli.quiet {
                 ui::error(&format!("{err:#}"));
             }
@@ -108,6 +118,26 @@ pub fn main(blob: &'static [u8]) -> ExitCode {
     };
     log!("exit code {}", exit as u8);
     ExitCode::from(exit as u8)
+}
+
+/// It does not take the mutex: a real setup would stop because of it. A backup that is done is
+/// not needed by any setup, so the check is only for earlier setups, which have no such mark.
+fn clean_up() {
+    // SAFETY: a static name; the handle is closed at once.
+    let setup = unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, MUTEX) };
+    if let Ok(handle) = setup {
+        // SAFETY: the handle from above.
+        let _ = unsafe { CloseHandle(handle) };
+        log!("another pytty setup is running");
+        return;
+    }
+    if let Some(dir) = std::env::current_exe()
+        .ok()
+        .as_deref()
+        .and_then(Path::parent)
+    {
+        backup::clean_up(dir);
+    }
 }
 
 fn run(cli: &Cli, blob: &'static [u8]) -> Result<Exit> {
@@ -123,7 +153,7 @@ fn run(cli: &Cli, blob: &'static [u8]) -> Result<Exit> {
 }
 
 fn install(cli: &Cli, payload: Payload<'static>) -> Result<Exit> {
-    let plan = Plan::new(cli.dir.as_deref(), cli.context_menu())?;
+    let plan = Plan::new(cli.dir.as_deref(), cli.context_menu(), cli.replace_running)?;
     log!("pytty-setup {VERSION}: {}", plan.describe());
     if !cli.quiet {
         return Ok(ui::install(payload, plan));
@@ -138,10 +168,12 @@ fn install(cli: &Cli, payload: Payload<'static>) -> Result<Exit> {
             ),
         ));
     }
-    wait_until_closed(&plan.dirs(), cli)?;
+    wait_until_closed(|| plan.must_close(), cli)?;
     let _com = shell::Com::init()?;
     install::install(&payload, &plan, &Quiet)?;
-    if cli.launch {
+    if cli.launch && !plan.still_running().is_empty() {
+        log!("not started: pytty runs");
+    } else if cli.launch {
         shell::launch(&plan.app())?;
     }
     Ok(Exit::Ok)
@@ -163,14 +195,15 @@ fn uninstall(cli: &Cli) -> Result<Exit> {
     if !cli.quiet {
         return Ok(ui::uninstall(installed));
     }
-    wait_until_closed(&[installed.dir.as_path()], cli)?;
+    wait_until_closed(|| backup::with_leftovers(&installed.dir), cli)?;
     uninstall::uninstall(&installed, &Quiet)?;
     Ok(Exit::Ok)
 }
 
-/// `--quiet` while pytty runs: close it when asked to, give it `--wait`, else fail with 4.
-fn wait_until_closed(dirs: &[&Path], cli: &Cli) -> Result<()> {
-    let running = process::running_in(dirs);
+/// `--quiet` while pytty runs from `dirs`: close it when asked to, give it `--wait`, else fail
+/// with 4.
+fn wait_until_closed(dirs: impl Fn() -> Vec<PathBuf>, cli: &Cli) -> Result<()> {
+    let running = process::running_in(&dirs());
     if running.is_empty() {
         return Ok(());
     }
@@ -181,7 +214,7 @@ fn wait_until_closed(dirs: &[&Path], cli: &Cli) -> Result<()> {
     // Look again after each wait: a closing pytty can still start a ConPTY host.
     let deadline = Instant::now() + cli.wait();
     loop {
-        let left = process::running_in(dirs);
+        let left = process::running_in(&dirs());
         let time = deadline.saturating_duration_since(Instant::now());
         if left.is_empty() {
             return Ok(());
@@ -196,7 +229,7 @@ fn wait_until_closed(dirs: &[&Path], cli: &Cli) -> Result<()> {
 /// One setup at a time (a second one would race the first's swap).
 fn single_instance() -> bool {
     // SAFETY: the handle is deliberately kept open for the life of the process.
-    match unsafe { CreateMutexW(None, false, w!(r"Local\pytty-setup")) } {
+    match unsafe { CreateMutexW(None, false, MUTEX) } {
         // SAFETY: read right after the call that set it.
         Ok(_) => (unsafe { GetLastError() }) != ERROR_ALREADY_EXISTS,
         Err(_) => true,

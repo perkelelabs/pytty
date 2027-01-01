@@ -17,6 +17,7 @@ mod insert_path_model;
 mod keymap;
 mod labels;
 mod launch;
+mod old_versions;
 mod pane_bar;
 mod profile_menu;
 mod settings_model;

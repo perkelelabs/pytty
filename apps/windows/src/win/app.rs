@@ -1368,6 +1368,8 @@ pub fn run(launch: crate::launch::Launch) -> std::result::Result<i32, String> {
 }
 
 fn run_app(launch: crate::launch::Launch) -> Result<i32> {
+    crate::old_versions::leave_install_folder();
+    crate::old_versions::remove();
     // SAFETY: process/thread initialisation before any window exists.
     unsafe {
         // Normally already set by the manifest (then this fails harmlessly).
