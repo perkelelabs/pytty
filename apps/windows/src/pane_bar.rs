@@ -9,7 +9,7 @@
 
 use std::time::{Duration, Instant};
 
-use pytty_core::{Axis, Direction, PaneId, PaneRect};
+use pytty_core::{Action, Axis, Direction, PaneId, PaneRect, Platform, Workspace};
 
 use crate::geometry::{Rect, Scale};
 
@@ -349,6 +349,64 @@ impl PaneDrag {
     }
 }
 
+/// An entry in the pane title-bar context menu (`pane_bar_context` on Linux).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PaneBarMenuEntry {
+    Item {
+        action: Action,
+        id: String,
+        title: String,
+        shortcut: Option<String>,
+        enabled: bool,
+        checked: bool,
+    },
+    Separator,
+}
+
+/// Actions in the pane title-bar context menu, in the same order as Linux `pane_bar_context`.
+/// Each `(Action, bool)` pairs an action with whether the menu shows a check mark for it.
+const CONTEXT_MENU_ACTIONS: &[Option<(Action, bool)>] = &[
+    Some((Action::ToggleZoom, true)),
+    Some((Action::ZoomPaneGroup, false)),
+    Some((Action::PinPane, true)),
+    None,
+    Some((Action::ClosePane, false)),
+];
+
+/// Build the pane title-bar context menu entries for `pane` from the core's `action_info` and
+/// `keybindings`.
+pub fn context_menu(ws: &Workspace, pane: PaneId) -> Vec<PaneBarMenuEntry> {
+    let bindings = ws.keybindings();
+    CONTEXT_MENU_ACTIONS
+        .iter()
+        .map(|entry| match *entry {
+            None => PaneBarMenuEntry::Separator,
+            Some((action, checkable)) => {
+                let info = ws.action_info(action, pane);
+                let shortcut = bindings.shortcut_label(action, Platform::Windows);
+                PaneBarMenuEntry::Item {
+                    action,
+                    id: info.id,
+                    title: info.title,
+                    shortcut,
+                    enabled: info.enabled,
+                    checked: checkable && info.checked,
+                }
+            }
+        })
+        .collect()
+}
+
+/// Format a menu item's label for Win32 `AppendMenuW`: escape `&` so it is not treated as an
+/// access key, and append `\t<shortcut>` when a shortcut is bound so Windows right-aligns it.
+pub fn menu_label(title: &str, shortcut: Option<&str>) -> String {
+    let escaped = title.replace('&', "&&");
+    match shortcut {
+        Some(s) if !s.is_empty() => format!("{escaped}\t{s}"),
+        _ => escaped,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -645,5 +703,99 @@ mod tests {
         drag.retarget(&panes, &[b]);
         assert_eq!(drag.finish(), None, "the pinned pane takes no drops");
         assert!(!drag.move_to(390.0, 50.0, SLOP, &panes, &[b]));
+    }
+
+    #[test]
+    fn menu_label_escapes_ampersands_and_appends_shortcut() {
+        assert_eq!(
+            menu_label("Zoom Pane", Some("Ctrl+Shift+Enter")),
+            "Zoom Pane\tCtrl+Shift+Enter"
+        );
+        assert_eq!(menu_label("Close Pane", None), "Close Pane");
+        assert_eq!(menu_label("Close Pane", Some("")), "Close Pane");
+        assert_eq!(
+            menu_label("Copy & Paste", Some("Ctrl+V")),
+            "Copy && Paste\tCtrl+V"
+        );
+    }
+
+    #[test]
+    fn context_menu_follows_core_action_info() {
+        let (mut ws, _) =
+            Workspace::new(pytty_core::Config::default(), std::sync::Arc::new(|_| {}));
+        let win = ws.open_window(None).expect("window");
+        let p1 = ws.focused_pane(win).expect("p1");
+
+        let find =
+            |entries: &[PaneBarMenuEntry], want: Action| -> (bool, bool, String, Option<String>) {
+                entries
+                    .iter()
+                    .find_map(|e| match e {
+                        PaneBarMenuEntry::Item {
+                            action,
+                            enabled,
+                            checked,
+                            title,
+                            shortcut,
+                            ..
+                        } if *action == want => {
+                            Some((*enabled, *checked, title.clone(), shortcut.clone()))
+                        }
+                        _ => None,
+                    })
+                    .expect("action present")
+            };
+
+        // Single-pane tab: Zoom Pane Group is disabled; structure matches Linux pane_bar_context.
+        let one = context_menu(&ws, p1);
+        assert_eq!(one.len(), 5);
+        assert!(matches!(one[3], PaneBarMenuEntry::Separator));
+        let (zoom_en, zoom_chk, zoom_title, zoom_key) = find(&one, Action::ToggleZoom);
+        assert!(!zoom_en && !zoom_chk);
+        assert_eq!(zoom_title, "Zoom Pane");
+        assert!(zoom_key.is_some());
+        let (grp_en, grp_chk, grp_title, grp_key) = find(&one, Action::ZoomPaneGroup);
+        assert!(!grp_en && !grp_chk);
+        assert_eq!(grp_title, "Zoom Pane Group");
+        assert!(grp_key.is_some());
+        let (pin_en, pin_chk, _, _) = find(&one, Action::PinPane);
+        assert!(pin_en && !pin_chk);
+        let (close_en, close_chk, _, _) = find(&one, Action::ClosePane);
+        assert!(close_en && !close_chk);
+
+        // Split `(p1 | p2) / p3`: Zoom Pane Group and Zoom Pane are enabled.
+        ws.perform(Action::Split(Direction::Right), p1)
+            .expect("split right");
+        let p2 = ws.focused_pane(win).expect("p2");
+        assert_ne!(p1, p2);
+        ws.perform(Action::Split(Direction::Down), p1)
+            .expect("split down");
+        let split_menu = context_menu(&ws, p2);
+        assert!(find(&split_menu, Action::ToggleZoom).0);
+        assert!(!find(&split_menu, Action::ToggleZoom).1);
+        assert!(find(&split_menu, Action::ZoomPaneGroup).0);
+        assert!(!find(&split_menu, Action::ZoomPaneGroup).1);
+
+        // Zoom p2 alone: Zoom Pane is checked for p2 (and unchecked for p1); Zoom Pane Group
+        // is never checked.
+        ws.perform(Action::ToggleZoom, p2).expect("zoom p2");
+        let zoomed_p2 = context_menu(&ws, p2);
+        assert!(find(&zoomed_p2, Action::ToggleZoom).1);
+        assert!(!find(&zoomed_p2, Action::ZoomPaneGroup).1);
+        let zoomed_p1 = context_menu(&ws, p1);
+        assert!(!find(&zoomed_p1, Action::ToggleZoom).1);
+
+        // Zoom pane group of p1: Zoom Pane is not checked (group is zoomed, not p1 alone).
+        ws.perform(Action::ToggleZoom, p2).expect("unzoom");
+        ws.perform(Action::ZoomPaneGroup, p1).expect("zoom group");
+        let group_p1 = context_menu(&ws, p1);
+        assert!(!find(&group_p1, Action::ToggleZoom).1);
+        assert!(!find(&group_p1, Action::ZoomPaneGroup).1);
+
+        // Pin p2: Pin is checked, Zoom Pane Group is disabled for the pinned pane.
+        ws.perform(Action::PinPane, p2).expect("pin p2");
+        let pinned_p2 = context_menu(&ws, p2);
+        assert!(find(&pinned_p2, Action::PinPane).1);
+        assert!(!find(&pinned_p2, Action::ZoomPaneGroup).0);
     }
 }
