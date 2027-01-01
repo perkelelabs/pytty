@@ -1132,15 +1132,16 @@ impl Workspace {
     /// Open a new tab after `target` (`Action::NewTab`) or a new window (`Action::NewWindow`)
     /// whose session uses profile `profile`: the profiles of the command palette and the
     /// menus "New Tab with Profile" and "New Window with Profile". Without `target` both open
-    /// a window. `Ok(false)` for a profile that the config does not have (a menu from before
-    /// a rename or a delete) and for other actions.
+    /// a window. `profile` can be the built-in one ([`Config::built_in_profile`]).
+    /// `Ok(false)` for a profile that the config does not have (a menu from before a rename
+    /// or a delete) and for other actions.
     pub fn open_with_profile(
         &mut self,
         action: Action,
         target: Option<PaneId>,
         profile: &str,
     ) -> Result<bool> {
-        if !self.config.profiles.contains_key(profile)
+        if !self.config.has_profile(profile)
             || !matches!(action, Action::NewTab | Action::NewWindow)
         {
             return Ok(false);
@@ -1209,7 +1210,7 @@ impl Workspace {
         let mut profile_changed = false;
         for pane in self.panes.values_mut() {
             if let Some(ref name) = pane.profile
-                && !config.profiles.contains_key(name)
+                && !config.has_profile(name)
             {
                 pane.profile = None;
                 profile_changed = true;
@@ -1623,7 +1624,7 @@ impl Workspace {
     }
 
     /// The profile whose settings a pane has: [`Workspace::pane_profile`], else
-    /// `default_profile`. `None`: the general settings.
+    /// `default_profile`. `None`: the general settings, as for the built-in profile.
     pub fn effective_profile(&self, pane: PaneId) -> Option<&str> {
         self.pane_profile(pane)
             .or(self.config.default_profile.as_deref())

@@ -1349,7 +1349,7 @@ impl Config {
         points: f32,
     ) -> pytty_text::FontConfig {
         let font = &self.font;
-        let profile = profile.and_then(|name| self.profiles.get(name));
+        let profile = profile.and_then(|name| self.profile(Some(name)));
         let points = match profile.and_then(|p| p.font_size) {
             Some(size) if font.size > 0.0 => size * points / font.size,
             _ => points,
@@ -1398,6 +1398,7 @@ impl Config {
         let name = name.or(self.default_profile.as_deref())?;
         self.profiles
             .get_key_value(name)
+            .filter(|(k, _)| !profiles::is_reserved(k))
             .map(|(k, p)| (k.as_str(), p))
     }
 
@@ -1649,7 +1650,7 @@ impl Config {
     ) -> (BTreeMap<String, ProfileSendBindings>, Vec<ConfigDiagnostic>) {
         let mut tables = BTreeMap::new();
         let mut problems = Vec::new();
-        for name in self.profiles.keys() {
+        for name in self.profiles.keys().filter(|n| !profiles::is_reserved(n)) {
             let mut parsed = ProfileSendBindings::default();
             for (key, value) in self.profile_keybinding_entries(name) {
                 let chord = match key.parse::<Shortcut>() {
@@ -1840,17 +1841,24 @@ impl Config {
                 ));
             }
         }
-        let profiles = std::iter::once(None).chain(self.profiles.keys().map(|k| Some(k.as_str())));
-        for profile in profiles {
+        for profile in self.profile_names() {
             for appearance in [Appearance::Dark, Appearance::Light] {
-                out.extend(self.appearance_theme(appearance, profile).1);
+                out.extend(self.appearance_theme(appearance, Some(profile)).1);
             }
+        }
+        for name in self.profiles.keys().filter(|n| profiles::is_reserved(n)) {
+            out.push(self.diagnostic(
+                &["profiles", name],
+                format!(
+                    "`{name}` is the built-in profile, and pytty does not use this table: rename the profile"
+                ),
+            ));
         }
         for (key, name) in [
             ("default_profile", &self.default_profile),
             ("profile", &self.hotkey.profile),
         ] {
-            if let Some(name) = name.as_deref().filter(|n| !self.profiles.contains_key(*n)) {
+            if let Some(name) = name.as_deref().filter(|n| !self.has_profile(n)) {
                 let keys: &[&str] = if key == "profile" {
                     &["hotkey", key]
                 } else {

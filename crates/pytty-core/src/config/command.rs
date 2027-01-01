@@ -117,12 +117,12 @@ impl Config {
         find(program, &pty_command(&session))
     }
 
-    /// The commands that new panes start: one without a profile (the default profile) and
-    /// one for each profile. Login shells are left out.
+    /// The commands that new panes start, one for each profile (the built-in one too). Login
+    /// shells are left out.
     pub(crate) fn configured_commands(&self) -> Vec<ConfiguredCommand> {
-        let profiles =
-            std::iter::once(None).chain(self.profiles.keys().map(|name| Some(name.as_str())));
-        profiles
+        self.profile_names()
+            .into_iter()
+            .map(Some)
             .filter_map(|profile| {
                 let session = self.session_config(profile, Appearance::Dark, GridSize::new(1, 1));
                 Some(ConfiguredCommand {

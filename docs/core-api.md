@@ -695,7 +695,8 @@ to `[hotkey]`; see config.md "Importing from Windows Terminal". `ImportPlan`, `S
 
 ## Triggers
 
-`[[triggers]]` (config.md) run per session: `config.triggers_for(profile)` goes into
+`[[triggers]]` (config.md) run per session: `config.triggers_for(profile)` (`None`:
+`default_profile`, else the built-in profile) goes into
 `SessionConfig::triggers`, and `Session::set_triggers` replaces them on reload or when a
 pane's profile changes (the workspace does both). A worker thread starts with the first
 trigger.
@@ -734,9 +735,10 @@ ws.palette_items(query) -> Vec<PaletteItem { id, title, subtitle, shortcut_label
 ws.run_palette_item(&item.id) -> Result<bool, PaletteError>
 ```
 
-One flat list of every action (with its shortcut label), open tab, profile (opens a new tab
-with it) and colour scheme (makes it `theme.dark` or `theme.light`, per the scheme's
-background), so frontends only draw a native list. `subtitle` is a human category: `Pane`,
+One flat list of every action (with its shortcut label), open tab, profile and colour scheme
+(makes it `theme.dark` or `theme.light`, per the scheme's background), so frontends only draw
+a native list. Each profile of `Config::profile_names()` has two rows with the words of the
+menus: "New Tab with Profile: work" and "New Window with Profile: work". `subtitle` is a human category: `Pane`,
 `Tab`, `Window`, `View`, `Edit`, `Find`, `Terminal`, `Configuration`, `Application` for
 actions; `Profile`; `Colour scheme, dark/light (current)`; the tab's position and directory.
 A tab has one more row (id `pane:<id>`) for each pane of its splits that has no focus in it,
@@ -764,7 +766,7 @@ first (in rank order) and the disabled ones after them (in rank order). `matched
 character indices of `title` to embolden; for a non-empty query it is empty only for a tab that
 its machine, space or directory found. Actions
 run on the focused pane of the focused window; ids are `action:<id>`, `tab:<id>`,
-`profile:<name>`, `scheme:<name>`, and `pane:<id>` for the rows of the
+`profile:<name>` (a tab), `profile-window:<name>` (a window), `scheme:<name>`, and `pane:<id>` for the rows of the
 [activity list](#activity-list). Re-query on every keystroke; it takes microseconds.
 
 For other lists (the Windows shortcut list) `palette::filter_titles(&titles, query)` gives the
@@ -772,12 +774,13 @@ indices of the matching titles, best first, by the same ranking (all indices for
 query). The search of a settings window uses `search_options` and `search_shortcuts`, which
 also search other texts ([Search of a settings window](#search-of-a-settings-window)).
 
-A `profile:<name>` item and the menus "New Tab with Profile" and "New Window with Profile"
+The two items of a profile and the menus "New Tab with Profile" and "New Window with Profile"
 call the same `ws.open_with_profile(action, target, name)`: `Action::NewTab` opens a tab
 after the pane `target`, `Action::NewWindow` a window, both with
 `SpawnOptions { profile: Some(name), .. }`; without `target` a window. It gives `Ok(false)`
 and opens nothing for a profile that the config does not have (a menu from before a
-rename or a delete) and for other actions. A menu lists `ws.config().profiles` again on
+rename or a delete) and for other actions. `name` can be the built-in profile
+([Profiles](#profiles)). A menu lists `ws.config().profiles` again on
 each `ConfigReloaded`. The C ABI call is `pytty_app_open_with_profile(app, "new_tab" |
 "new_window", pane, name)` (pane 0: a window).
 
@@ -2435,11 +2438,26 @@ ws.config().profile_uses("work")                 // ProfileUses { default, hotke
 ```
 
 `Config::check_profile_name(name, renaming)` refuses an empty name, a space at the start or
-end, a control character, and the name of another profile in any case (`renaming` is the
-profile being renamed, so a change of case is allowed). Every other name is valid: the
+end, a control character, the name of another profile in any case (`renaming` is the
+profile being renamed, so a change of case is allowed), and the two names of the built-in
+profile. Every other name is valid: the
 file quotes a name that is not a bare TOML key (`[profiles."My Work"]`). The `ConfigFile`
 methods (`create_profile`, `duplicate_profile`, `rename_profile`, `delete_profile`,
 `set_profile_rules`) check the name again and fail with `ConfigError::Invalid`.
+
+The built-in profile is the general settings with a name. It is not in `Config::profiles`:
+
+| Call | What it gives |
+|---|---|
+| `config.built_in_profile()` | Its name: `Default`, or `PyTTY Default` while the file has a table `Default` in any case |
+| `config.is_built_in_profile(name)` | `PyTTY Default` always is, `Default` only while no table has it. The case does not matter |
+| `config.has_profile(name)` | A table or the built-in profile: what `default_profile`, `hotkey.profile`, a trigger, a window and a tab can name |
+| `config.profile_names()` | The built-in profile, then the tables in their order, for a list |
+| `config.profile(Some(name))` | `None` for the built-in profile: it changes no setting |
+
+A pane with the profile `None` follows `default_profile`. A pane with the built-in profile has
+the general settings also when `default_profile` names another one. pytty does not use a
+hand-written table `PyTTY Default`, and a config warning says so.
 
 - Create and duplicate put the new table after the last profile; when it is the last table
   of the file, below the comments that end the file (they belong to the table above).

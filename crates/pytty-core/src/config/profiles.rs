@@ -11,6 +11,8 @@
 //!   [`ConfigFile::set_profile_rules`]: edits of the file that keep its comments and keep
 //!   the references to a profile correct.
 //! - [`ProfileUses`]: what uses a profile, and what a delete changes.
+//! - [`Config::built_in_profile`]: the profile "Default", which is the general settings with a
+//!   name and has no table. [`Config::profile_names`] has it before the tables.
 
 use toml_edit::{DocumentMut, InlineTable, Item, Table, TableLike, Value};
 
@@ -37,6 +39,32 @@ pub struct ProfileUses {
     pub triggers: usize,
     /// Its `when` rules, which switch panes to it automatically.
     pub rules: usize,
+}
+
+/// The name of the built-in profile, and its name while the file has a table `Default` (in
+/// any case), such as the one that the import makes from the first profile of iTerm2. The
+/// second name is always that of the built-in profile, also when a table has it: a reference
+/// to it stays correct when the user renames the table `Default`.
+const BUILT_IN: &str = "Default";
+const BUILT_IN_LONG: &str = "PyTTY Default";
+
+/// Whether `name` is the built-in profile, in a file with the profiles `tables`.
+fn is_built_in<'a>(tables: impl IntoIterator<Item = &'a str>, name: &str) -> bool {
+    is_reserved(name)
+        || name.eq_ignore_ascii_case(BUILT_IN)
+            && !tables.into_iter().any(|t| t.eq_ignore_ascii_case(BUILT_IN))
+}
+
+/// Whether `name` is [`BUILT_IN_LONG`]: pytty does not use a table with this name.
+pub(super) fn is_reserved(name: &str) -> bool {
+    name.eq_ignore_ascii_case(BUILT_IN_LONG)
+}
+
+/// Whether an option of the file `doc` can name the profile `name`: a table or the built-in
+/// profile.
+pub(super) fn has_profile(doc: &DocumentMut, name: &str) -> bool {
+    let tables = names(doc);
+    tables.contains(&name) || is_built_in(tables, name)
 }
 
 const STARTUP: SectionInfo = SectionInfo {
@@ -329,9 +357,46 @@ impl Config {
             .find(|o| o.key == key)
     }
 
+    /// The profile that is the general settings: each setting of the file outside
+    /// `[profiles]`. It has no table. Its name is `Default`, or `PyTTY Default` while the file
+    /// has a table `Default` (in any case).
+    pub fn built_in_profile(&self) -> &'static str {
+        if self.is_built_in_profile(BUILT_IN) {
+            BUILT_IN
+        } else {
+            BUILT_IN_LONG
+        }
+    }
+
+    /// Whether `name` is the built-in profile ([`Config::built_in_profile`]), in any case.
+    /// `PyTTY Default` always is, `Default` only while no table has the name.
+    pub fn is_built_in_profile(&self, name: &str) -> bool {
+        is_built_in(self.profiles.keys().map(String::as_str), name)
+    }
+
+    /// Whether an option, a window or a tab can use the profile `name`: a table or the
+    /// built-in profile.
+    pub fn has_profile(&self, name: &str) -> bool {
+        self.profiles.contains_key(name) || self.is_built_in_profile(name)
+    }
+
+    /// The name of each profile for a list: the built-in one, then the tables in their order.
+    pub fn profile_names(&self) -> Vec<&str> {
+        let tables = self.profiles.keys().map(String::as_str);
+        std::iter::once(self.built_in_profile())
+            .chain(tables.filter(|name| !is_reserved(name)))
+            .collect()
+    }
+
+    /// Whether `a` and `b` are names of one profile: the built-in profile has two.
+    pub(super) fn is_same_profile(&self, a: &str, b: &str) -> bool {
+        a == b || self.is_built_in_profile(a) && self.is_built_in_profile(b)
+    }
+
     /// Whether a new profile, or profile `renaming` after a rename, can be called `name`:
-    /// not empty, no space at the start or end, no control character, and no other profile
-    /// with the same name in any case. Any other character is allowed: the file quotes a
+    /// not empty, no space at the start or end, no control character, no other profile
+    /// with the same name in any case, and not a name of the built-in profile (`Default` and
+    /// `PyTTY Default`). Any other character is allowed: the file quotes a
     /// name that is not a bare TOML key (`[profiles."My Work"]`).
     pub fn check_profile_name(&self, name: &str, renaming: Option<&str>) -> Result<(), String> {
         check_name(self.profiles.keys().map(String::as_str), name, renaming)
@@ -381,6 +446,11 @@ fn check_name<'a>(
         .any(|other| Some(other) != renaming && other.to_lowercase() == lower);
     if taken {
         return Err("A profile with this name exists".into());
+    }
+    // A table `Default` of an import keeps its name, also in another case.
+    let keeps = renaming.is_some_and(|old| old.to_lowercase() == lower);
+    if !keeps && (is_reserved(name) || name.eq_ignore_ascii_case(BUILT_IN)) {
+        return Err("This name is the built-in profile".into());
     }
     Ok(())
 }
@@ -1080,6 +1150,84 @@ mod tests {
             assert_eq!(check(name, Some("work")), Ok(()), "{name}");
         }
         assert_eq!(check("office", None), Ok(()));
+    }
+
+    #[test]
+    fn the_built_in_profile_has_a_name_that_no_table_has() {
+        let config = Config::from_toml("[profiles.work]\n[profiles.home]\n").unwrap();
+        assert_eq!(config.built_in_profile(), "Default");
+        assert_eq!(config.profile_names(), ["Default", "home", "work"]);
+        for name in ["Default", "default", "PyTTY Default", "pytty default"] {
+            assert!(config.is_built_in_profile(name), "{name}");
+            assert!(config.has_profile(name), "{name}");
+            assert!(config.profile(Some(name)).is_none(), "{name}");
+        }
+        assert!(config.has_profile("work"));
+        assert!(!config.is_built_in_profile("work"));
+        assert!(!config.has_profile("Work") && !config.has_profile("gone"));
+
+        // The import makes this table from the first profile of iTerm2.
+        for table in ["Default", "default"] {
+            let text = format!("[profiles.{table}]\nbadge = \"X\"\n[profiles.work]\n");
+            let config = Config::from_toml(&text).unwrap();
+            assert_eq!(config.built_in_profile(), "PyTTY Default");
+            assert_eq!(config.profile_names(), ["PyTTY Default", table, "work"]);
+            assert!(!config.is_built_in_profile("Default"));
+            assert!(config.has_profile(table));
+            assert!(config.profile(Some(table)).is_some());
+            assert!(config.profile(Some("PyTTY Default")).is_none());
+        }
+    }
+
+    /// The name is in the file already: pytty says that it does not use the table.
+    #[test]
+    fn a_table_with_the_long_name_is_not_the_built_in_profile() {
+        let text = "[profiles.\"PyTTY Default\"]\nfont_size = 30\n\n\
+                    [profiles.\"PyTTY Default\".keybindings]\n\"ctrl+left\" = \"unbind\"\n";
+        let config = Config::from_toml(text).unwrap();
+        assert_eq!(config.profile_names(), ["Default"]);
+        assert!(config.profile(Some("PyTTY Default")).is_none());
+        let font = config.profile_font_config(Some("PyTTY Default"), 12.0);
+        assert_eq!(font.size, 12.0);
+        assert!(config.profile_send_bindings().0.is_empty());
+        let problems = config.diagnostics(crate::Platform::Linux);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].to_string().contains("rename"), "{problems:?}");
+    }
+
+    #[test]
+    fn no_profile_gets_a_name_of_the_built_in_one() {
+        let refused = Err("This name is the built-in profile".to_owned());
+        let config = Config::from_toml("[profiles.work]\n").unwrap();
+        for name in ["Default", "DEFAULT", "PyTTY Default", "pytty default"] {
+            assert_eq!(config.check_profile_name(name, None), refused, "{name}");
+            let renamed = config.check_profile_name(name, Some("work"));
+            assert_eq!(renamed, refused, "{name}");
+        }
+
+        // A table of an older import can be edited, renamed and deleted.
+        let text = "default_profile = \"Default\"\n\n[profiles.Default]\n";
+        let (dir, file) = temp_file("built-in", Some(text));
+        let config = file.load().unwrap();
+        assert_eq!(
+            config.check_profile_name("Default", Some("Default")),
+            Ok(())
+        );
+        assert_eq!(
+            config.check_profile_name("default", Some("Default")),
+            Ok(())
+        );
+        let long = config.check_profile_name("PyTTY Default", Some("Default"));
+        assert_eq!(long, refused);
+        let config = file.set("profiles.Default.font_size", 15.0).unwrap();
+        assert_eq!(config.profiles["Default"].font_size, Some(15.0));
+        assert!(file.create_profile("PyTTY Default").is_err());
+        let config = file.rename_profile("Default", "Mine").unwrap();
+        assert_eq!(config.default_profile.as_deref(), Some("Mine"));
+        assert_eq!(config.built_in_profile(), "Default");
+        assert!(file.create_profile("Default").is_err());
+        assert!(file.delete_profile("Mine").is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

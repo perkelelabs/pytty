@@ -1082,7 +1082,7 @@ pub extern "C" fn pytty_dropped_paths_warning() -> *mut c_char {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PyTTYPaletteKind {
     Action,
-    /// Opens a new tab with the profile.
+    /// Opens a new tab or a new window with the profile.
     Profile,
     /// Switches to an open tab.
     Tab,

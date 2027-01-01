@@ -418,7 +418,10 @@ A profile is used in these places:
   which lists the profiles for a new tab; on Windows in the window menu
   (Alt+Space, or a right-click on the tab strip), and a right-click on the new-tab button
   (+) lists the profiles for a new tab.
-- The command palette lists each profile: select one to open a new tab with it.
+- The command palette has two rows for each profile: "New Tab with Profile: work" and "New
+  Window with Profile: work". Type the name of the profile, or words such as "window with
+  profile", to find them. The first profile there is "Default": the general settings, also
+  when "Default profile" names another profile.
 - The rules of a profile switch a pane to it automatically.
 
 The two drop-downs only select a profile. When there is no profile, or the file names a

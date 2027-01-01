@@ -75,7 +75,7 @@ impl CompiledTriggers {
     pub(crate) fn compile(config: &Config) -> Self {
         let mut triggers = Vec::new();
         let mut problems = Vec::new();
-        let has_profile = |name: &str| config.profiles.contains_key(name);
+        let has_profile = |name: &str| config.has_profile(name);
         for (index, t) in config.triggers.iter().enumerate() {
             let mut found = Vec::new();
             triggers.extend(compile_one(t, &has_profile, &mut found));
@@ -209,13 +209,18 @@ impl Config {
         self.source.triggers(self).triggers.clone()
     }
 
-    /// The triggers for a pane using `profile` (`None`: the default profile): those
-    /// without a profile scope and those scoped to it.
+    /// The triggers for a pane using `profile` (`None`: `default_profile`, else the built-in
+    /// profile): those without a profile scope and those scoped to it.
     pub fn triggers_for(&self, profile: Option<&str>) -> Vec<Trigger> {
-        let profile = profile.or(self.default_profile.as_deref());
+        let profile = profile
+            .or(self.default_profile.as_deref())
+            .unwrap_or(self.built_in_profile());
         self.triggers()
             .iter()
-            .filter(|t| t.profile.is_none() || t.profile.as_deref() == profile)
+            .filter(|t| {
+                let scope = t.profile.as_deref();
+                scope.is_none_or(|scope| self.is_same_profile(scope, profile))
+            })
             .cloned()
             .collect()
     }

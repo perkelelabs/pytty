@@ -256,6 +256,14 @@ triggers that run only in it. A profile name can be any text without a control c
 or a space at the start or end, and two profiles cannot have names that differ only in
 case. A name that is not a bare TOML key is quoted: `[profiles.\"My Work\"]`.
 
+The settings outside `[profiles]` are a profile too. Its name is `Default`, and it has no
+table. `default_profile`, `hotkey.profile` and the `profile` of a trigger can name it: with
+`hotkey.profile = \"Default\"` the hotkey window uses the general settings also when
+`default_profile` names another profile. A new profile cannot have the name `Default` or
+`PyTTY Default`, in any case. When the file already has a table `[profiles.Default]`, which
+the import from iTerm2 can make, the table keeps its name and the built-in profile is
+`PyTTY Default`.
+
 ```toml
 [profiles.work]
 command = [\"/bin/bash\", \"-l\"]      # instead of terminal.command
