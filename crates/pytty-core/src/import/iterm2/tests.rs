@@ -2,7 +2,8 @@ use std::path::{Path, PathBuf};
 
 use super::*;
 use crate::config::Appearance;
-use crate::config::{Config, PercentOrCount};
+use crate::config::{Config, CursorStyleName, OptionAsAltName, PercentOrCount};
+use crate::import::testing::{GENERAL, assert_general_settings_stay};
 
 /// Synthetic preferences (no real user data): a default profile and a "Prod" profile with
 /// a hotkey window, plus a dynamic profile inheriting from Prod.
@@ -36,7 +37,7 @@ fn imports_profiles_and_settings() {
     let dir = temp_dir("full");
     let config_path = dir.join("config.toml");
     let plan = plan(&binary_sources(&dir), &config_path).unwrap();
-    assert_eq!(plan.profiles, ["Default", "Prod", "Dyn"]);
+    assert_eq!(plan.profiles, ["iTerm2 Default", "Prod", "Dyn"]);
     assert_eq!(
         plan.triggers, 4,
         "highlight, notify, and send text for Prod and Dyn (inherited)"
@@ -44,20 +45,27 @@ fn imports_profiles_and_settings() {
     assert_eq!(plan.link_rules, 1);
     let config = plan.apply().unwrap();
 
-    assert_eq!(config.default_profile.as_deref(), Some("Default"));
-    assert_eq!(config.theme.dark, "pytty-dark");
-    assert_eq!(config.theme.light, "pytty-light");
+    assert_eq!(config.built_in_profile(), "Default");
+    assert_eq!(config.default_profile.as_deref(), Some("iTerm2 Default"));
     assert!(plan.scheme_files.is_empty());
-    let default = &config.profiles["Default"];
+    let default = &config.profiles["iTerm2 Default"];
     assert_eq!(default.font_family.as_deref(), Some("Source Code Pro"));
     assert_eq!(default.font_size, Some(13.0));
     assert_eq!(default.dark_theme, None);
     assert_eq!(default.light_theme, None);
+    assert_eq!(default.cursor_style, Some(CursorStyleName::Bar));
+    assert_eq!(default.cursor_blink, Some(true));
+    assert_eq!(default.option_as_alt, Some(OptionAsAltName::Left));
+    assert_eq!(default.close_on_exit, Some(true));
+    assert_eq!(default.ligatures, Some(false));
+    assert_eq!(default.line_height, Some(1.2));
+    assert_eq!(default.cell_width, None, "1 is the default");
     let prod = &config.profiles["Prod"];
     assert_eq!(
         prod.command.as_deref(),
         Some(&["ssh".to_owned(), "prod.example.com".to_owned()][..])
     );
+    assert_eq!(prod.cursor_style, None, "it sets no cursor");
     assert_eq!(prod.cwd.as_deref(), Some("/tmp"));
     assert_eq!(prod.badge.as_deref(), Some("PROD"));
     assert_eq!(prod.dark_theme, None);
@@ -84,18 +92,7 @@ fn imports_profiles_and_settings() {
     );
     assert_eq!(dynamic.command, None, "its own Custom Command = No wins");
 
-    // Global settings from the default profile and iTerm2's preferences.
-    assert_eq!(config.terminal.cursor_style.as_str(), "bar");
-    assert!(config.terminal.cursor_blink);
-    assert_eq!(config.terminal.option_as_alt.as_str(), "left");
-    assert!((config.window.opacity - 0.9).abs() < 1e-6);
-    assert!(config.window.blur);
-    assert_eq!((config.window.columns, config.window.rows), (120, 40));
-    assert!(!config.font.ligatures);
-    assert!((config.font.line_height - 1.2).abs() < 1e-6);
-    assert_eq!(config.notifications.bell.as_str(), "visual");
-    assert!(!config.clipboard.copy_on_select);
-    assert!(!config.window.confirm_close);
+    assert_general_settings_stay(&plan);
     assert_eq!(config.hotkey.shortcut, "ctrl+grave");
     assert_eq!(config.hotkey.position.as_str(), "top");
     assert_eq!(config.hotkey.height, Some(PercentOrCount::Percent(50)));
@@ -161,6 +158,11 @@ fn imports_profiles_and_settings() {
         "session.name",
         "Run",
         "Hotkey",
+        "\"Opacity\" to 0.9 in Settings > Window",
+        "\"Blur background\" to on in Settings > Window",
+        "\"Columns\" to 120 in Settings > Window",
+        "\"Confirm close\" to off in Settings > Window",
+        "in Settings > Notifications",
     ] {
         assert!(
             table.contains(expected),
@@ -183,7 +185,7 @@ fn keeps_the_users_file_and_never_writes_iterm2s() {
     let plan = plan(&sources, &config_path).unwrap();
     assert!(
         plan.new_text
-            .starts_with("# my settings\ndefault_profile = \"Default\"\n"),
+            .starts_with("# my settings\ndefault_profile = \"iTerm2 Default\"\n"),
         "{}",
         plan.new_text
     );
@@ -203,9 +205,10 @@ fn keeps_the_users_file_and_never_writes_iterm2s() {
             .any(|s| s.profile.as_deref() == Some("Dyn") && s.setting == "profile")
     );
     let diff = plan.diff();
-    assert!(diff.contains("+default_profile = \"Default\""), "{diff}");
-    assert!(diff.contains("+dark = \"pytty-dark\""), "{diff}");
-    assert!(diff.contains("+light = \"pytty-light\""), "{diff}");
+    assert!(
+        diff.contains("+default_profile = \"iTerm2 Default\""),
+        "{diff}"
+    );
     assert!(plan.scheme_files.is_empty());
     assert_eq!(
         std::fs::read_to_string(&config_path).unwrap(),
@@ -385,5 +388,80 @@ fn imports_global_and_profile_key_maps_and_skips_shadowed_entries() {
             .iter()
             .any(|s| s.reason.contains("no shortcut name"))
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The goal: "Default" is the same before and after an import.
+#[test]
+fn the_general_settings_stay() {
+    for text in [None, Some(""), Some(GENERAL)] {
+        let dir = temp_dir("stay");
+        let config_path = dir.join("config.toml");
+        if let Some(text) = text {
+            std::fs::write(&config_path, text).unwrap();
+        }
+        let plan = plan(&binary_sources(&dir), &config_path).unwrap();
+        assert_general_settings_stay(&plan);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// A profile "Default" gets another name, also where the import refers to it. A dynamic
+/// profile still finds it as its parent.
+#[test]
+fn a_profile_with_the_name_of_the_built_in_one_gets_another_name() {
+    let dir = temp_dir("reserved");
+    let plist_path = dir.join("com.googlecode.iterm2.plist");
+    let string = |text: &str| Value::String(text.into());
+    let dict = |pairs: Vec<(&str, Value)>| -> Value {
+        Value::Dictionary(pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
+    };
+    let trigger = dict(vec![
+        ("regex", string("x")),
+        ("action", string("MarkTrigger")),
+    ]);
+    let root = dict(vec![
+        ("Default Bookmark Guid", string("w")),
+        (
+            "New Bookmarks",
+            Value::Array(vec![
+                dict(vec![("Name", string("Work")), ("Guid", string("w"))]),
+                dict(vec![
+                    ("Name", string("Default")),
+                    ("Guid", string("d")),
+                    ("Badge Text", string("MINE")),
+                    ("Triggers", Value::Array(vec![trigger])),
+                    ("Has Hotkey", Value::Boolean(true)),
+                    ("HotKey Characters Ignoring Modifiers", string("`")),
+                    ("HotKey Modifier Flags", Value::Integer(262_144.into())),
+                ]),
+            ]),
+        ),
+    ]);
+    root.to_file_binary(&plist_path).unwrap();
+    let dynamic = dir.join("DynamicProfiles");
+    std::fs::create_dir(&dynamic).unwrap();
+    std::fs::write(
+        dynamic.join("child.json"),
+        r#"{"Profiles": [{"Name": "Child", "Guid": "c", "Dynamic Profile Parent Name": "Default"}]}"#,
+    )
+    .unwrap();
+    let sources = Sources {
+        plist: Some(plist_path),
+        dynamic_profiles: Some(dynamic),
+    };
+
+    let plan = plan(&sources, &dir.join("config.toml")).unwrap();
+
+    assert_eq!(plan.profiles, ["Work", "iTerm2 Default", "Child"]);
+    let config = Config::from_toml(&plan.new_text).unwrap();
+    assert_eq!(config.built_in_profile(), "Default");
+    assert_eq!(config.default_profile.as_deref(), Some("Work"));
+    assert_eq!(config.hotkey.profile.as_deref(), Some("iTerm2 Default"));
+    assert_eq!(
+        config.triggers[0].profile.as_deref(),
+        Some("iTerm2 Default")
+    );
+    assert_eq!(config.profiles["Child"].badge.as_deref(), Some("MINE"));
     let _ = std::fs::remove_dir_all(&dir);
 }

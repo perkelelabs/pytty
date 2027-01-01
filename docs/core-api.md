@@ -671,12 +671,19 @@ plan.skipped;           // the same as data: Vec<Skipped { profile, setting, rea
 plan.apply()?;          // writes themes/*.toml and config.toml; the watcher reloads it
 ```
 
-`plan` maps every iTerm2 profile to `[profiles.<name>]` (font, colours as scheme files,
-command, directory, badge, switching rules), global settings from the default profile and
-iTerm2's preferences, triggers, the default profile's smart selection rules and the hotkey
-window; see config.md "Importing from iTerm2". Existing pytty profiles with the same name
-are left alone, and the result is validated before anything is written. The CLI is
-`pytty import iterm2 [--dry-run]`.
+`plan` maps every iTerm2 profile to `[profiles.<name>]` (font, cursor, Option as Alt, closing
+on exit, command, directory, badge, switching rules), triggers, the default profile's smart
+selection rules, key bindings and the hotkey window; see config.md "Importing from iTerm2".
+Existing pytty profiles with the same name are left alone, and the result is validated before
+anything is written. The CLI is `pytty import iterm2 [--dry-run]`.
+
+An import does not change the general settings, which are the built-in profile. `Editor` in
+`import.rs` has this rule for every importer: `set` writes only `default_profile` and
+`hotkey.*`, and `leave` lists a setting that pytty has only for all profiles, with the value and
+the page to set it on (nothing when the value is the same). `set_default_profile` keeps the
+`default_profile` of the file. `name_beside_built_in` gives an imported profile with a name of
+the built-in one the name of its terminal ("iTerm2 Default"). `add_profile` leaves out a field
+with a value that pytty does not take.
 
 Windows Terminal has the same shape, for the Windows frontend's first-launch offer:
 
@@ -688,9 +695,8 @@ let plan = windows_terminal::plan(&sources, ws.config_path().unwrap())?;
 plan.keybindings;       // also: profiles, diff(), skipped_table(), skipped, apply()
 ```
 
-It maps `profiles.defaults` to the top level, each visible profile to `[profiles.<name>]`,
-the default profile's window settings, key bindings to `[keybindings]` and the quake window
-to `[hotkey]`; see config.md "Importing from Windows Terminal". `ImportPlan`, `Skipped` and
+It maps each visible profile, with `profiles.defaults` filled in, to `[profiles.<name>]`, key
+bindings to `[keybindings]` and the quake window to `[hotkey]`; see config.md "Importing from Windows Terminal". `ImportPlan`, `Skipped` and
 `ImportError` are shared (`pytty_core::import`). The CLI is `pytty import windows-terminal
 [--settings FILE] [--dry-run]`.
 

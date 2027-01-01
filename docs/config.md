@@ -481,8 +481,8 @@ table. `default_profile`, `hotkey.profile` and the `profile` of a trigger can na
 `hotkey.profile = "Default"` the hotkey window uses the general settings also when
 `default_profile` names another profile. A new profile cannot have the name `Default` or
 `PyTTY Default`, in any case. When the file already has a table `[profiles.Default]`, which
-the import from iTerm2 can make, the table keeps its name and the built-in profile is
-`PyTTY Default`.
+an import from iTerm2 of an earlier version can make, the table keeps its name and the
+built-in profile is `PyTTY Default`. An import does not change the general settings.
 
 ```toml
 [profiles.work]
@@ -623,22 +623,26 @@ its stderr. If it ended programs before that, it can print the answer with `back
 keeping your comments; `--dry-run` prints the diff instead, `--plist`, `--dynamic-profiles`
 and `--config` pick other files. iTerm2's files are only read.
 
-- Every profile becomes `[profiles.<name>]`: font family and size, command, working directory,
-  badge and automatic profile switching rules (`when`); the default profile becomes
-  `default_profile`.
-- `[theme]` is set to `pytty-dark` and `pytty-light`.
-- From the default profile: cursor, Option-as-Alt, transparency and blur, window size,
-  ligatures and spacing, bell, closing on exit; its smart selection rules that open a URL or
-  file become `[[links.rules]]`.
+- Every profile becomes `[profiles.<name>]`: font family and size, ligatures and spacing,
+  cursor, Option-as-Alt, closing on exit, command, working directory, badge and automatic
+  profile switching rules (`when`). A profile with the name `Default` becomes
+  `[profiles."iTerm2 Default"]`, because `Default` is the built-in profile.
+- The default profile becomes `default_profile`, when this file does not have it yet.
+- The general settings do not change. Transparency and blur, window size, bell, copy on
+  select, confirm quit and the undo time are for all profiles in pytty: the list at the end
+  names the value and the page of the settings window to set it on.
+- The smart selection rules of the default profile that open a URL or file become
+  `[[links.rules]]`.
 - Triggers (highlight, notification, send text, mark) become `[[triggers]]`, scoped to their
   profile.
 - `GlobalKeyMap` entries that send escape sequences, text, or hex bytes (or ignore a pytty
   default) become `[keybindings]`, and each profile's `Keyboard Map` becomes
   `[profiles.<name>.keybindings]` (dropping profile entries shadowed by `GlobalKeyMap`).
-- The hotkey window profile becomes `[hotkey]`; copy on select and confirm quit carry over.
+- The hotkey window profile becomes `[hotkey]`.
 
-Everything else is listed at the end, with the reason. Fonts are stored by PostScript name
-in iTerm2; check the guessed family names the report mentions.
+Key bindings, the hotkey window, link rules and the triggers of the default profile apply to
+all profiles of pytty. Everything else is listed at the end, with the reason. Fonts are stored
+by PostScript name in iTerm2; check the guessed family names the report mentions.
 
 ## Importing from Windows Terminal
 
@@ -649,23 +653,26 @@ and Canary) or an unpackaged install (`%LOCALAPPDATA%\Microsoft\Windows Terminal
 `--settings` picks another file, `--dry-run` prints the diff, `--config` picks the pytty
 file. `settings.json` is only read.
 
-- `profiles.defaults` becomes the top level (`[font]`, `[theme]`, `[colors]`, `[terminal]`
-  command, directory and environment); every visible profile becomes `[profiles.<name>]`
-  with what it sets itself: command line, starting directory (`%USERPROFILE%` as `~`, other
-  `%VARIABLES%` expanded), environment, font face and size, colour scheme (light and dark
-  pairs too) and colour overrides. Schemes are written to `themes/wt-<name>.toml`, the
-  built-in ones (Campbell, One Half Dark...) included. WSL and PowerShell profiles that
-  Windows Terminal generates get `wsl.exe -d <name>` and `pwsh.exe`.
-- From the default profile: cursor shape, opacity and acrylic (`window.blur`), padding,
-  closing on exit, bell, bright bold text, font weight, features and axes, background image.
+- Every visible profile becomes `[profiles.<name>]` with what it sets and what it gets from
+  `profiles.defaults`; its own settings win. These are the command line, starting directory
+  (`%USERPROFILE%` as `~`, other `%VARIABLES%` expanded), environment, font face, size,
+  weight, features and axes, colour scheme (light and dark pairs too), colour overrides,
+  cursor shape, bright bold text, background image and closing on exit. Schemes are written to
+  `themes/wt-<name>.toml`, the built-in ones (Campbell, One Half Dark...) included. WSL and
+  PowerShell profiles that Windows Terminal generates get `wsl.exe -d <name>` and `pwsh.exe`.
+- A profile with the name `Default` becomes `[profiles."Windows Terminal Default"]`, because
+  `Default` is the built-in profile.
+- The default profile becomes `default_profile`, when this file does not have it yet.
+- The general settings do not change. Opacity and acrylic, padding, bell, window size, copy on
+  select, confirm close and the light/dark theme are for all profiles in pytty: the list at the
+  end names the value and the page of the settings window to set it on.
 - Key bindings (`actions` and `keybindings`, also the 1.21 form with ids) whose command
   pytty has — including `sendInput` — become `[keybindings]`, unbound keys `"unbind"`.
 - The quake window (`quakeMode` or `globalSummon` of `_quake`) becomes `[hotkey]`: its key,
   at the top, half the screen, its dropdown duration, monitor and desktop.
-- Window size, copy on select, confirm close and the light/dark theme carry over.
 
-Everything else is listed at the end, with the reason. Only what `settings.json` says is
-imported: a scheme or quake key you never set stays pytty's default.
+Key bindings and the hotkey window apply to all profiles of pytty. Everything else is listed at
+the end, with the reason. Only what `settings.json` says is imported: a scheme or quake key you never set stays pytty's default.
 
 ## Keybindings
 

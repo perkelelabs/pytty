@@ -1420,12 +1420,20 @@ pytty import iterm2 --dry-run   # show what would change
 pytty import iterm2             # write it
 ```
 
-This brings over your iTerm2 profiles (font, command, directory, badge, automatic
-switching rules), triggers, smart selection rules that open links, the hotkey window and
-the settings pytty has in common with iTerm2, setting the colour schemes to PyTTY Dark and
-PyTTY Light. iTerm2's own files are only read. Anything
-that could not be carried over is listed at the end with the reason. On macOS the settings
-window offers the import on first launch when it finds iTerm2's preferences.
+This brings over your iTerm2 profiles (font, cursor, Option as Alt, closing on exit, command,
+directory, badge, automatic switching rules), triggers, smart selection rules that open links,
+key bindings and the hotkey window. iTerm2's own files are only read.
+
+The import adds profiles and does not change your general settings. The default profile of iTerm2
+becomes the profile of new windows, when you have not selected one yet. To use the settings that
+pytty had before the import, select "None" in "Default profile". An iTerm2 profile with the name
+"Default" becomes "iTerm2 Default", because "Default" is the name of the general settings.
+
+Transparency, blur, the window size, the bell, copy on select and the question at quit are for
+all profiles in pytty. The import does not set them. The list at the end names each one that is
+different from yours, with the value and the page of the settings window where you can set it. It
+also names everything else that is not imported, with the reason. On macOS the settings window
+offers the import on first launch when it finds iTerm2's preferences.
 
 ## Migrating from Windows Terminal
 
@@ -1435,10 +1443,15 @@ pytty import windows-terminal             # write it
 ```
 
 This brings over your Windows Terminal profiles (command line, starting directory,
-environment, font, colour schemes), the defaults all profiles share, key bindings pytty has
-an action for, the quake window as pytty's hotkey window, and opacity, acrylic, cursor,
-padding and bell. `settings.json` is only read; anything left out is listed with the
-reason.
+environment, font, colour schemes, cursor, background image, closing on exit), key bindings
+pytty has an action for, and the quake window as pytty's hotkey window. What you set for all
+profiles in Windows Terminal (`profiles.defaults`) goes into each imported profile.
+`settings.json` is only read.
+
+The import adds profiles and does not change your general settings, as the import from iTerm2
+above. Opacity, acrylic, padding, the bell, the window size, copy on select and the light or dark
+theme are for all profiles in pytty: the list of what is not imported names the value and the
+page of the settings window where you can set it.
 
 ## Session restore and privacy
 

@@ -1,12 +1,11 @@
-//! Import iTerm2 settings: profiles (font, cursor, transparency, directory,
-//! command, badge, triggers, smart selection rules, automatic profile switching), the
-//! hotkey window and the global settings pytty has. iTerm2's preferences (a binary plist)
-//! and dynamic profiles (JSON or plist) are only read, never written.
+//! Import iTerm2 settings: profiles (font, cursor, directory, command, badge, triggers, smart
+//! selection rules, automatic profile switching) and the hotkey window. iTerm2's preferences (a
+//! binary plist) and dynamic profiles (JSON or plist) are only read, never written.
 //!
-//! Every iTerm2 profile becomes a `[profiles.<name>]` table and the default one becomes
-//! `default_profile`; settings pytty keeps globally (cursor, window, bell...) come from the
-//! default profile, and `[theme]` is set to `pytty-dark` / `pytty-light`. Everything that
-//! could not be carried over is listed in [`ImportPlan::skipped`].
+//! Every iTerm2 profile becomes a `[profiles.<name>]` table with its settings, and the default
+//! one becomes `default_profile`. The general settings of pytty stay as they are: what pytty
+//! has only there (transparency, window size, bell...) and everything else that could not be
+//! carried over is listed in [`ImportPlan::skipped`].
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -15,10 +14,14 @@ use plist::{Dictionary, Value};
 use pytty_vt::{KeyCode, Mods};
 use toml_edit::{Array, InlineTable, Item, Table};
 
-use super::{Editor, read_error, regex_problem};
+use super::{Editor, name_beside_built_in, read_error, regex_problem};
 pub use super::{ImportError, ImportPlan, Skipped};
 use crate::action::{Key, KeyBindings, KeyChord, Platform, SendBinding, SendKind, SendScope};
 use crate::config::file::toml_keybinding_value;
+use crate::config::schema::ConfigValue;
+
+/// The name of the terminal, in the name of a profile that cannot have its own.
+const TERMINAL: &str = "iTerm2";
 
 /// Where iTerm2 keeps its settings.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -54,7 +57,7 @@ impl Sources {
 pub fn plan(sources: &Sources, config_path: &Path) -> Result<ImportPlan, ImportError> {
     let loaded = load(sources)?;
     if loaded.profiles.is_empty() {
-        return Err(ImportError::Nothing("iTerm2"));
+        return Err(ImportError::Nothing(TERMINAL));
     }
     let mut import = Import(Editor::open(config_path)?);
     import.run(&loaded);
@@ -127,6 +130,14 @@ fn load(sources: &Sources) -> Result<Loaded, ImportError> {
                 }
                 push_profile(&mut loaded.profiles, merged);
             }
+        }
+    }
+    // After the dynamic profiles, which name their parent as iTerm2 does.
+    let mut names: Vec<String> = loaded.profiles.iter().map(|p| p.name.clone()).collect();
+    for (index, profile) in loaded.profiles.iter_mut().enumerate() {
+        if let Some(name) = name_beside_built_in(TERMINAL, &profile.name, &names) {
+            names[index].clone_from(&name);
+            profile.name = name;
         }
     }
     Ok(loaded)
@@ -254,14 +265,24 @@ impl Import {
             }
             let is_default = default.is_some_and(|d| std::ptr::eq(d, profile));
             self.profile(profile, is_default, &global_chords);
+            let shared = match default {
+                Some(default) if !is_default => window_settings(&default.dict),
+                _ => Vec::new(),
+            };
+            for (setting, option, value) in window_settings(&profile.dict) {
+                // The default profile tells it already.
+                if !shared.contains(&(setting, option, value.clone())) {
+                    self.leave(Some(&profile.name), setting, option, value);
+                }
+            }
             if is_default {
-                self.global_from_default(profile);
+                self.unsupported(profile);
             }
         }
         if let Some(default) = default
             && !existing.contains(&default.name)
         {
-            self.set(None, "default_profile", default.name.as_str());
+            self.set_default_profile(&default.name);
         }
         if let Some(profile) = loaded.profiles.iter().find(|p| has_hotkey(&p.dict)) {
             self.hotkey(profile);
@@ -295,6 +316,8 @@ impl Import {
         if boolean(d, "Use Non-ASCII Font") == Some(true) {
             self.skip(Some(name), "Non Ascii Font", "use `font.fallback` instead");
         }
+        font_details(d, &mut table);
+        self.terminal_details(name, d, &mut table);
 
         // Command and working directory.
         match string(d, "Custom Command") {
@@ -458,40 +481,37 @@ impl Import {
         table
     }
 
-    /// Settings pytty keeps for all sessions, from the default profile.
-    fn global_from_default(&mut self, profile: &Profile) {
-        let name = Some(profile.name.as_str());
-        let d = &profile.dict;
-        // PyTTY's built-in themes follow iTerm2's defaults; use them globally so
-        // profiles do not override `[theme]` on import.
-        self.set(name, "theme.dark", "pytty-dark");
-        self.set(name, "theme.light", "pytty-light");
-        if let Some(t) = integer(d, "Cursor Type") {
-            match t {
-                0 => self.set(name, "terminal.cursor_style", "underline"),
-                1 => self.set(name, "terminal.cursor_style", "bar"),
-                2 => self.set(name, "terminal.cursor_style", "block"),
-                _ => {}
-            }
+    /// The cursor, Option as Alt and closing on exit of a profile.
+    fn terminal_details(&mut self, name: &str, d: &Dictionary, table: &mut Table) {
+        let cursor = match integer(d, "Cursor Type") {
+            Some(0) => Some("underline"),
+            Some(1) => Some("bar"),
+            Some(2) => Some("block"),
+            _ => None,
+        };
+        if let Some(cursor) = cursor {
+            table["cursor_style"] = toml_edit::value(cursor);
         }
         if let Some(blink) = boolean(d, "Blinking Cursor") {
-            self.set(name, "terminal.cursor_blink", blink);
+            table["cursor_blink"] = toml_edit::value(blink);
         }
-        let left = integer(d, "Option Key Sends").is_some_and(|v| v != 0);
-        let right = integer(d, "Right Option Key Sends").is_some_and(|v| v != 0);
-        let option = match (left, right) {
-            (true, true) => "both",
-            (true, false) => "left",
-            (false, true) => "right",
-            (false, false) => "none",
-        };
-        self.set(name, "terminal.option_as_alt", option);
+        let left = integer(d, "Option Key Sends");
+        let right = integer(d, "Right Option Key Sends");
+        if left.is_some() || right.is_some() {
+            let sends = |side: Option<i64>| side.is_some_and(|v| v != 0);
+            table["option_as_alt"] = toml_edit::value(match (sends(left), sends(right)) {
+                (true, true) => "both",
+                (true, false) => "left",
+                (false, true) => "right",
+                (false, false) => "none",
+            });
+        }
         match d.get("Close Sessions On End") {
-            Some(Value::Boolean(close)) => self.set(name, "terminal.close_on_exit", *close),
+            Some(Value::Boolean(close)) => table["close_on_exit"] = toml_edit::value(*close),
             Some(_) => match integer(d, "Close Sessions On End") {
-                Some(0 | 1) => self.set(name, "terminal.close_on_exit", true),
+                Some(0 | 1) => table["close_on_exit"] = toml_edit::value(true),
                 Some(2) => self.skip(
-                    name,
+                    Some(name),
                     "Close Sessions On End",
                     "restarting the session is not supported",
                 ),
@@ -499,40 +519,12 @@ impl Import {
             },
             None => {}
         }
-        if let Some(transparency) = number(d, "Transparency").filter(|t| *t > 0.0) {
-            self.set(
-                name,
-                "window.opacity",
-                ((1.0 - transparency) * 100.0).round() / 100.0,
-            );
-        }
-        if let Some(blur) = boolean(d, "Blur") {
-            self.set(name, "window.blur", blur);
-        }
-        if let Some(columns) = integer(d, "Columns") {
-            self.set(name, "window.columns", columns);
-        }
-        if let Some(rows) = integer(d, "Rows") {
-            self.set(name, "window.rows", rows);
-        }
-        if let Some(ligatures) = boolean(d, "ASCII Ligatures") {
-            self.set(name, "font.ligatures", ligatures);
-        }
-        if let Some(spacing) = number(d, "Horizontal Spacing").filter(|s| (*s - 1.0).abs() > 1e-6) {
-            self.set(name, "font.cell_width", spacing);
-        }
-        if let Some(spacing) = number(d, "Vertical Spacing").filter(|s| (*s - 1.0).abs() > 1e-6) {
-            self.set(name, "font.line_height", spacing);
-        }
-        let silence = boolean(d, "Silence Bell").unwrap_or(false);
-        let visual = boolean(d, "Visual Bell").unwrap_or(false);
-        let bell = match (silence, visual) {
-            (true, true) => "visual",
-            (true, false) => "none",
-            (false, true) => "both",
-            (false, false) => "sound",
-        };
-        self.set(name, "notifications.bell", bell);
+    }
+
+    /// Settings of the default profile that pytty does not have.
+    fn unsupported(&mut self, profile: &Profile) {
+        let name = Some(profile.name.as_str());
+        let d = &profile.dict;
         if boolean(d, "Unlimited Scrollback") == Some(true)
             || integer(d, "Scrollback Lines").is_some()
         {
@@ -569,14 +561,14 @@ impl Import {
             .unwrap_or_default();
         let flags = integer(d, "HotKey Modifier Flags").unwrap_or(0);
         match hotkey_chord(key, flags) {
-            Some(chord) => self.set(name, "hotkey.shortcut", chord),
+            Some(chord) => self.set("hotkey.shortcut", chord),
             None => self.skip(
                 name,
                 "HotKey",
                 "the shortcut's key could not be converted; set `hotkey.shortcut`",
             ),
         }
-        self.set(name, "hotkey.profile", profile.name.as_str());
+        self.set("hotkey.profile", profile.name.as_str());
         let window_type = integer(d, "Window Type").unwrap_or(0);
         let height = ("Height Percentage", "hotkey.height");
         let width = ("Width Percentage", "hotkey.width");
@@ -588,28 +580,33 @@ impl Import {
             1 | 4 | 15 | 16 => ("fullscreen", ("", "")),
             _ => ("center", height),
         };
-        self.set(name, "hotkey.position", position);
+        self.set("hotkey.position", position);
         if let Some(percent) = integer(d, percent_key).filter(|p| (10..=100).contains(p)) {
-            self.set(name, key, format!("{percent}%"));
+            self.set(key, format!("{percent}%"));
         }
         if let Some(autohide) = boolean(d, "HotKey Window AutoHides") {
-            self.set(name, "hotkey.hide_on_focus_loss", autohide);
+            self.set("hotkey.hide_on_focus_loss", autohide);
         }
         if let Some(space) = integer(d, "Space") {
-            self.set(name, "hotkey.all_workspaces", space == -1);
+            self.set("hotkey.all_workspaces", space == -1);
         }
     }
 
     fn globals(&mut self, globals: &Dictionary) {
         if let Some(copy) = boolean(globals, "CopySelection") {
-            self.set(None, "clipboard.copy_on_select", copy);
+            self.leave(None, "CopySelection", "clipboard.copy_on_select", copy);
         }
         if let Some(prompt) = boolean(globals, "PromptOnQuit") {
             // iTerm2 asks when quitting; pytty asks when closing windows with programs running.
-            self.set(None, "window.confirm_close", prompt);
+            self.leave(None, "PromptOnQuit", "window.confirm_close", prompt);
         }
         if let Some(seconds) = integer(globals, "UndoTimeout").filter(|&n| n >= 0) {
-            self.set(None, "window.undo_close_seconds", seconds.min(3600));
+            self.leave(
+                None,
+                "UndoTimeout",
+                "window.undo_close_seconds",
+                seconds.min(3600),
+            );
         }
         if boolean(globals, "Hotkey") == Some(true) {
             self.skip(
@@ -803,6 +800,51 @@ impl Import {
             }
         }
     }
+}
+
+/// Ligatures and spacing of the font.
+fn font_details(d: &Dictionary, table: &mut Table) {
+    if let Some(ligatures) = boolean(d, "ASCII Ligatures") {
+        table["ligatures"] = toml_edit::value(ligatures);
+    }
+    for (setting, field) in [
+        ("Horizontal Spacing", "cell_width"),
+        ("Vertical Spacing", "line_height"),
+    ] {
+        if let Some(spacing) = number(d, setting).filter(|s| (*s - 1.0).abs() > 1e-6) {
+            table[field] = toml_edit::value(spacing);
+        }
+    }
+}
+
+/// The settings of a profile that belong to a window in pytty, with its option and the value:
+/// (`Columns`, `window.columns`, 120).
+fn window_settings(d: &Dictionary) -> Vec<(&'static str, &'static str, ConfigValue)> {
+    let mut settings = Vec::new();
+    if let Some(transparency) = number(d, "Transparency") {
+        let opacity = ((1.0 - transparency) * 100.0).round() / 100.0;
+        settings.push(("Transparency", "window.opacity", opacity.into()));
+    }
+    if let Some(blur) = boolean(d, "Blur") {
+        settings.push(("Blur", "window.blur", blur.into()));
+    }
+    for (setting, option) in [("Columns", "window.columns"), ("Rows", "window.rows")] {
+        if let Some(count) = integer(d, setting) {
+            settings.push((setting, option, count.into()));
+        }
+    }
+    let silence = boolean(d, "Silence Bell");
+    let visual = boolean(d, "Visual Bell");
+    if silence.is_some() || visual.is_some() {
+        let bell = match (silence.unwrap_or(false), visual.unwrap_or(false)) {
+            (true, true) => "visual",
+            (true, false) => "none",
+            (false, true) => "both",
+            (false, false) => "sound",
+        };
+        settings.push(("Bell", "notifications.bell", bell.into()));
+    }
+    settings
 }
 
 fn has_hotkey(d: &Dictionary) -> bool {
