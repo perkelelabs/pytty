@@ -378,7 +378,11 @@ version has a menu bar.
 
 A profile is a named set of settings, such as a command, a directory, environment
 variables, colour schemes, a font or a badge, that replaces the general settings in the
-panes that use it. A setting that a profile does not set uses the general setting.
+panes that use it. A setting that a profile does not set uses the general setting. A profile
+can also set the cursor, the weight and the spacing of the font, the background image, Option
+as Alt and whether a pane closes when its program ends. The opacity, the padding and the size
+of a window and the bell are general settings only. A change of the command, the directory, the
+environment, the cursor or Option as Alt applies to new panes.
 
 Make and edit profiles on the Profiles page of the settings window (Linux; Windows and
 macOS below):
@@ -395,7 +399,7 @@ macOS below):
 
 On Windows, Settings > Profiles edits one profile at a time: select it in "Profile", or
 click "New profile". Type in "Name" to rename it; "Delete…" asks first. An empty field, a
-checkbox in its third state and "Not set" in a scheme list mean that the profile does not
+checkbox in its third state and "Not set" in a list mean that the profile does not
 set the setting. "Environment" is a box with one `NAME=value` on each line. Duplicate and
 the automatic switching rules of a profile are in the config file on Windows.
 

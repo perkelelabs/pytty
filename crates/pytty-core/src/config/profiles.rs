@@ -18,10 +18,10 @@ use toml_edit::{DocumentMut, InlineTable, Item, Table, TableLike, Value};
 
 use super::diagnostic::dotted_key;
 use super::file::{edit, remove_entry, toml_keybinding_value};
-use super::schema::{SectionInfo, Setting, float};
+use super::schema::{SectionInfo, Setting, float, int};
 use super::{
-    ColorLayer, Config, ConfigError, ConfigFile, ConfigOption, ConfigValue, OptionKind, Profile,
-    ProfileRule,
+    ColorLayer, Config, ConfigError, ConfigFile, ConfigOption, ConfigValue, CursorStyleName,
+    ImageFitName, OptionAsAltName, OptionKind, Profile, ProfileRule,
 };
 use crate::action::KeyChord;
 
@@ -60,6 +60,12 @@ pub(super) fn is_reserved(name: &str) -> bool {
     name.eq_ignore_ascii_case(BUILT_IN_LONG)
 }
 
+/// Whether `name` is one of the two names of the built-in profile, in any case. No new profile
+/// gets such a name.
+pub(crate) fn is_built_in_name(name: &str) -> bool {
+    is_reserved(name) || name.eq_ignore_ascii_case(BUILT_IN)
+}
+
 /// Whether an option of the file `doc` can name the profile `name`: a table or the built-in
 /// profile.
 pub(super) fn has_profile(doc: &DocumentMut, name: &str) -> bool {
@@ -74,6 +80,10 @@ const STARTUP: SectionInfo = SectionInfo {
 const APPEARANCE: SectionInfo = SectionInfo {
     key: "appearance",
     title: "Appearance",
+};
+const BEHAVIOR: SectionInfo = SectionInfo {
+    key: "behavior",
+    title: "Behavior",
 };
 const COLORS: SectionInfo = SectionInfo {
     key: "colors",
@@ -176,6 +186,69 @@ fn fields() -> Vec<Field> {
             UNSET_GENERAL,
         ),
         field(
+            "font_weight",
+            "Font weight",
+            "Weight of regular text, 100 (thin) to 900 (black); 400 is normal.",
+            int(100, 900),
+            APPEARANCE,
+            Some("font.weight"),
+            UNSET_GENERAL,
+        ),
+        field(
+            "font_bold_weight",
+            "Bold font weight",
+            "Weight of bold text, 100 (thin) to 900 (black); 700 is normal.",
+            int(100, 900),
+            APPEARANCE,
+            Some("font.bold_weight"),
+            UNSET_GENERAL,
+        ),
+        field(
+            "ligatures",
+            "Ligatures",
+            "Use the font's programming ligatures.",
+            OptionKind::Bool,
+            APPEARANCE,
+            Some("font.ligatures"),
+            UNSET_GENERAL,
+        ),
+        field(
+            "font_features",
+            "Font features",
+            "Extra OpenType features, such as `ss01`, `cv05=2` or `-zero`, in place of the general ones.",
+            OptionKind::TextList,
+            APPEARANCE,
+            Some("font.features"),
+            UNSET_GENERAL,
+        ),
+        field(
+            "font_variations",
+            "Font variations",
+            "Variable font axes for every style, such as `wdth=87.5`, in place of the general ones.",
+            OptionKind::TextList,
+            APPEARANCE,
+            Some("font.variations"),
+            UNSET_GENERAL,
+        ),
+        field(
+            "line_height",
+            "Line height",
+            "Multiplier on the font's natural line height.",
+            float(0.5, 3.0),
+            APPEARANCE,
+            Some("font.line_height"),
+            UNSET_GENERAL,
+        ),
+        field(
+            "cell_width",
+            "Cell width",
+            "Multiplier on the cell width.",
+            float(0.5, 3.0),
+            APPEARANCE,
+            Some("font.cell_width"),
+            UNSET_GENERAL,
+        ),
+        field(
             "badge",
             "Badge",
             "Text drawn large and translucent in the corner of the pane, such as PROD.",
@@ -194,12 +267,75 @@ fn fields() -> Vec<Field> {
             UNSET_GENERAL,
         ),
         field(
+            "background_opacity",
+            "Background image opacity",
+            "How much the image covers the background colour.",
+            float(0.0, 1.0),
+            APPEARANCE,
+            Some("background.opacity"),
+            UNSET_GENERAL,
+        ),
+        field(
+            "background_fit",
+            "Background image fit",
+            "How the image fills the pane.",
+            ImageFitName::KIND,
+            APPEARANCE,
+            Some("background.fit"),
+            UNSET_GENERAL,
+        ),
+        field(
+            "cursor_style",
+            "Cursor style",
+            "Cursor shape in new panes.",
+            CursorStyleName::KIND,
+            APPEARANCE,
+            Some("terminal.cursor_style"),
+            UNSET_GENERAL,
+        ),
+        field(
+            "cursor_blink",
+            "Blinking cursor",
+            "Blink the cursor in new panes.",
+            OptionKind::Bool,
+            APPEARANCE,
+            Some("terminal.cursor_blink"),
+            UNSET_GENERAL,
+        ),
+        field(
+            "bold_is_bright",
+            "Bold is bright",
+            "Bold text in colours 0-7 uses the bright variants.",
+            OptionKind::Bool,
+            APPEARANCE,
+            Some("terminal.bold_is_bright"),
+            UNSET_GENERAL,
+        ),
+        field(
             "timestamps",
             "Timestamps",
             "Show when each line was printed, in a column at the right of the pane.",
             OptionKind::Bool,
             APPEARANCE,
             Some("terminal.timestamps"),
+            UNSET_GENERAL,
+        ),
+        field(
+            "option_as_alt",
+            "Option as Alt",
+            "macOS: which Option keys act as Alt/Meta in new panes instead of typing special characters.",
+            OptionAsAltName::KIND,
+            BEHAVIOR,
+            Some("terminal.option_as_alt"),
+            UNSET_GENERAL,
+        ),
+        field(
+            "close_on_exit",
+            "Close on exit",
+            "Close a pane when its program ends.",
+            OptionKind::Bool,
+            BEHAVIOR,
+            Some("terminal.close_on_exit"),
             UNSET_GENERAL,
         ),
     ];
@@ -219,7 +355,7 @@ fn fields() -> Vec<Field> {
 
 /// The kind of field `field` of a profile (`font_size`, `colors.background`), and whether a
 /// general option applies when the profile does not set it.
-pub(super) fn field_kind(field: &str) -> Option<(OptionKind, bool)> {
+pub(crate) fn field_kind(field: &str) -> Option<(OptionKind, bool)> {
     fields()
         .into_iter()
         .find(|f| f.key == field)
@@ -237,9 +373,23 @@ fn values(profile: &Profile) -> Vec<(String, ConfigValue)> {
         colors,
         font_family,
         font_size,
+        font_weight,
+        font_bold_weight,
+        font_features,
+        font_variations,
+        ligatures,
+        line_height,
+        cell_width,
         badge,
         background_image,
+        background_opacity,
+        background_fit,
+        cursor_style,
+        cursor_blink,
+        bold_is_bright,
         timestamps,
+        option_as_alt,
+        close_on_exit,
         when: _,
         keybindings: _,
     } = profile;
@@ -251,9 +401,23 @@ fn values(profile: &Profile) -> Vec<(String, ConfigValue)> {
         ("light_theme", light_theme.to_value()),
         ("font_family", font_family.to_value()),
         ("font_size", font_size.to_value()),
+        ("font_weight", font_weight.to_value()),
+        ("font_bold_weight", font_bold_weight.to_value()),
+        ("font_features", font_features.to_value()),
+        ("font_variations", font_variations.to_value()),
+        ("ligatures", ligatures.to_value()),
+        ("line_height", line_height.to_value()),
+        ("cell_width", cell_width.to_value()),
         ("badge", badge.to_value()),
         ("background_image", background_image.to_value()),
+        ("background_opacity", background_opacity.to_value()),
+        ("background_fit", background_fit.to_value()),
+        ("cursor_style", cursor_style.to_value()),
+        ("cursor_blink", cursor_blink.to_value()),
+        ("bold_is_bright", bold_is_bright.to_value()),
         ("timestamps", timestamps.to_value()),
+        ("option_as_alt", option_as_alt.to_value()),
+        ("close_on_exit", close_on_exit.to_value()),
     ]
     .into_iter()
     .map(|(key, value)| (key.to_owned(), value))
@@ -301,7 +465,7 @@ impl Config {
     /// - `key`: `profiles.<name>.<field>`; [`Config::option`] finds it, and
     ///   [`ConfigFile::set`] writes it. `ConfigValue::Unset` removes the field.
     /// - `section` and `section_title`: the group to show it in (`startup`, `appearance`,
-    ///   `colors`).
+    ///   `behavior`, `colors`).
     /// - `value`: what the profile sets, `Unset` when it sets nothing (also for an empty
     ///   table or colour list).
     /// - `default`: what applies when the profile does not set the field: the value in
@@ -449,7 +613,7 @@ fn check_name<'a>(
     }
     // A table `Default` of an import keeps its name, also in another case.
     let keeps = renaming.is_some_and(|old| old.to_lowercase() == lower);
-    if !keeps && (is_reserved(name) || name.eq_ignore_ascii_case(BUILT_IN)) {
+    if !keeps && is_built_in_name(name) {
         return Err("This name is the built-in profile".into());
     }
     Ok(())
@@ -1327,7 +1491,7 @@ mod tests {
         let fields: Vec<&str> = options
             .iter()
             .map(|o| o.key.rsplit("\".").next().unwrap())
-            .take(10)
+            .take(24)
             .collect();
         assert_eq!(
             fields,
@@ -1339,9 +1503,23 @@ mod tests {
                 "light_theme",
                 "font_family",
                 "font_size",
+                "font_weight",
+                "font_bold_weight",
+                "ligatures",
+                "font_features",
+                "font_variations",
+                "line_height",
+                "cell_width",
                 "badge",
                 "background_image",
-                "timestamps"
+                "background_opacity",
+                "background_fit",
+                "cursor_style",
+                "cursor_blink",
+                "bold_is_bright",
+                "timestamps",
+                "option_as_alt",
+                "close_on_exit"
             ]
         );
         // `Config::option` finds them by key.
@@ -1350,6 +1528,17 @@ mod tests {
         assert_eq!(config.option("profiles.\"My Work\".nope"), None);
         assert_eq!(config.option("profiles.nope.cwd"), None);
         assert!(config.profile_options("nope").is_empty());
+    }
+
+    #[test]
+    fn a_field_has_the_kind_of_its_general_option() {
+        let schema = Config::schema();
+        for field in fields() {
+            let Some(key) = field.general else { continue };
+            let general = schema.iter().find(|o| o.key == key);
+            let general = general.unwrap_or_else(|| panic!("{}: no option {key}", field.key));
+            assert_eq!(field.kind, general.kind, "{}", field.key);
+        }
     }
 
     #[test]

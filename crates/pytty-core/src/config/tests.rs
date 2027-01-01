@@ -477,6 +477,63 @@ fn badge_cursor_guide_and_background_image() {
     assert_eq!(Config::default().background_image(None), None);
 }
 
+/// Each of these settings applies to one pane, so a profile can have it: what it sets wins,
+/// and the rest is the general setting.
+#[test]
+fn a_profile_replaces_the_settings_of_a_pane() {
+    let config = Config::from_toml(
+        "[font]\nweight = 300\nbold_weight = 600\nligatures = false\nfeatures = [\"ss01\"]\n\
+         line_height = 1.1\nvariations = [\"wdth=90\"]\n\
+         [background]\nimage = \"/bg.png\"\nopacity = 0.2\nfit = \"tile\"\n\
+         [terminal]\ncursor_style = \"bar\"\ncursor_blink = true\noption_as_alt = \"left\"\n\
+         bold_is_bright = true\nclose_on_exit = false\n\
+         [profiles.none]\n\
+         [profiles.own]\nfont_weight = 500\nfont_bold_weight = 800\nligatures = true\n\
+         font_features = [\"-zero\"]\nfont_variations = []\nline_height = 1.5\ncell_width = 1.2\n\
+         background_opacity = 0.9\nbackground_fit = \"contain\"\ncursor_style = \"underline\"\n\
+         cursor_blink = false\noption_as_alt = \"both\"\nbold_is_bright = false\n\
+         close_on_exit = true\n",
+    )
+    .unwrap();
+    assert!(config.load_problems().is_empty());
+    let size = GridSize::new(80, 24);
+    let session = |profile| config.session_config(profile, Appearance::Dark, size);
+
+    for general in [None, Some("none"), Some("Default")] {
+        assert_eq!(
+            config.profile_font_config(general, 13.0),
+            config.font_config(13.0)
+        );
+        let image = config.background_image(general).unwrap();
+        assert_eq!(
+            (image.opacity, image.fit),
+            (0.2, pytty_frame::ImageFit::Tile)
+        );
+        let session = session(general);
+        assert_eq!(session.cursor_style, CursorStyle::Bar);
+        assert!(session.cursor_blink && session.theme.bold_is_bright);
+        assert_eq!(session.option_as_alt, pytty_vt::OptionAsAlt::Left);
+        assert!(!config.close_on_exit(general));
+    }
+
+    let font = config.profile_font_config(Some("own"), 13.0);
+    assert_eq!((font.weight, font.bold_weight), (500.0, 800.0));
+    assert_eq!(font.features, ["-zero"]);
+    assert!(font.variations.is_empty());
+    assert_eq!((font.line_height, font.cell_width), (1.5, 1.2));
+    let image = config.background_image(Some("own")).unwrap();
+    assert_eq!(image.path, Path::new("/bg.png"));
+    assert_eq!(
+        (image.opacity, image.fit),
+        (0.9, pytty_frame::ImageFit::Contain)
+    );
+    let own = session(Some("own"));
+    assert_eq!(own.cursor_style, CursorStyle::Underline);
+    assert!(!own.cursor_blink && !own.theme.bold_is_bright);
+    assert_eq!(own.option_as_alt, pytty_vt::OptionAsAlt::Both);
+    assert!(config.close_on_exit(Some("own")));
+}
+
 #[test]
 fn timestamps_with_profile_override() {
     let config =

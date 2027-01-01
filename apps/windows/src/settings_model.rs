@@ -626,18 +626,36 @@ pub fn program_to_check(option: &ConfigOption, value: &ConfigValue) -> Option<St
     (current != Some(program)).then(|| program.clone())
 }
 
-/// The choice a value (or, when unset, the default) selects.
-pub fn choice_index(option: &ConfigOption) -> Option<usize> {
+/// The entries of the drop-down of a choice as (value, label). A field of a profile starts
+/// with "Not set" and the general setting.
+pub fn choice_entries(option: &ConfigOption) -> Vec<(ConfigValue, String)> {
     let OptionKind::Choice(choices) = option.kind else {
-        return None;
+        return Vec::new();
     };
+    let not_set = is_profile_field(option).then(|| {
+        let general = option.default.as_str().unwrap_or_default();
+        let label = choices
+            .iter()
+            .find(|c| c.value == general)
+            .map_or(general, |c| c.label);
+        (ConfigValue::Unset, format!("Not set ({label})"))
+    });
+    not_set
+        .into_iter()
+        .chain(choices.iter().map(|c| (c.value.into(), c.label.to_owned())))
+        .collect()
+}
+
+/// The entry of [`choice_entries`] that a value selects: when unset, "Not set" for a field of
+/// a profile, else the default.
+pub fn choice_index(option: &ConfigOption) -> Option<usize> {
     let current = match &option.value {
-        ConfigValue::Unset => &option.default,
+        ConfigValue::Unset if !is_profile_field(option) => &option.default,
         value => value,
     };
-    choices
+    choice_entries(option)
         .iter()
-        .position(|c| Some(c.value) == current.as_str())
+        .position(|(value, _)| value == current)
 }
 
 /// The help under an option. A profile option adds what to do when the config has no
@@ -2020,6 +2038,29 @@ mod tests {
         assert_eq!(switch_value(2), ConfigValue::Unset);
         assert_eq!(switch_value(1), ConfigValue::Bool(true));
         assert_eq!(switch_value(0), ConfigValue::Bool(false));
+    }
+
+    #[test]
+    fn a_profile_choice_has_an_entry_for_not_set() {
+        let config = Config::from_toml(
+            "[terminal]\ncursor_style = \"bar\"\n[profiles.work]\noption_as_alt = \"left\"\n",
+        )
+        .unwrap();
+        let style = config.option("profiles.work.cursor_style").unwrap();
+        let entries = choice_entries(&style);
+        assert_eq!(entries[0], (ConfigValue::Unset, "Not set (Bar)".to_owned()));
+        assert_eq!(entries[1], ("block".into(), "Block".to_owned()));
+        assert_eq!(choice_index(&style), Some(0));
+        let alt = config.option("profiles.work.option_as_alt").unwrap();
+        let selected = choice_index(&alt).unwrap();
+        assert_eq!(choice_entries(&alt)[selected].0, "left".into());
+
+        // The general option has no such entry.
+        let general = config.option("terminal.cursor_style").unwrap();
+        assert_eq!(choice_entries(&general).len(), entries.len() - 1);
+        assert_eq!(choice_index(&general), Some(1));
+        let weight = config.option("profiles.work.font_weight").unwrap();
+        assert_eq!(default_hint(&weight), "Not set: 400");
     }
 
     #[test]

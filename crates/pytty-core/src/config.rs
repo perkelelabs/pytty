@@ -19,7 +19,7 @@ mod pages;
 mod private_fs;
 mod problems;
 mod profile_choices;
-mod profiles;
+pub(crate) mod profiles;
 #[cfg(test)]
 mod reference;
 pub mod schema;
@@ -854,12 +854,35 @@ pub struct Profile {
     pub font_family: Option<String>,
     /// Points at the default zoom; window zoom scales it.
     pub font_size: Option<f32>,
+    /// Instead of the setting of `[font]` with the same name, as the fields up to
+    /// `cell_width`.
+    pub font_weight: Option<u16>,
+    pub font_bold_weight: Option<u16>,
+    pub font_features: Option<Vec<String>>,
+    pub font_variations: Option<Vec<String>>,
+    pub ligatures: Option<bool>,
+    pub line_height: Option<f32>,
+    pub cell_width: Option<f32>,
     /// Text drawn large and translucent in the pane's corner, e.g. `"PROD"`.
     pub badge: Option<String>,
     /// Background image instead of `background.image`.
     pub background_image: Option<String>,
+    /// Instead of `background.opacity`, also for the general image.
+    pub background_opacity: Option<f32>,
+    /// Instead of `background.fit`, also for the general image.
+    pub background_fit: Option<ImageFitName>,
+    /// Instead of `terminal.cursor_style`, for new panes.
+    pub cursor_style: Option<CursorStyleName>,
+    /// Instead of `terminal.cursor_blink`, for new panes.
+    pub cursor_blink: Option<bool>,
+    /// Instead of `terminal.bold_is_bright`.
+    pub bold_is_bright: Option<bool>,
     /// Timestamps instead of `terminal.timestamps`.
     pub timestamps: Option<bool>,
+    /// Instead of `terminal.option_as_alt`, for new panes.
+    pub option_as_alt: Option<OptionAsAltName>,
+    /// Instead of `terminal.close_on_exit`.
+    pub close_on_exit: Option<bool>,
     /// Switch panes to this profile automatically while one of these rules matches.
     pub when: Vec<ProfileRule>,
     /// Per-profile send-to-terminal keybindings and `unbind` entries (single chords only).
@@ -1341,8 +1364,8 @@ impl Config {
         self.profile_font_config(None, points)
     }
 
-    /// The font for a pane using `profile` (its `font_family`, and its `font_size` scaled
-    /// by the window's zoom) at the window's `points`.
+    /// The font for a pane using `profile` (its font fields, with `font_size` scaled by the
+    /// window's zoom) at the window's `points`.
     pub fn profile_font_config(
         &self,
         profile: Option<&str>,
@@ -1366,27 +1389,40 @@ impl Config {
             };
         }
         families.extend(font.fallback.iter().cloned());
-        let mut features: Vec<String> = if font.ligatures {
+        let ligatures = profile.and_then(|p| p.ligatures).unwrap_or(font.ligatures);
+        let mut features: Vec<String> = if ligatures {
             Vec::new()
         } else {
             vec!["-calt".into(), "-liga".into()]
         };
-        features.extend(font.features.iter().cloned());
+        let own_features = profile.and_then(|p| p.font_features.as_ref());
+        features.extend(own_features.unwrap_or(&font.features).iter().cloned());
+        let weight = profile.and_then(|p| p.font_weight).unwrap_or(font.weight);
+        let bold_weight = profile
+            .and_then(|p| p.font_bold_weight)
+            .unwrap_or(font.bold_weight);
         pytty_text::FontConfig {
             families,
             size: points,
-            weight: f32::from(font.weight),
-            bold_weight: f32::from(font.bold_weight),
+            weight: f32::from(weight),
+            bold_weight: f32::from(bold_weight),
             features,
             font_files: font.files.iter().map(|f| expand_home(f)).collect(),
-            line_height: font.line_height,
-            cell_width: font.cell_width,
+            line_height: profile
+                .and_then(|p| p.line_height)
+                .unwrap_or(font.line_height),
+            cell_width: profile
+                .and_then(|p| p.cell_width)
+                .unwrap_or(font.cell_width),
             builtin_sprites: font.builtin_box_drawing,
             thicken: font.thicken,
             bold_family: font.bold_family.clone(),
             italic_family: font.italic_family.clone(),
             bold_italic_family: font.bold_italic_family.clone(),
-            variations: font.variations.clone(),
+            variations: profile
+                .and_then(|p| p.font_variations.as_ref())
+                .unwrap_or(&font.variations)
+                .clone(),
         }
     }
 
@@ -1463,7 +1499,9 @@ impl Config {
             cursor: None,
             cursor_text: None,
             selection_foreground: None,
-            bold_is_bright: self.terminal.bold_is_bright,
+            bold_is_bright: profile
+                .and_then(|(_, p)| p.bold_is_bright)
+                .unwrap_or(self.terminal.bold_is_bright),
             minimum_contrast: self.terminal.minimum_contrast.max(1.0),
             background_opacity: self.window.opacity.clamp(0.0, 1.0),
             badge_alpha: self.badge.opacity.clamp(0.0, 1.0),
@@ -1961,13 +1999,21 @@ impl Config {
             scrollback_bytes: Some(
                 usize::try_from(terminal.scrollback_mb).unwrap_or(usize::MAX) << 20,
             ),
-            cursor_style: match terminal.cursor_style {
+            cursor_style: match chosen
+                .and_then(|p| p.cursor_style)
+                .unwrap_or(terminal.cursor_style)
+            {
                 CursorStyleName::Block => CursorStyle::Block,
                 CursorStyleName::Bar => CursorStyle::Bar,
                 CursorStyleName::Underline => CursorStyle::Underline,
             },
-            cursor_blink: terminal.cursor_blink,
-            option_as_alt: match terminal.option_as_alt {
+            cursor_blink: chosen
+                .and_then(|p| p.cursor_blink)
+                .unwrap_or(terminal.cursor_blink),
+            option_as_alt: match chosen
+                .and_then(|p| p.option_as_alt)
+                .unwrap_or(terminal.option_as_alt)
+            {
                 OptionAsAltName::None => OptionAsAlt::None,
                 OptionAsAltName::Left => OptionAsAlt::Left,
                 OptionAsAltName::Right => OptionAsAlt::Right,
@@ -2006,23 +2052,38 @@ impl Config {
             .unwrap_or(self.terminal.timestamps)
     }
 
+    /// Whether a pane using `profile` closes when its program ends: its `close_on_exit`, else
+    /// `terminal.close_on_exit`.
+    pub fn close_on_exit(&self, profile: Option<&str>) -> bool {
+        self.profile(profile)
+            .and_then(|p| p.close_on_exit)
+            .unwrap_or(self.terminal.close_on_exit)
+    }
+
     /// The inline image budget per screen in bytes (`[images] memory_limit_mb`; 0 is off).
     pub fn image_memory(&self) -> u64 {
         u64::from(self.images.memory_limit_mb) << 20
     }
 
     /// The background image for a pane using `profile` (its `background_image`, else
-    /// `background.image`), with `~` expanded; `None` without one.
+    /// `background.image`, and the same for the opacity and the fit), with `~` expanded;
+    /// `None` without one.
     pub fn background_image(&self, profile: Option<&str>) -> Option<BackgroundImage> {
-        let path = self
-            .profile(profile)
+        let profile = self.profile(profile);
+        let path = profile
             .and_then(|p| p.background_image.as_deref())
             .or(self.background.image.as_deref())
             .filter(|p| !p.trim().is_empty())?;
         Some(BackgroundImage {
             path: expand_home(path),
-            opacity: self.background.opacity.clamp(0.0, 1.0),
-            fit: match self.background.fit {
+            opacity: profile
+                .and_then(|p| p.background_opacity)
+                .unwrap_or(self.background.opacity)
+                .clamp(0.0, 1.0),
+            fit: match profile
+                .and_then(|p| p.background_fit)
+                .unwrap_or(self.background.fit)
+            {
                 ImageFitName::Cover => pytty_frame::ImageFit::Cover,
                 ImageFitName::Contain => pytty_frame::ImageFit::Contain,
                 ImageFitName::Stretch => pytty_frame::ImageFit::Stretch,

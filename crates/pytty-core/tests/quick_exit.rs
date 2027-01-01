@@ -359,6 +359,23 @@ fn an_ended_pane_that_stays_ignores_enter_and_closes_on_ctrl_d() {
     h.wait_until("the window closes", |h, _| h.ws.windows().is_empty());
 }
 
+#[test]
+fn a_profile_decides_whether_its_pane_closes() {
+    let mut config = Config::default();
+    config.terminal.command = command(&["/bin/sh", "-c", "echo ran-$((1+1)); read x"]);
+    let stays = pytty_core::config::Profile {
+        close_on_exit: Some(false),
+        ..Default::default()
+    };
+    config.profiles.insert("stays".into(), stays);
+    config.default_profile = Some("stays".into());
+    let mut h = Harness::new(config);
+    let window = h.ws.open_window(None).unwrap();
+    let pane = h.wait_for_text(window, "ran-2");
+    h.ws.session(pane).unwrap().write(b"\n");
+    h.wait_for_text(window, "Press Ctrl+D to close this pane.");
+}
+
 /// The command ended at once one time (a network that was down) and works later: its line
 /// leaves the banner when a pane of it ends after a normal run.
 #[test]

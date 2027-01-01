@@ -494,15 +494,33 @@ light_theme = "nord-light"         # instead of theme.light
 colors = { background = "#101820" } # over all other colours
 font_family = "Iosevka"
 font_size = 14.0                    # scaled by the zoom of the pane
+font_weight = 500                   # instead of font.weight
+font_bold_weight = 800              # instead of font.bold_weight
+ligatures = false                   # instead of font.ligatures
+font_features = ["ss01"]            # instead of font.features
+font_variations = ["wdth=87.5"]     # instead of font.variations
+line_height = 1.1                   # instead of font.line_height
+cell_width = 1.0                    # instead of font.cell_width
 badge = "WORK"                      # large translucent label in the pane
+background_image = "~/work.png"     # instead of background.image
+background_opacity = 0.3            # instead of background.opacity
+background_fit = "contain"          # instead of background.fit
+cursor_style = "bar"                # instead of terminal.cursor_style
+cursor_blink = true                 # instead of terminal.cursor_blink
+bold_is_bright = true               # instead of terminal.bold_is_bright
 timestamps = true                   # instead of terminal.timestamps
+option_as_alt = "left"              # instead of terminal.option_as_alt (macOS)
+close_on_exit = false               # instead of terminal.close_on_exit
 when = [{ host = "*.corp.example.com" }, { cwd = "~/work/**", command = "*vim" }]
 ```
 
 `when` switches panes to the profile automatically while a rule matches and back when none
 does: every field set in a rule must match (`host`, `user`, `cwd`, `command`; globs). The
-profile's colours, schemes, font, badge, timestamps, and per-profile keybindings then apply
-to the pane. Details in [scripting.md](scripting.md#automatic-profile-switching).
+profile's colours, schemes, font, badge, background image, timestamps, bold colours, closing
+on exit and per-profile keybindings then apply to the pane. The command, the directory, the
+environment, the cursor and Option as Alt apply only to a pane that starts with the profile,
+and a change of them in the file applies to new panes. Details in
+[scripting.md](scripting.md#automatic-profile-switching).
 
 `[profiles.<name>.keybindings]` overrides or unbinds send-to-terminal keybindings for panes
 using that profile (single chords only; `send_escape:`, `send_text:`, `send_hex:` with

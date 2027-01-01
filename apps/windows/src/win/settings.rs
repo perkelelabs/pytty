@@ -1996,9 +1996,13 @@ impl Settings {
                     self.post_rebuild();
                 }
             }
-            (OptionKind::Choice(choices), CBN_SELCHANGE) => {
-                if let Some(choice) = combo_selection(control).and_then(|i| choices.get(i)) {
-                    self.commit(index, ConfigValue::Text(choice.value.to_owned()));
+            (OptionKind::Choice(_), CBN_SELCHANGE) => {
+                let value = combo_selection(control).and_then(|i| {
+                    let entries = settings_model::choice_entries(&self.rows.borrow()[index].option);
+                    entries.into_iter().nth(i).map(|(value, _)| value)
+                });
+                if let Some(value) = value {
+                    self.commit(index, value);
                 }
             }
             (OptionKind::ColorScheme, CBN_SELCHANGE) => {
@@ -3530,7 +3534,7 @@ fn make_row(
                 None,
                 Vec::new(),
             ),
-            OptionKind::Choice(choices) => {
+            OptionKind::Choice(_) => {
                 let combo = create(
                     w!("COMBOBOX"),
                     "",
@@ -3538,8 +3542,8 @@ fn make_row(
                     WINDOW_EX_STYLE(0),
                     id + 2,
                 )?;
-                for c in choices {
-                    add_combo_item(combo, c.label);
+                for (_, label) in settings_model::choice_entries(&option) {
+                    add_combo_item(combo, &label);
                 }
                 (combo, None, Vec::new())
             }
@@ -3866,6 +3870,14 @@ fn set_control_value(row: &Row) {
                 let _ = SetWindowTextW(control, pcwstr(&text));
             }
             _ => {
+                // The arrows of a number that is not set (a field of a profile) start at the
+                // value in effect. This writes the edit, which is empty after it.
+                if let (OptionKind::Integer { .. }, ConfigValue::Unset, Some(updown)) =
+                    (row.option.kind, &row.option.value, row.extra)
+                    && let ConfigValue::Integer(general) = row.option.default
+                {
+                    SendMessageW(updown, UDM_SETPOS32, None, Some(LPARAM(general as isize)));
+                }
                 let text = settings_model::value_text(&row.option.value);
                 set_command_label(row, &text);
                 let w = wide(&text);

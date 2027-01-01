@@ -336,7 +336,8 @@ name again), and "Delete…", a task dialog with `ProfileUses::delete_text` befo
 the other pages; they write `set_config("profiles.<name>.<field>", value)`. A field that the
 profile does not set shows the general setting: an empty edit (cue banner "Not set:
 <general value>"), the third state of a checkbox (`BS_AUTO3STATE`), or the first entry "Not
-set (<general scheme>)" of a scheme drop-down; selecting these writes `Unset`. A change of
+set (<general value>)" of a drop-down of schemes or choices; selecting these writes `Unset`. The
+arrows of a whole number that is not set start at the general value. A change of
 the profiles (also in the file) builds the page again; the rebuild is posted
 (`WM_APP + 2`), so that no control is destroyed while it handles its own notification.
 Not on Windows yet: Duplicate and the automatic switching rules (`when`), which are in the

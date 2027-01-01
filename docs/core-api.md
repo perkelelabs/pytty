@@ -2504,8 +2504,12 @@ profile from the first row that applies:
 `config::split_profile_key(key)` gives back the profile name and the field (`("My Work",
 "command")`), so no frontend parses the quotes. Its `section` is the group to
 show it in (`startup`: command, cwd, env; `appearance`: dark_theme, light_theme,
-font_family, font_size, badge, background_image, timestamps; `colors`: the colours of
-`[colors]`). `value` is what the profile sets (`Unset` when nothing, also for an empty
+font_family, font_size, font_weight, font_bold_weight, ligatures, font_features,
+font_variations, line_height, cell_width, badge, background_image, background_opacity,
+background_fit, cursor_style, cursor_blink, bold_is_bright, timestamps; `behavior`:
+option_as_alt, close_on_exit; `colors`: the colours of `[colors]`). The command, the
+directory, the environment, the cursor and Option as Alt go to a session when it starts
+(`Config::session_config`), as the general ones do: a change applies to new panes. `value` is what the profile sets (`Unset` when nothing, also for an empty
 table or colour list); `default` is what applies when the profile does not set the field:
 the value in effect of the general option (`theme.dark` for `dark_theme`, `font.size` for
 `font_size`), or `Unset` (badge, env, colours). `help` ends with "Not set: ..." when the

@@ -247,7 +247,7 @@ impl Workspace {
         let Some(p) = self.panes.get(&pane) else {
             return;
         };
-        let close_on_exit = self.config.terminal.close_on_exit;
+        let close_on_exit = self.config.close_on_exit(self.pane_profile(pane));
         let Some(start) = p.start.clone() else {
             if close_on_exit {
                 self.close_pane(pane);
