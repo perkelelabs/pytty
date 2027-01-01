@@ -60,7 +60,7 @@ just web run      # for this computer only, without a login: http://127.0.0.1:87
 
 The build is for Ubuntu 26.04 and newer systems, and needs the package `fontconfig`. Keep the folders
 together, for example in `/usr/local/lib/pytty`, and copy `pytty.service` to
-`~/.config/systemd/user/`:
+`~/.config/systemd/user/`. `libexec` has `tyttyy`, which keeps the programs of the terminals:
 
 ```sh
 systemctl --user enable --now pytty
@@ -122,10 +122,14 @@ A phone shows the conversation first, a computer the terminal. Your choice is fo
 - Each agent response has a Copy button. When the agent is working, the status bar shows a Stop button
   and any account limit at or above 70% with its reset time (`↻ 3h31m`).
 - When a message waits while the agent works, a Send Now button (or Ctrl+Enter / Cmd+Enter) presses
-  the keys that the agent names on its screen to read it at once.
+  the keys that the agent names on its screen to read it at once. The
+  button and the message say *Sending…* from the tap until the agent takes the message, for 8 s at most.
 - What the agent does is one line for each step: tap it for the command and its result.
 - When the agent asks something, its answers are buttons. A screen that the page does not know shows below
   the text as it is, so that you see what you answer.
+- The `/` button left of the message field has commands, such as `/clear` and `/model`. Each agent has its own list, as long
+  as you like: "Edit Commands…" in the menu, or `[agent_commands]` ([config.md](config.md)). A tap sends the command at once,
+  and the text in the field stays. While the agent asks something, no command is sent: its Enter would be the answer.
 - A tap on a path offers to copy it or to add it to your message.
 - On a computer, the composer at the bottom has an attach button and supports pasting images and files.
 - The machine of the terminal needs `tyttyy` 1.5. Without it, or when it is not certain which conversation

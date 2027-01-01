@@ -603,6 +603,24 @@ typedef enum {
 } PyTTYAxis;
 
 /**
+ * The kind of a space's project favicon (`PyTTYSpaceSnapshot::icon_kind`).
+ */
+typedef enum {
+  /**
+   * No favicon for this space.
+   */
+  PYTTY_PROJECT_ICON_KIND_NONE,
+  /**
+   * An SVG file (`icon_bytes`..`icon_len` are UTF-8 SVG bytes).
+   */
+  PYTTY_PROJECT_ICON_KIND_SVG,
+  /**
+   * Unpremultiplied RGBA pixels (`icon_width` x `icon_height`, `icon_len == width * height * 4`).
+   */
+  PYTTY_PROJECT_ICON_KIND_PIXELS,
+} PyTTYProjectIconKind;
+
+/**
  * The connection to a machine (`PyTTYMachineRow`).
  */
 typedef enum {
@@ -645,6 +663,21 @@ typedef enum {
    */
   PYTTY_PROGRAM_STATE_UNKNOWN,
 } PyTTYProgramState;
+
+/**
+ * The icon of an agent program (`AgentIcon`).
+ */
+typedef enum {
+  PYTTY_AGENT_ICON_ANTIGRAVITY,
+  PYTTY_AGENT_ICON_CLAUDE,
+  PYTTY_AGENT_ICON_CODEX,
+  PYTTY_AGENT_ICON_COPILOT,
+  PYTTY_AGENT_ICON_CURSOR,
+  PYTTY_AGENT_ICON_GEMINI,
+  PYTTY_AGENT_ICON_OPEN_CODE,
+  PYTTY_AGENT_ICON_PI,
+  PYTTY_AGENT_ICON_OTHER,
+} PyTTYAgentIcon;
 
 /**
  * The kind of a row of the agents list (`PyTTYAgentPaneRow::kind`).
@@ -1686,6 +1719,15 @@ typedef struct {
   size_t active_tab;
   const PyTTYTabSnapshot *tabs;
   size_t tab_count;
+  /**
+   * The favicon of the project of the space, if all its tabs are in one git repository that
+   * has one. Valid until `pytty_spaces_free`.
+   */
+  PyTTYProjectIconKind icon_kind;
+  uint32_t icon_width;
+  uint32_t icon_height;
+  const uint8_t *icon_bytes;
+  size_t icon_len;
 } PyTTYSpaceSnapshot;
 
 /**
@@ -1718,6 +1760,10 @@ typedef struct {
    */
   bool active;
   PyTTYMachineLink link;
+  /**
+   * Why the last connection attempt failed, while disconnected; NULL when none.
+   */
+  const char *error;
   /**
    * The most urgent state of its spaces in the window.
    */
@@ -1798,6 +1844,10 @@ typedef struct {
    * An agent row or a heading row.
    */
   PyTTYAgentRowKind kind;
+  /**
+   * The icon of the agent program (`PYTTY_AGENT_ICON_OTHER` for a heading row).
+   */
+  PyTTYAgentIcon icon;
 } PyTTYAgentPaneRow;
 
 typedef void (*PyTTYAgentPaneRowCallback)(void *userdata, const PyTTYAgentPaneRow *row);
@@ -1929,6 +1979,11 @@ typedef struct {
 } PyTTYUpdateNotice;
 
 typedef void (*PyTTYUpdateNoticeCallback)(void *userdata, const PyTTYUpdateNotice *notice);
+
+/**
+ * Gets the devices as JSON text (docs/usb.md), valid during the call. Runs on any thread.
+ */
+typedef void (*PyTTYUsbCallback)(void *userdata, const char *devices);
 
 #ifdef __cplusplus
 extern "C" {
@@ -2357,6 +2412,25 @@ void pytty_app_search_options(PyTTYApp *app,
  * `app` is a live `PyTTYApp` (main thread); `key` is a valid string.
  */
 char *pytty_app_config_get(PyTTYApp *app, const char *key);
+
+/**
+ * The texts of the list option `key`, one in each line (owned, `pytty_string_free`); the
+ * default when unset; NULL for an unknown key and for an option that is no list.
+ *
+ * # Safety
+ * `app` is a live `PyTTYApp` (main thread); `key` is a valid string.
+ */
+char *pytty_app_config_list(PyTTYApp *app, const char *key);
+
+/**
+ * Sets the list option `key` to the lines of `text`, without empty ones, or to its default
+ * when `text` is NULL. On failure returns false, as [`pytty_app_set_config`] does.
+ *
+ * # Safety
+ * `app` is a live `PyTTYApp` (main thread); `key` is a valid string; `text` is NULL or a valid
+ * string; `error` is NULL or writable.
+ */
+bool pytty_app_set_config_list(PyTTYApp *app, const char *key, const char *text, char **error);
 
 /**
  * Whether `section` (`PyTTYConfigOption::section`) holds colour overrides (`colors`,
@@ -2832,8 +2906,8 @@ bool pytty_app_set_sidebar_width(PyTTYApp *app, uint64_t window, uint32_t width)
 /**
  * Where the divider between the spaces list and the agents list of the sidebar of a window
  * is: the share of the spaces list in the height of the sidebar, in parts of 1000 (100 to
- * 900). 0 until the user drags the divider: then put it below the last row of the
- * spaces list, with some empty room between them (Linux: five rows).
+ * 900). 0 until the user drags the divider: then put it at 300, for any
+ * number of spaces.
  *
  * # Safety
  * `app` is a live `PyTTYApp` (main thread).
@@ -4320,6 +4394,11 @@ bool pytty_app_move_tab_to_machine(PyTTYApp *app,
 bool pytty_app_activate_pane(PyTTYApp *app, uint64_t pane);
 
 /**
+ * The 24x24 single-colour (`currentColor`) SVG of `icon`. Static, never free it.
+ */
+const char *pytty_agent_icon_svg(PyTTYAgentIcon icon);
+
+/**
  * Calls `callback` with each row of the agents list of `window` as the sidebar shows it:
  * the agent panes of `[sidebar] agents_scope` and `pytty_app_agents_sort`, and in the
  * grouped order a heading row (`PYTTY_AGENT_ROW_KIND_HEADING`) before the rows of each
@@ -4391,6 +4470,16 @@ void pytty_app_end_sidebar_navigation(PyTTYApp *app);
  * `app` is a live `PyTTYApp` (main thread).
  */
 PyTTYSidebarLook pytty_app_sidebar_look(PyTTYApp *app);
+
+/**
+ * The colour (0xRRGGBB) of `icon` in the sidebar (`SidebarLook::agent_icon_color`):
+ * the brand colour of the program when it has one, else the foreground colour, both with
+ * contrast against the sidebar background.
+ *
+ * # Safety
+ * `app` is a live `PyTTYApp` (main thread).
+ */
+uint32_t pytty_app_sidebar_agent_icon_color(PyTTYApp *app, PyTTYAgentIcon icon);
 
 /**
  * The font family of the sidebar, `[font] family` (owned); NULL: the monospace font of the
@@ -4551,13 +4640,15 @@ void pytty_app_reconnect_machines(PyTTYApp *app);
 
 /**
  * Opens `port` of the machine of `pane` on the loopback here, for the link of a server that a
- * program started there, until `pytty_app_close_ports`. Returns the port here, which is the
+ * program started there, until the pane closes or `pytty_app_close_ports`. Returns the port here, which is the
  * same when it is free; 0 when the pane is on this computer, and -1 when it cannot be opened.
  *
  * # Safety
  * `app` is a live `PyTTYApp` (main thread).
  */
-int32_t pytty_app_open_port(PyTTYApp *app, uint64_t pane, uint16_t port);
+int32_t pytty_app_open_port(PyTTYApp *app,
+                            uint64_t pane,
+                            uint16_t port);
 
 /**
  * Ends what `pytty_app_open_port` opened.
@@ -4727,6 +4818,20 @@ uint64_t pytty_app_waiting_hotkey_window(PyTTYApp *app);
  * `app` is a live `PyTTYApp` (main thread).
  */
 bool pytty_app_hotkey_was_shown(PyTTYApp *app);
+
+/**
+ * Asks the connected machines for their USB devices, and calls `callback` one time. With a
+ * `device` it first brings that to the machine `to`, or home when `to` is NULL.
+ *
+ * # Safety
+ * `app` is a live `PyTTYApp` (main thread); the strings are valid or NULL; `callback` can be
+ * called with `userdata` from any thread at any time.
+ */
+void pytty_app_usb_devices(PyTTYApp *app,
+                           const char *device,
+                           const char *to,
+                           PyTTYUsbCallback callback,
+                           void *userdata);
 
 #ifdef __cplusplus
 }  // extern "C"

@@ -380,6 +380,7 @@ impl PyTTYApplication {
         // so that it keeps the spaces of the session file.
         ws.set_shows_spaces(true);
         ws.set_shows_machines(true);
+        ws.set_opens_machine_ports(true);
         // Programs outlive the app in `tyttyy` when installed, falling back to `pytty-ptyd`.
         if let Some(daemon) = Workspace::find_process_daemon() {
             ws.enable_process_daemon(daemon);
@@ -953,9 +954,21 @@ impl PyTTYApplication {
                 }
             }
             WorkspaceEvent::MachineUnreachable { window, machine } => {
+                let error = with_ws(|ws| {
+                    ws.machines(window)
+                        .into_iter()
+                        .find(|row| {
+                            row.machine.as_deref() == Some(machine.as_str()) || row.name == machine
+                        })
+                        .and_then(|row| row.error)
+                });
                 let win = self.window(window).or_else(|| self.main_window());
                 if let Some(win) = win {
-                    win.toast(&format!("{machine} does not answer"));
+                    let message = match error {
+                        Some(err) => format!("{machine}: {err}"),
+                        None => format!("{machine} does not answer"),
+                    };
+                    win.toast(&message);
                 }
             }
             WorkspaceEvent::TabMove {

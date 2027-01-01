@@ -33,6 +33,7 @@ mod timestamps;
 mod tmux;
 pub mod triggers;
 pub mod update;
+pub mod usb;
 pub mod window_placement;
 pub mod workspace;
 
@@ -82,9 +83,9 @@ pub use workspace::{
     AgentsHeading, AgentsListRow, AppUi, Broadcast, ChordUse, ClosePrompt, CloseRequest,
     CloseRequestId, FileLink, FileToSend, InsertPath, MachineLink, MachineRow, MigrationReport,
     NotificationId, Notifier, Notify, OpenedTab, OwnMachine, PaneMatches, PaneScope,
-    PathCompletion, PathItem, PathItemKind, PathList, ProjectIcon, SIDEBAR_SPLIT_MAX,
-    SIDEBAR_SPLIT_MIN, SIDEBAR_WIDTH, SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN, STATE_CONTRAST,
-    SavedSession, SessionBackend, SidebarItem, SidebarLook, SidebarNavigation, SpaceSnapshot,
-    SpawnOptions, TabMoveState, TmuxCells, Unavailable, WindowFrame, WindowSnapshot, WindowSpaces,
-    Workspace, WorkspaceEvent, default_state_dir,
+    PathCompletion, PathItem, PathItemKind, PathList, ProjectIcon, SIDEBAR_SPLIT_DEFAULT,
+    SIDEBAR_SPLIT_MAX, SIDEBAR_SPLIT_MIN, SIDEBAR_WIDTH, SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN,
+    STATE_CONTRAST, SavedSession, SessionBackend, SidebarItem, SidebarLook, SidebarNavigation,
+    SpaceSnapshot, SpawnOptions, TabMoveState, TmuxCells, Unavailable, WindowFrame, WindowSnapshot,
+    WindowSpaces, Workspace, WorkspaceEvent, default_state_dir,
 };

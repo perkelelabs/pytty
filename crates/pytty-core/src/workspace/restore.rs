@@ -2022,6 +2022,9 @@ impl Workspace {
                     saved.reported_title.as_deref(),
                 ) {
                     self.apply_attached_pane_metadata(pane, &saved, &usual, font_size);
+                    if let Some(session) = self.session(pane) {
+                        session.ask_repaint();
+                    }
                     return Ok(pane);
                 }
             }

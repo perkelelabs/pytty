@@ -2,6 +2,8 @@
 
 #![cfg(unix)]
 
+use std::io::{Read as _, Write as _};
+use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -9,9 +11,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use pytty_core::{
-    Action, Config, Direction, FileToSend, GridSize, HostConfig, MachineLink, Mods, MouseAction,
-    MouseButton, MouseEvent, Notify, OwnMachine, ProgramState, Session, SessionConfig,
-    SpawnOptions, TabMoveState, Unavailable, Workspace, WorkspaceEvent,
+    Action, CellPoint, Config, Direction, Event, FileToSend, GridSize, HostConfig, MachineLink,
+    Mods, MouseAction, MouseButton, MouseEvent, Notify, OwnMachine, ProgramState, Session,
+    SessionConfig, SpawnOptions, TabMoveState, Unavailable, Workspace, WorkspaceEvent,
 };
 use pytty_pty::PtySize;
 use pytty_pty::tyttyy::{Role, TyttyyConnection};
@@ -723,6 +725,62 @@ fn bidirectional_live_migration_ptyd_to_tyttyy_and_back() {
     assert!(sess_back.send_typed_bytes(b"exit\n"));
 }
 
+/// The first launch with `tyttyy` moves the programs of `pytty-ptyd` to it. The launch after
+/// that knows only what `tyttyy` has.
+#[test]
+fn title_directory_modes_and_screen_outlive_the_launch_after_a_migration() {
+    let Ok(_bin) = find_tyttyy_bin() else {
+        eprintln!("skipping: tyttyy binary not present");
+        return;
+    };
+    let Some(ptyd_bin) = Workspace::find_process_daemon() else {
+        eprintln!("skipping: pytty-ptyd binary not present");
+        return;
+    };
+    let state = TempState::new("mig-relaunch");
+    let ptyd_dir = state.dir.join("ptyd");
+    std::fs::create_dir_all(&ptyd_dir).unwrap();
+    // SAFETY: `TempState` holds the lock of the tests that use the environment.
+    unsafe { std::env::set_var("XDG_STATE_HOME", &state.dir) };
+
+    let mut cfg = Config::default();
+    cfg.restore.enabled = true;
+    cfg.restore.processes = true;
+
+    // A full-screen program that sets its title, directory and modes one time.
+    let script = r#"trap 'printf "\033[H\033[2JREPAINTED"' WINCH
+        printf '\033]2;My title\007\033]7;file:///usr/share\007\033[?1049h\033[?2004hFIRST'
+        while :; do sleep 0.1; done"#;
+    let (mut ws, _) = Workspace::new(cfg.clone(), Arc::new(|_: Notify| {}));
+    ws.enable_process_daemon_in(ptyd_bin.clone(), ptyd_dir.clone());
+    let spawn = SpawnOptions {
+        command: Some(vec!["/bin/bash".into(), "-c".into(), script.into()]),
+        ..SpawnOptions::default()
+    };
+    let win = ws.open_window_with(None, &spawn).unwrap();
+    let pane = ws.focused_pane(win).unwrap();
+    wait_for_text(ws.session(pane).unwrap(), "FIRST", Duration::from_secs(5));
+    ws.save_on_quit().unwrap();
+    drop(ws);
+
+    for launch in ["migration", "launch after it"] {
+        let (mut ws, _) = Workspace::new(cfg.clone(), Arc::new(|_: Notify| {}));
+        ws.enable_process_daemon_in(ptyd_bin.clone(), ptyd_dir.clone());
+        ws.enable_local_tyttyy();
+        let opened = ws.restore_on_launch().unwrap();
+        let pane = ws.focused_pane(opened[0]).unwrap();
+        let session = ws.session(pane).unwrap();
+        assert!(session.tyttyy_running_identity().is_some(), "{launch}");
+        wait_for_text(session, "REPAINTED", Duration::from_secs(5));
+        assert_eq!(session.title(), "My title", "{launch}");
+        let cwd = session.cwd().map(|cwd| cwd.path);
+        assert_eq!(cwd, Some(PathBuf::from("/usr/share")), "{launch}");
+        assert!(ws.diagnostics(false).panes[0].alt_screen, "{launch}");
+        ws.save_on_quit().unwrap();
+    }
+    unsafe { std::env::remove_var("XDG_STATE_HOME") };
+}
+
 #[test]
 fn tyttyy_exposes_pids_and_preserves_restore_override() {
     let Ok(bin) = find_tyttyy_bin() else {
@@ -1430,6 +1488,82 @@ fn a_remote_pane_continues_after_a_lost_network_with_what_was_typed() {
     assert!(text.contains("before"), "{text}");
 }
 
+/// Two devices show the same session. A result that the user sees on one of them ends on the
+/// other one too: at once, and when the other one had no network at that moment.
+#[test]
+fn a_result_seen_on_one_device_ends_on_the_other() {
+    let Ok(bin) = find_tyttyy_bin() else {
+        eprintln!("skipping: tyttyy binary not present");
+        return;
+    };
+    let state = TempState::new("devices");
+    let network = Network::new(&state);
+    network.connect();
+    let (mut far, _) = Workspace::new(network.config(&bin), Arc::new(|_: Notify| {}));
+    // Each line that comes in is a new result.
+    let script = "stty -echo; echo ready
+        while read -r line; do printf '\\033]7501;state=done:app=claude\\007%s\\n' \"$line\"; done";
+    let options = SpawnOptions {
+        host: Some("far".into()),
+        command: Some(vec!["/bin/sh".into(), "-c".into(), script.into()]),
+        ..SpawnOptions::default()
+    };
+    let win = far.open_window_with(None, &options).unwrap();
+    let far = far.session(far.focused_pane(win).unwrap()).unwrap();
+    wait_for_text(far, "ready", Duration::from_secs(5));
+    let (_, id) = far.tyttyy_identity().unwrap();
+
+    let conn = TyttyyConnection::connect("local", vec![bin, "serve".into()]).unwrap();
+    let config = SessionConfig {
+        size: GridSize::new(80, 24),
+        tyttyy: Some(conn),
+        tyttyy_session: Some(id),
+        ..SessionConfig::default()
+    };
+    let near = Session::spawn(config, Arc::new(|| {})).unwrap();
+    wait_for_text(&near, "ready", Duration::from_secs(5));
+
+    let wait_for_done = |session: &Session, want: bool, step: &str| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let records = session.status().records;
+            if records.iter().any(|r| r.state == ProgramState::Done) == want {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{step}: want {want}, got {records:?}"
+            );
+            thread::sleep(Duration::from_millis(25));
+        }
+    };
+    near.write(b"one\n");
+    wait_for_done(&near, true, "new here");
+    wait_for_done(far, true, "new there");
+    // The key is no full line: the program does not answer it.
+    assert!(near.send_typed_bytes(b"t"));
+    wait_for_done(&near, false, "seen here");
+    wait_for_done(far, false, "seen there");
+
+    near.write(b"wo\n");
+    wait_for_done(&near, true, "second here");
+    wait_for_done(far, true, "second there");
+    network.lose();
+    thread::sleep(Duration::from_millis(300));
+    assert!(near.send_typed_bytes(b"t"));
+    wait_for_done(&near, false, "seen while away");
+    wait_for_done(far, true, "away");
+    network.connect();
+    wait_for_done(far, false, "back");
+
+    // A new result comes to both.
+    near.write(b"hree\n");
+    wait_for_done(&near, true, "third here");
+    wait_for_done(far, true, "third there");
+    thread::sleep(Duration::from_millis(300));
+    wait_for_done(far, true, "third stays");
+}
+
 #[test]
 fn restored_remote_panes_wait_for_the_network() {
     let Ok(bin) = find_tyttyy_bin() else {
@@ -2064,6 +2198,108 @@ fn a_pane_of_this_computer_reads_paths_as_they_are() {
     assert!(!ws.send_files(pane, vec![FileToSend::Path("/etc/hosts".into())]));
 }
 
+/// What a click on the address at the start of the screen of `pane` opens.
+fn opened_address(ws: &mut Workspace, pane: pytty_core::PaneId) -> String {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !ws.open_link(pane, Some(CellPoint { col: 2, row: 0 })) {
+        assert!(Instant::now() < deadline, "no link");
+        ws.poll_events();
+        thread::sleep(Duration::from_millis(20));
+    }
+    while Instant::now() < deadline {
+        for event in ws.poll_events() {
+            match event {
+                WorkspaceEvent::Pane {
+                    event: Event::OpenUrl(url),
+                    ..
+                } => return url,
+                WorkspaceEvent::Pane {
+                    event: Event::ProgramFailed { program, error },
+                    ..
+                } => panic!("{program}: {error}"),
+                _ => {}
+            }
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    panic!("nothing opened");
+}
+
+#[test]
+fn a_link_to_the_loopback_of_another_machine_opens_its_port_here() {
+    let Ok(bin) = find_tyttyy_bin() else {
+        eprintln!("skipping: tyttyy binary not present");
+        return;
+    };
+    let state = TempState::new("ports");
+    let mut config = Config::default();
+    config.restore.processes = false;
+    config.hosts.push(HostConfig {
+        name: "far".into(),
+        transport: Some(vec![
+            "/usr/bin/env".into(),
+            format!("XDG_STATE_HOME={}", state.dir.join("there").display()),
+            bin,
+            "serve".into(),
+        ]),
+        udp: false,
+        ..HostConfig::default()
+    });
+    // The machine is this computer, so the port is in use here and the link gets another one.
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = server.local_addr().unwrap().port();
+    thread::spawn(move || {
+        for stream in server.incoming() {
+            let mut stream = stream.unwrap();
+            let mut got = [0; 4];
+            // The check for a free port connects and says nothing.
+            if stream.read_exact(&mut got).is_ok() {
+                stream.write_all(&got).unwrap();
+            }
+        }
+    });
+    let address = format!("http://127.0.0.1:{port}/a");
+    let prints = |host: Option<&str>| SpawnOptions {
+        host: host.map(Into::into),
+        command: Some(vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            format!("echo {address}; cat"),
+        ]),
+        ..SpawnOptions::default()
+    };
+    let (mut ws, _) = Workspace::new(config, Arc::new(|_: Notify| {}));
+    let win = ws.open_window_with(None, &prints(Some("far"))).unwrap();
+    let pane = ws.focused_pane(win).unwrap();
+    assert_eq!(opened_address(&mut ws, pane), address, "not asked for");
+
+    ws.set_opens_machine_ports(true);
+    let url = opened_address(&mut ws, pane);
+    assert_ne!(url, address);
+    assert_eq!(opened_address(&mut ws, pane), url, "one port for each");
+    let here = url
+        .strip_prefix("http://")
+        .and_then(|url| url.strip_suffix("/a"))
+        .unwrap();
+    let mut stream = TcpStream::connect(here).unwrap();
+    stream.write_all(b"ping").unwrap();
+    let mut got = [0; 4];
+    stream.read_exact(&mut got).unwrap();
+    assert_eq!(&got, b"ping");
+
+    let own = ws.open_window_with(None, &prints(None)).unwrap();
+    let own = ws.focused_pane(own).unwrap();
+    assert_eq!(opened_address(&mut ws, own), address, "of this computer");
+
+    ws.close_pane(pane);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while TcpStream::connect(here).is_ok() {
+        assert!(Instant::now() < deadline, "the port stays open");
+        ws.poll_events();
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// Polls until `done`, as a frontend does.
 fn poll_until(ws: &mut Workspace, what: &str, mut done: impl FnMut(&Workspace) -> bool) {
     let start = Instant::now();
@@ -2433,4 +2669,55 @@ fn wait_for_count(session: &Session, needle: &str, count: usize) {
         );
         thread::sleep(Duration::from_millis(25));
     }
+}
+
+#[test]
+fn a_failing_transport_reports_its_error_to_machines_and_waiting_panes() {
+    let script = "echo 'Permission denied (publickey).' >&2; exit 255";
+    let transport = vec!["/bin/sh".into(), "-c".into(), script.into()];
+    let mut config = Config::default();
+    config.hosts.push(pytty_core::config::HostConfig {
+        name: "broken".into(),
+        transport: Some(transport.clone()),
+        ..Default::default()
+    });
+    let (mut ws, _) = Workspace::new(config, Arc::new(|_: Notify| {}));
+    ws.set_shows_spaces(true);
+    ws.set_shows_machines(true);
+    let win = ws.open_window(None).unwrap();
+
+    // Machine row exposes the transport's stderr message.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        ws.poll_events();
+        let row = ws
+            .machines(win)
+            .into_iter()
+            .find(|m| m.machine.as_deref() == Some("broken"));
+        if let Some(row) = row
+            && row
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("Permission denied (publickey)."))
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "no machine error reported");
+        thread::sleep(Duration::from_millis(25));
+    }
+
+    // A waiting pane on that transport shows both Connecting and the error reason.
+    let conn = TyttyyConnection::connect_later("broken", transport).unwrap();
+    let cfg = SessionConfig {
+        tyttyy: Some(conn),
+        tyttyy_session: Some("dead-session".into()),
+        ..SessionConfig::default()
+    };
+    let session = Session::spawn(cfg, Arc::new(|| {})).unwrap();
+    wait_for_text(&session, "Connecting to broken", Duration::from_secs(5));
+    wait_for_text(
+        &session,
+        "Permission denied (publickey).",
+        Duration::from_secs(5),
+    );
 }

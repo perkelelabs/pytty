@@ -21,6 +21,7 @@ struct SidebarLook: Equatable {
     let working: NSColor
     let idle: NSColor
     let unknown: NSColor
+    let agentIconColors: [UInt32: NSColor]
     let font: NSFont
     let boldFont: NSFont
     /// Slightly smaller font (~0.92x) for priority secondary metadata and compact program labels.
@@ -62,6 +63,7 @@ struct SidebarLook: Equatable {
         working = Self.color(info.working)
         idle = Self.color(info.idle)
         unknown = Self.color(info.unknown)
+        agentIconColors = info.agentIconColors.mapValues { Self.color($0) }
         let size = max(1, info.fontSize)
         font = Self.resolveFont(family: info.fontFamily, size: size, bold: false)
         boldFont = Self.resolveFont(family: info.fontFamily, size: size, bold: true)
@@ -87,6 +89,10 @@ struct SidebarLook: Equatable {
         case PYTTY_PROGRAM_STATE_UNKNOWN: unknown
         default: dim
         }
+    }
+
+    func agentIconColor(for icon: PyTTYAgentIcon) -> NSColor {
+        agentIconColors[icon.rawValue] ?? foreground
     }
 
     /// Foreground alpha (~55%) for the ` · <program>` suffix on the first line of an agent

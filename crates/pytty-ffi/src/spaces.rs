@@ -2,11 +2,11 @@
 //! reads of the sidebar rows and the calls of their clicks, menus and drags.
 
 use std::ffi::{CString, c_char, c_void};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use pytty_core::{
-    AgentPaneRow, AgentPaneState, AgentsHeading, AgentsListRow, AgentsSort, MachineLink, PaneId,
-    SidebarItem, SpaceId, TabId, Unavailable, WindowId,
+    AgentIcon, AgentPaneRow, AgentPaneState, AgentsHeading, AgentsListRow, AgentsSort, MachineLink,
+    PaneId, ProjectIcon, SidebarItem, SpaceId, TabId, Unavailable, WindowId,
 };
 
 use crate::app::{PyTTYApp, app, pane};
@@ -15,6 +15,18 @@ use crate::lists::PyTTYListItemCallback;
 use crate::snapshot::{PyTTYTabSnapshot, Tabs, tabs};
 use crate::surface::rgb;
 use crate::{c_string, owned_string, read_str};
+
+/// The kind of a space's project favicon (`PyTTYSpaceSnapshot::icon_kind`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PyTTYProjectIconKind {
+    /// No favicon for this space.
+    None,
+    /// An SVG file (`icon_bytes`..`icon_len` are UTF-8 SVG bytes).
+    Svg,
+    /// Unpremultiplied RGBA pixels (`icon_width` x `icon_height`, `icon_len == width * height * 4`).
+    Pixels,
+}
 
 /// A space of a window (`pytty_app_spaces`).
 #[repr(C)]
@@ -31,6 +43,26 @@ pub struct PyTTYSpaceSnapshot {
     pub active_tab: usize,
     pub tabs: *const PyTTYTabSnapshot,
     pub tab_count: usize,
+    /// The favicon of the project of the space, if all its tabs are in one git repository that
+    /// has one. Valid until `pytty_spaces_free`.
+    pub icon_kind: PyTTYProjectIconKind,
+    pub icon_width: u32,
+    pub icon_height: u32,
+    pub icon_bytes: *const u8,
+    pub icon_len: usize,
+}
+
+/// The kind, the width, the height and the bytes of the favicon of a space.
+fn project_icon(icon: Option<&ProjectIcon>) -> (PyTTYProjectIconKind, u32, u32, Option<&[u8]>) {
+    match icon {
+        None => (PyTTYProjectIconKind::None, 0, 0, None),
+        Some(ProjectIcon::Svg(bytes)) => (PyTTYProjectIconKind::Svg, 0, 0, Some(bytes)),
+        Some(ProjectIcon::Pixels {
+            width,
+            height,
+            rgba,
+        }) => (PyTTYProjectIconKind::Pixels, *width, *height, Some(rgba)),
+    }
 }
 
 /// All spaces of a window, in their order (`pytty_app_spaces`).
@@ -51,6 +83,7 @@ struct Owned {
     spaces: Vec<PyTTYSpaceSnapshot>,
     names: Vec<(CString, Option<CString>)>,
     machines: Vec<Option<CString>>,
+    icons: Vec<Option<Arc<ProjectIcon>>>,
     tabs: Vec<Tabs>,
 }
 
@@ -79,15 +112,18 @@ pub unsafe extern "C" fn pytty_app_spaces(
         .iter()
         .map(|s| s.machine.as_deref().map(c_string))
         .collect();
+    let icons: Vec<Option<Arc<ProjectIcon>>> = all.spaces.iter().map(|s| s.icon.clone()).collect();
     let tabs: Vec<Tabs> = all.spaces.iter().map(|s| tabs(&s.tabs)).collect();
     let spaces: Vec<PyTTYSpaceSnapshot> = all
         .spaces
         .iter()
         .zip(&names)
         .zip(&machines)
+        .zip(&icons)
         .zip(&tabs)
-        .map(
-            |(((space, (name, custom)), machine), tabs)| PyTTYSpaceSnapshot {
+        .map(|((((space, (name, custom)), machine), icon), tabs)| {
+            let (icon_kind, icon_width, icon_height, icon) = project_icon(icon.as_deref());
+            PyTTYSpaceSnapshot {
                 id: space.id.get(),
                 name: name.as_ptr(),
                 custom_name: custom.as_ref().map_or(std::ptr::null(), |c| c.as_ptr()),
@@ -95,8 +131,13 @@ pub unsafe extern "C" fn pytty_app_spaces(
                 active_tab: space.active_tab,
                 tabs: tabs.c.as_ptr(),
                 tab_count: tabs.c.len(),
-            },
-        )
+                icon_kind,
+                icon_width,
+                icon_height,
+                icon_bytes: icon.map_or(std::ptr::null(), <[u8]>::as_ptr),
+                icon_len: icon.map_or(0, <[u8]>::len),
+            }
+        })
         .collect();
     let owned = Box::new(Owned {
         c: PyTTYWindowSpaces {
@@ -108,6 +149,7 @@ pub unsafe extern "C" fn pytty_app_spaces(
         spaces,
         names,
         machines,
+        icons,
         tabs,
     });
     Box::into_raw(owned).cast()
@@ -174,6 +216,8 @@ pub struct PyTTYMachineRow {
     /// The space on screen is a space of this machine.
     pub active: bool,
     pub link: PyTTYMachineLink,
+    /// Why the last connection attempt failed, while disconnected; NULL when none.
+    pub error: *const c_char,
     /// The most urgent state of its spaces in the window.
     pub state: PyTTYProgramState,
 }
@@ -200,6 +244,7 @@ pub unsafe extern "C" fn pytty_app_machines(
     for row in app.ws.machines(WindowId::from_raw(window)) {
         let machine = row.machine.as_deref().map(c_string);
         let name = c_string(&row.name);
+        let error = row.error.as_deref().map(c_string);
         let raw = PyTTYMachineRow {
             machine: machine.as_ref().map_or(std::ptr::null(), |m| m.as_ptr()),
             name: name.as_ptr(),
@@ -211,6 +256,7 @@ pub unsafe extern "C" fn pytty_app_machines(
                 MachineLink::Offline => PyTTYMachineLink::Offline,
                 MachineLink::Refused => PyTTYMachineLink::Refused,
             },
+            error: error.as_ref().map_or(std::ptr::null(), |e| e.as_ptr()),
             state: program_state(row.state),
         };
         // SAFETY: guaranteed by the caller; the strings live until the callback returns.
@@ -563,6 +609,57 @@ pub unsafe extern "C" fn pytty_app_activate_pane(app: *mut PyTTYApp, pane: u64) 
 
 // ---- agents list ----------------------------------------------------------------------
 
+/// The icon of an agent program (`AgentIcon`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PyTTYAgentIcon {
+    Antigravity,
+    Claude,
+    Codex,
+    Copilot,
+    Cursor,
+    Gemini,
+    OpenCode,
+    Pi,
+    Other,
+}
+
+fn agent_icon(icon: AgentIcon) -> PyTTYAgentIcon {
+    match icon {
+        AgentIcon::Antigravity => PyTTYAgentIcon::Antigravity,
+        AgentIcon::Claude => PyTTYAgentIcon::Claude,
+        AgentIcon::Codex => PyTTYAgentIcon::Codex,
+        AgentIcon::Copilot => PyTTYAgentIcon::Copilot,
+        AgentIcon::Cursor => PyTTYAgentIcon::Cursor,
+        AgentIcon::Gemini => PyTTYAgentIcon::Gemini,
+        AgentIcon::OpenCode => PyTTYAgentIcon::OpenCode,
+        AgentIcon::Pi => PyTTYAgentIcon::Pi,
+        AgentIcon::Other => PyTTYAgentIcon::Other,
+    }
+}
+
+fn core_agent_icon(icon: PyTTYAgentIcon) -> AgentIcon {
+    match icon {
+        PyTTYAgentIcon::Antigravity => AgentIcon::Antigravity,
+        PyTTYAgentIcon::Claude => AgentIcon::Claude,
+        PyTTYAgentIcon::Codex => AgentIcon::Codex,
+        PyTTYAgentIcon::Copilot => AgentIcon::Copilot,
+        PyTTYAgentIcon::Cursor => AgentIcon::Cursor,
+        PyTTYAgentIcon::Gemini => AgentIcon::Gemini,
+        PyTTYAgentIcon::OpenCode => AgentIcon::OpenCode,
+        PyTTYAgentIcon::Pi => AgentIcon::Pi,
+        PyTTYAgentIcon::Other => AgentIcon::Other,
+    }
+}
+
+/// The 24x24 single-colour (`currentColor`) SVG of `icon`. Static, never free it.
+#[unsafe(no_mangle)]
+pub extern "C" fn pytty_agent_icon_svg(icon: PyTTYAgentIcon) -> *const c_char {
+    static SVGS: LazyLock<[CString; AgentIcon::ALL.len()]> =
+        LazyLock::new(|| AgentIcon::ALL.map(|icon| c_string(icon.svg())));
+    SVGS[core_agent_icon(icon) as usize].as_ptr()
+}
+
 /// The kind of a row of the agents list (`PyTTYAgentPaneRow::kind`).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -622,6 +719,8 @@ pub struct PyTTYAgentPaneRow {
     pub attention: bool,
     /// An agent row or a heading row.
     pub kind: PyTTYAgentRowKind,
+    /// The icon of the agent program (`PYTTY_AGENT_ICON_OTHER` for a heading row).
+    pub icon: PyTTYAgentIcon,
 }
 
 pub type PyTTYAgentPaneRowCallback =
@@ -663,6 +762,7 @@ unsafe fn call_agent_row(
         accessible_label: accessible.as_ptr(),
         attention: agent.state.needs_attention(),
         kind: PyTTYAgentRowKind::Agent,
+        icon: agent_icon(agent.icon()),
     };
     // SAFETY: guaranteed by the caller.
     unsafe { callback(userdata, &c) };
@@ -694,6 +794,7 @@ unsafe fn call_heading_row(
         accessible_label: title.as_ptr(),
         attention: false,
         kind: PyTTYAgentRowKind::Heading,
+        icon: PyTTYAgentIcon::Other,
     };
     // SAFETY: guaranteed by the caller.
     unsafe { callback(userdata, &c) };
@@ -903,6 +1004,21 @@ pub unsafe extern "C" fn pytty_app_sidebar_look(app: *mut PyTTYApp) -> PyTTYSide
         unknown: rgb(look.unknown),
         font_size: look.font_size,
     }
+}
+
+/// The colour (0xRRGGBB) of `icon` in the sidebar (`SidebarLook::agent_icon_color`):
+/// the brand colour of the program when it has one, else the foreground colour, both with
+/// contrast against the sidebar background.
+///
+/// # Safety
+/// `app` is a live `PyTTYApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pytty_app_sidebar_agent_icon_color(
+    app: *mut PyTTYApp,
+    icon: PyTTYAgentIcon,
+) -> u32 {
+    let look = unsafe { self::app(app) }.ws.sidebar_look();
+    rgb(look.agent_icon_color(core_agent_icon(icon)))
 }
 
 /// The font family of the sidebar, `[font] family` (owned); NULL: the monospace font of the
@@ -1418,6 +1534,42 @@ mod tests {
         assert_eq!(files, [font_file.to_string_lossy().into_owned()]);
         unsafe { crate::pytty_app_free(app) };
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn each_agent_icon_has_the_picture_and_the_colour_of_the_core() {
+        let app = unsafe { crate::pytty_app_new(std::ptr::null(), None, std::ptr::null_mut()) };
+        let look = unsafe { crate::app::app(app) }.ws.sidebar_look();
+        for icon in AgentIcon::ALL {
+            let c = agent_icon(icon);
+            assert_eq!(core_agent_icon(c), icon);
+            assert_eq!(text(pytty_agent_icon_svg(c)).as_deref(), Some(icon.svg()));
+            assert_eq!(
+                unsafe { pytty_app_sidebar_agent_icon_color(app, c) },
+                rgb(look.agent_icon_color(icon)),
+                "{icon:?}"
+            );
+        }
+        unsafe { crate::pytty_app_free(app) };
+    }
+
+    #[test]
+    fn the_favicon_of_a_space_keeps_its_kind_size_and_bytes() {
+        assert_eq!(project_icon(None), (PyTTYProjectIconKind::None, 0, 0, None));
+        let svg = ProjectIcon::Svg(b"<svg/>".to_vec());
+        assert_eq!(
+            project_icon(Some(&svg)),
+            (PyTTYProjectIconKind::Svg, 0, 0, Some(&b"<svg/>"[..]))
+        );
+        let pixels = ProjectIcon::Pixels {
+            width: 1,
+            height: 2,
+            rgba: vec![7; 8],
+        };
+        assert_eq!(
+            project_icon(Some(&pixels)),
+            (PyTTYProjectIconKind::Pixels, 1, 2, Some(&[7; 8][..]))
+        );
     }
 
     unsafe extern "C" fn collect_states(userdata: *mut c_void, row: *const PyTTYAgentPaneRow) {

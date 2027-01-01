@@ -71,7 +71,18 @@ fn folder<'a>(item: &OpenItem<'a>) -> Option<&'a Path> {
 
 impl Workspace {
     /// Open the link of `event`, which the session of `pane` sent.
-    pub(super) fn open_link_of(&mut self, pane: PaneId, event: Event) {
+    pub(super) fn open_link_of(&mut self, pane: PaneId, mut event: Event) {
+        if let Event::OpenUrl(url) = &mut event {
+            match self.machine_url(pane, url) {
+                None => {}
+                Some(Ok(here)) => *url = here,
+                Some(Err((port, error))) => {
+                    let program = format!("the link to port {port}");
+                    let event = Event::ProgramFailed { program, error };
+                    return self.push(WorkspaceEvent::Pane { pane, event });
+                }
+            }
+        }
         let Some(mut item) = opened_link(&event) else {
             return;
         };

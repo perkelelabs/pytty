@@ -79,6 +79,7 @@ fn node_of(owner: &str, name: &str, port: u16, dir: &Dir, peers: &[u16]) -> Node
             .collect(),
         address: Some(format!("127.0.0.1:{port}")),
         movers: Vec::new(),
+        found: Vec::new(),
     };
     Node::start(setup, settings, || ())
 }
@@ -185,6 +186,7 @@ fn a_member_is_known_by_the_address_that_answered() {
         peers,
         address: None,
         movers: Vec::new(),
+        found: Vec::new(),
     };
     let start = |port, dir: &Dir, settings| {
         let setup = ClusterSetup {
@@ -320,6 +322,7 @@ fn a_device_that_leaves_the_list_loses_its_connection() {
             peers,
             address: None,
             movers: Vec::new(),
+            found: Vec::new(),
         };
         Node::start(setup, settings, || ())
     };
@@ -381,10 +384,163 @@ fn a_connection_of_the_app() {
     assert_eq!(phone.members()[0].0.name, "main");
 }
 
+/// The app knows only that a device is there. It gets few attempts, until it answers.
+#[test]
+fn a_device_without_a_pytty_is_a_stranger() {
+    let ports = [free_port(), free_port()];
+    let dirs = [Dir::new(), Dir::new()];
+    let address = |port| format!("127.0.0.1:{port}");
+    let dials = Arc::new(Mutex::new(Vec::new()));
+    let setup = ClusterSetup {
+        listen: None,
+        gate: Arc::new(Here),
+        dial: Some(Arc::new({
+            let dials = dials.clone();
+            move |address: &str, _| {
+                dials.lock().push(address.to_owned());
+                // Windows needs seconds to refuse a connection to itself.
+                match address.ends_with(&format!(":{}", ports[1])) {
+                    true => Err(io::ErrorKind::ConnectionRefused.into()),
+                    false => TcpStream::connect(address),
+                }
+            }
+        })),
+        dir: Some(dirs[0].0.clone()),
+    };
+    let settings = Settings {
+        name: "phone".to_owned(),
+        found: ports.map(address).to_vec(),
+        ..Settings::default()
+    };
+    let main = node("main", ports[0], &dirs[1], &[]);
+    let phone = Node::start(setup, settings, || ());
+    wait("main is found", LONG, || connected(&phone) == 1);
+    let is_stranger = |port| phone.shared.inner.lock().is_stranger(&address(port));
+    assert!(!is_stranger(ports[0]));
+    assert!(is_stranger(ports[1]));
+
+    // The app comes back: one attempt at once, although the next one is seconds away.
+    let count = || {
+        let dials = dials.lock();
+        dials.iter().filter(|at| **at == address(ports[1])).count()
+    };
+    wait("some attempts", LONG, || count() == 3);
+    phone.dial_now();
+    wait("an attempt", Duration::from_secs(1), || count() == 4);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(count(), 4, "the quick attempts do not start again");
+    drop(main);
+    assert!(!is_stranger(ports[0]), "a member that went away stays one");
+}
+
 #[test]
 fn addresses() {
     assert_eq!(split_port("main"), ("main", None));
     assert_eq!(split_port("127.0.0.1:81"), ("127.0.0.1", Some(81)));
     assert_eq!(split_port("fd7a:115c:a1e0::1"), ("fd7a:115c:a1e0::1", None));
     assert_eq!(split_port("[fd7a::1]:81"), ("[fd7a::1]", Some(81)));
+}
+
+#[test]
+fn forgotten_records_do_not_loop_in_a_mesh() {
+    use super::super::state::{Field, SpacePlace, SpaceRecord, Stamp, TabPlace, TabRecord};
+
+    let ports = [free_port(), free_port(), free_port()];
+    let dirs = [Dir::new(), Dir::new(), Dir::new()];
+    let wakes = [
+        Arc::new(AtomicUsize::new(0)),
+        Arc::new(AtomicUsize::new(0)),
+        Arc::new(AtomicUsize::new(0)),
+    ];
+    let start = |name: &str, i: usize, peers: &[u16]| {
+        let setup = ClusterSetup {
+            listen: Some(([127, 0, 0, 1], ports[i]).into()),
+            gate: Arc::new(Here),
+            dial: None,
+            dir: Some(dirs[i].0.clone()),
+        };
+        let settings = Settings {
+            name: name.to_owned(),
+            owner: "me".to_owned(),
+            peers: peers
+                .iter()
+                .map(|port| format!("127.0.0.1:{port}"))
+                .collect(),
+            address: Some(format!("127.0.0.1:{}", ports[i])),
+            movers: Vec::new(),
+            found: Vec::new(),
+        };
+        let count = wakes[i].clone();
+        Node::start(setup, settings, move || {
+            count.fetch_add(1, Ordering::Relaxed);
+        })
+    };
+    let a = start("a", 0, &[ports[1], ports[2]]);
+    let b = start("b", 1, &[ports[0], ports[2]]);
+    let c = start("c", 2, &[ports[0], ports[1]]);
+    wait("full triangle", LONG, || {
+        connected(&a) == 2 && connected(&b) == 2 && connected(&c) == 2
+    });
+
+    add_tab(&a, "x/1");
+    wait("all have x/1", LONG, || {
+        sessions(&a) == ["x/1"] && sessions(&b) == ["x/1"] && sessions(&c) == ["x/1"]
+    });
+    let _ = (a.take_news(), b.take_news(), c.take_news());
+    for w in &wakes {
+        w.store(0, Ordering::Relaxed);
+    }
+
+    // A superseded adopted tab/space with Stamp(0, "") is immediately dropped by `forget_old()`.
+    // Sending it into a 3-node mesh must not bounce around forever or wake any node.
+    let mut stale = State::default();
+    stale.spaces.insert(
+        "x/found".to_owned(),
+        SpaceRecord {
+            place: Some(Field {
+                at: Stamp::default(),
+                is: SpacePlace {
+                    machine: "x".to_owned(),
+                    order: "i".to_owned(),
+                },
+            }),
+            name: None,
+        },
+    );
+    stale.tabs.insert(
+        "x/1+adopted".to_owned(),
+        TabRecord {
+            place: Some(Field {
+                at: Stamp::default(),
+                is: TabPlace {
+                    space: "x/found".to_owned(),
+                    order: "i".to_owned(),
+                },
+            }),
+            title: None,
+            nodes: Some(Field {
+                at: Stamp::default(),
+                is: vec![SharedNode::Session {
+                    session: "x/1".to_owned(),
+                }],
+            }),
+            favorite: None,
+        },
+    );
+    a.shared.inner.lock().send(&stale, None);
+
+    std::thread::sleep(GATHER * 10);
+    assert_eq!(wakes[0].load(Ordering::Relaxed), 0);
+    assert_eq!(wakes[1].load(Ordering::Relaxed), 0);
+    assert_eq!(wakes[2].load(Ordering::Relaxed), 0);
+    assert!(!a.take_news() && !b.take_news() && !c.take_news());
+}
+
+#[test]
+fn save_deadline_is_skipped_when_save_cannot_run() {
+    let since = Instant::now();
+    assert_eq!(save_at(false, true, Some(since)), None);
+    assert_eq!(save_at(true, false, Some(since)), None);
+    assert_eq!(save_at(true, true, None), None);
+    assert_eq!(save_at(true, true, Some(since)), Some(since + SAVE_AFTER));
 }

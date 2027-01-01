@@ -489,8 +489,11 @@ not changed. With it:
 
 It never changes how your prompt looks (powerlevel10k, starship and similar keep working).
 Programs you run directly and shells started with a script or `-c` are left alone, and so
-is macOS's built-in bash 3.2 (install a newer bash, or use zsh). Shells on
-[other machines](#machines) do not get it: its files are on this computer. Turn it off with
+is macOS's built-in bash 3.2 (install a newer bash, or use zsh). On
+[other machines](#machines) zsh and bash get it too: pytty sends its scripts when a session
+starts and writes them there to `~/.local/state/pytty/shell-integration`. Other shells there
+start without it. A new tab or split there starts in the current directory only for the login
+shell, zsh and bash. Turn it off with
 `shell_integration.enabled = false`, or pick parts with `shell_integration.features`.
 
 ## Links and semantic history
@@ -523,6 +526,13 @@ file chooser: a chosen program of a known editor gets the arguments of that edit
 path with spaces gets quotes. A command whose program pytty cannot find or run is not saved,
 and Settings tells why. A command without `{path}` gets the path at the end, so
 `editor = "code"` opens the file, but not at its line.
+
+### Links to servers on another machine
+
+A development server in a tab of another machine prints an address such as `http://127.0.0.1:1234`. When you open that
+link, pytty opens port 1234 of that machine on this computer, and your browser shows the page. The port is the same when it is
+free here, else the address in the browser has another port. It closes when you close the tab. The other machine must
+have `tyttyy` with protocol 1.3 or later.
 
 ### Open Links: the program that opens a link
 
@@ -653,8 +663,8 @@ The list has these groups, in this order:
 
 - **Needs you**: the program waits for you, for example for a permission or an answer.
 - **Failed**: the program reported an error, or its progress shows an error.
-- **Finished**: the program reported that it is done, and you did not see the pane after
-  that.
+- **Finished**: the program reported that it is done, and you did not go to the pane or act
+  in it after that.
 - **Working**: the program reported that it works, or it shows progress.
 - **Notifications**: the pane sent desktop notifications that are still on the desktop.
 
@@ -705,8 +715,10 @@ when the list shows the Grouped order or `Agents of = This space`. Press it agai
 through the remaining panes in priority order: while any pane needs attention (Needs you,
 Failed or Finished), the cycle visits only those panes, marks each Finished pane as seen,
 and stops when the last Finished pane clears (or when the only pane that needs attention
-already has the focus). When no pane needs attention at the start of a fresh cycle, it
-cycles through all agent panes. Any other key, click or action resets the cycle to the top.
+is Needs you or Failed and already has the focus). When no pane needs attention at the start of a fresh cycle, it
+cycles through all agent panes. A Finished pane that has the focus does not count here, so
+the action leaves it for the next agent pane. Any other key, click or action resets the
+cycle to the top.
 You can press Ctrl+F, then Space repeatedly, hold Ctrl+F (or hold Ctrl after tapping F, or
 hold a single-key prefix) and tap Space repeatedly, or hold Space down to repeat; while the
 prefix or its modifier stays held, the prefix indicator remains visible on screen and
@@ -765,7 +777,7 @@ window. Click a heading row to show its space. Right-click a row to move its tab
 with "Move to Space", or drag the row onto a space. On Linux, the menu also has "Move to Machine" when there are
 other machines.
 
-On Linux, each row also has the icon of its agent program (Claude, Codex, Antigravity, Pi,
+On Linux and macOS, each row also has the icon of its agent program (Claude, Codex, Antigravity, Pi,
 OpenCode, Gemini, Cursor or Copilot; a terminal for another program).
 
 The state of an agent pane comes from its reports: Needs you, Failed, Finished, Working,
@@ -778,9 +790,10 @@ you first (Priority, `priority`): Needs you, then Failed, Finished, Working and 
 of these the one whose work began or ended last. A finished pane leaves the top when you look
 at it: then its place among the idle ones is by the time when it finished. But when you go to a
 finished pane with First Agent by Priority, or when the agent finishes while you are in its
-pane, it keeps its Finished position (below Needs you and Failed, above Working) until you
-send something and the agent starts to work, or until you go to another pane. Cycling
-between Needs you, Failed, or Working panes moves only the selection and keeps the list
+pane and you then act in the pane, it keeps its Finished position (below Needs you and
+Failed, above Working) until you send something and the agent starts to work, or until you
+go to another pane. Cycling between Needs you, Failed, or Working panes moves only the
+selection and keeps the list
 order unchanged. **Sort Agents by Priority** (`toggle_agents_sort`) changes
 the order of the list of one window only. The label at the right of the `agents` heading
 shows the order of the window (`grouped` or `priority`): click it to change the order. Sort
@@ -792,16 +805,21 @@ panes of the space on screen (This space, the default), of all windows or of the
 This space, the symbol of a space or a machine shows that an agent there needs you, and First
 Agent by Priority goes to the first one, in any space, machine or window.
 
-When a result ends: a result (Finished) ends when you see it. You see it when the pane
-comes into view (its window is the active window, its tab shows and the pane has the
-keyboard focus), or when you type in the pane. A result that comes while the pane is in
-view ends at once. Then the pane of an agent program shows Idle until the program starts
-new work or ends. A pane that is an agent pane only through the report leaves the list.
-The tab indicator and the activity list show the result until it ends. A failure (Failed)
-stays until you type in the pane. In navigation mode with **Show the selection while
-navigating**, a result stays in the panes that you only move through: it ends in the
-pane where you end the mode. Text from a script (`pytty send-text`) does not end a
-result.
+When a result ends: a result (Finished) ends when you go to its pane, also when you come
+back from another application to the window where the pane has the keyboard focus. A
+result that comes while you are in the pane stays until you act, because you can look at
+another screen then. It ends when you type, paste, click or scroll in the pane, use copy
+mode there, or go to another pane, tab, space or window. A modifier key alone (such as
+the Alt of Alt+Tab) and a change to another application do not end it. Then the pane of
+an agent program shows Idle until the program starts new work or ends. A pane that is an
+agent pane only through the report leaves the list. The tab indicator and the activity
+list show the result until it ends. A failure (Failed) stays until you type in the pane,
+and a modifier key alone does not end it. In navigation mode with **Show the selection
+while navigating**, a result stays in the panes that you only move through: it ends in
+the pane where you end the mode. A result that came in the pane where you started stays
+when you go back there with Esc. Text from a script (`pytty send-text`) does not end a
+result. When more than one of your devices shows the same `tyttyy` session, a result that
+you see on one of them ends on the others too.
 
 The name of the program has limits:
 
@@ -1070,9 +1088,10 @@ git repository of its first tab, or the name of the directory.
 A window with two or more spaces shows a sidebar at its left edge. Each
 row of the sidebar is a space: the state symbol when a program in the space reports a status
 (the same symbols as in the agents list; see [Agents](#agents)), the number of the space
-(1 to 9) and its name. On Linux, the favicon of the project shows before the name, when all tabs of the
-space are in one git repository on this computer that has one (`favicon.svg`, `favicon.png` or
-`favicon.ico`, for example in `public` or `static`). Click a row to show its space.
+(1 to 9) and its name. On Linux and macOS, the favicon of the project shows before the name, when all
+tabs of the space are in one git repository on this computer that has one (`favicon.svg`,
+`favicon.png` or `favicon.ico`, for example in `public` or `static`). On macOS, an SVG favicon does
+not show. Click a row to show its space.
 Right-click a row for Rename Space…, Move Up, Move Down and Close Space. Drag a row to
 change the order of the spaces. With the keyboard, use Move Space Up and Move Space Down
 in the Window menu of the menu bar (on Linux, press Alt to show the bar) or in the command
@@ -1120,11 +1139,10 @@ sidebar shows narrower, so that the panes keep at least 240 pixels. It gets its 
 make the window wider. To show the sidebar even with a single space, set `[sidebar] show = "always"`
 in the config file or **Show** on the Sidebar settings page.
 
-A line divides the spaces from the agents list. When you have not moved
-it, it is below the last space, with five empty rows between them (fewer in a short window
-or with many spaces). Drag it up or down to give more room to one list. Each list keeps its
-heading and two rows, and a list with more rows than its room scrolls. On Linux and macOS,
-double-click the line to put it back to this place.
+A line divides the spaces from the agents list. When you have not moved it, the spaces have 30% of
+the height, and the line does not move when you add or close a space. Drag it up or down to give
+more room to one list. Each list keeps its heading and two rows, and a list with more rows than its
+room scrolls. On Linux, macOS and the web page, double-click the line to put it back to this place.
 Each window keeps its own place of the line, also after a restart; a new window starts
 with the line at this place. After a drag, the line keeps its part of the height
 when the window gets taller or shorter. In navigation mode, the selected row scrolls
@@ -1312,10 +1330,18 @@ While a tab is zoomed:
   a thin strip shows all panes again.
 - You can move the focus between the zoomed panes, and drag the dividers between them. The
   zoom stays.
-- When you close a pane, the zoom stays. All panes show again when you close the pane that
-  is zoomed alone, or when after the close the zoom contains all the panes of the tab. For
-  example, zoom the group of panes 1 and 2 in a tab with three panes, then close pane 3.
+- When you close a pane, the zoom stays. When you close the pane that is zoomed alone, the
+  zoom and the focus move to the pane that gets the focus after a close (below). All panes
+  show again when after the close the zoom contains all the panes of the tab. For example,
+  zoom the group of panes 1 and 2 in a tab with three panes, then close pane 3.
+- When you move the pane that is zoomed alone to another place, or show it in every tab,
+  all panes show again.
 - Zoom Pane has a check mark only when the focused pane is zoomed alone.
+
+When you close the focused pane, the focus moves to a pane next to it, in the part of the
+split that gets its space. When more than one of these panes touches the closed pane, the
+one with the longest shared edge gets the focus. If the edges are equal, it is the left or
+top one. The same occurs when the program of the pane ends.
 
 A pane group is not the same as the group of pinned panes in the next section.
 
@@ -1469,7 +1495,7 @@ it on disk is your choice. Restored state lives in a directory only your user ca
 On macOS and Linux the programs in your panes also keep running when you quit pytty, when
 it crashes and when you update it (`restore.processes`, on by default): the next launch
 shows the same shells and programs where they were, with their screens. A small helper
-(`pytty-ptyd`) holds them meanwhile; it keeps each screen and the end of what the programs
+(`tyttyy`, or `pytty-ptyd` where there is none) holds them meanwhile; it keeps each screen and the end of what the programs
 print in memory, never on disk, and exits when the last program has ended. Closing a
 pane, tab or window ends its programs as always; on Linux, where pytty ends with its last
 window, the close button of that window is a quit and keeps them (Close Window, its

@@ -90,7 +90,13 @@ thread:
 | `put_file_from(name, data, size)` | Writes a new file there. Works with each version |
 
 `PortForward::start(connection, port)` listens on the loopback here, on the same port when it is free, and sends each
-connection through `open_port`.
+connection through `open_port`. `Workspace::open_machine_port(pane, port)` keeps one for each port of a machine until
+the last pane that asked for it closes.
+
+A link to `localhost`, `127.0.0.1`, `0.0.0.0` or `[::1]` in a pane of another machine uses it. On Linux, macOS and
+Windows (`Workspace::set_opens_machine_ports`) the core opens the port and gives the browser the address on this
+computer. When another server here has the port, the link gets a free one. The rules of `[[links.open]]` see the address
+with the port here. The iPhone app and the web page handle such links themselves ([ios.md](ios.md), [web.md](web.md)).
 
 A `RemoteStream` is like a `TcpStream`: `Read` and `Write` (also of a `&RemoteStream`), `try_clone`,
 `shutdown_write`, `close`, `set_read_timeout`. It ends with an error when the connection does: open it
@@ -184,7 +190,9 @@ The member that is asked runs its command as for its own user, and never asks a 
 `address` of the own member in `hello` is the first IP of the device in Tailscale. When two members connect
 to each other at the same time, both keep the connection that the member with the smaller `id` made. Of
 two connections from the same side the newer one stays. A lost member is called again after 1 s, and then
-after twice the time each time, up to 60 s.
+after twice the time each time, up to 60 s. A device that the app only found in the tailnet, and that never
+answered as a member, can have no pytty: there the time goes up to 15 min. It gets an attempt at once when it comes
+online, when the network changes, and when the app opens or shows its machines.
 
 The state is `{"spaces","tabs","sessions"}`. A session is `"<machine>/<id>"`, and each value that can change is
 `{"at":[<ms>,"<member id>"],"is":...}`:

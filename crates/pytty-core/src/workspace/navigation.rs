@@ -149,6 +149,11 @@ impl Workspace {
         };
         if navigation.follows {
             self.set_focus_history_paused(false);
+            // The user left the pane where the mode started, but the pause kept its result.
+            let start = navigation.start_pane;
+            if self.done_in_focus(start) && self.focused_pane(navigation.window) != Some(start) {
+                self.see_result(start);
+            }
         }
         self.push(WorkspaceEvent::SidebarNavigation(navigation.window));
     }
@@ -202,6 +207,13 @@ impl Workspace {
     pub(super) fn ends_navigation_in_terminal(&self, event: &KeyEvent) -> bool {
         ModeKey::of(event).is_some()
             || self.lookup_key(event) == Some(crate::action::Action::NavigateSidebar)
+    }
+
+    /// Whether navigation mode is on, and `pane` had the focus when it started.
+    pub(super) fn navigation_started_in(&self, pane: PaneId) -> bool {
+        self.navigation
+            .as_ref()
+            .is_some_and(|n| n.start_pane == pane)
     }
 
     /// Whether navigation mode is on in the window of `pane`.

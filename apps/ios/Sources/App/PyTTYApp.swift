@@ -84,6 +84,7 @@ struct MainView: View {
                     StartView(machine: machine)
                 } else {
                     TerminalPager(space: space)
+                        .overlay { if let opening = model.opening { OpeningView(opening: opening) } }
                         .overlay(alignment: .top) { OfflineNote(machine: model.activeMachine, isReconnecting: model.isReconnecting) }
                 }
             }
@@ -93,20 +94,39 @@ struct MainView: View {
             StartView(machine: machine)
         } else {
             MachinesView(model: model, isSheet: false)
+                .overlay { if let opening = model.opening { OpeningView(opening: opening) } }
         }
         #else
         if model.activeTab != nil, let space = model.activeSpace {
             VStack(spacing: 0) {
                 TabBar(model: model, space: space)
                 TerminalPager(space: space)
+                    .overlay { if let opening = model.opening { OpeningView(opening: opening) } }
                     .overlay(alignment: .top) { OfflineNote(machine: model.activeMachine, isReconnecting: model.isReconnecting) }
             }
             // The host of the terminal follows the keyboard itself.
             .ignoresSafeArea(.keyboard)
         } else {
             MachinesView(model: model, isSheet: false)
+                .overlay { if let opening = model.opening { OpeningView(opening: opening) } }
         }
         #endif
+    }
+}
+
+/// The place of a new terminal until its machine gives it.
+private struct OpeningView: View {
+    let opening: AppModel.Opening
+
+    var body: some View {
+        VStack(spacing: 12) {
+            ProgressView()
+            Text("Opening a terminal on \(opening.name)…").font(.footnote.weight(.medium)).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(uiColor: .systemBackground))
+        .contentShape(.rect)
+        .accessibilityElement(children: .combine)
     }
 }
 

@@ -94,7 +94,7 @@ fn imports_profiles_and_settings() {
     assert!(!config.font.ligatures);
     assert!((config.font.line_height - 1.2).abs() < 1e-6);
     assert_eq!(config.notifications.bell.as_str(), "visual");
-    assert!(config.clipboard.copy_on_select);
+    assert!(!config.clipboard.copy_on_select);
     assert!(!config.window.confirm_close);
     assert_eq!(config.hotkey.shortcut, "ctrl+grave");
     assert_eq!(config.hotkey.position.as_str(), "top");

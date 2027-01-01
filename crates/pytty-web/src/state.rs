@@ -4,7 +4,8 @@ use pytty_core::frame_types::Attrs;
 use pytty_core::{
     Action, AgentPaneState, AgentsListRow, CellPoint, Config, ConfigOption, ConfigValue, Frame,
     KeyChord, LinkTarget, MachineLink, MouseShape, OptionKind, PaletteItem, PaletteKind, PaneId,
-    ProgramState, Progress, Rect, Session, TabId, TabSnapshot, WindowId, Workspace,
+    ProgramState, Progress, Rect, SIDEBAR_SPLIT_DEFAULT, Session, TabId, TabSnapshot, WindowId,
+    Workspace,
 };
 use serde_json::{Map, Value, json};
 
@@ -94,6 +95,7 @@ pub fn window(ws: &Workspace, window: WindowId) -> Map<String, Value> {
         .map(|m| {
             json!({
                 "id": m.machine, "name": m.name, "active": m.active, "state": mark(m.state),
+                "error": m.error,
                 "link": match m.link {
                     MachineLink::Here => "here",
                     MachineLink::Connected => "connected",
@@ -166,6 +168,7 @@ pub fn window(ws: &Workspace, window: WindowId) -> Map<String, Value> {
         "sort": ws.agents_sort(window).label(),
         "sidebar": {
             "shown": ws.sidebar_shown(window), "width": ws.sidebar_width(window),
+            "split": ws.sidebar_split(window).unwrap_or(SIDEBAR_SPLIT_DEFAULT),
             "navigation": choice,
         },
         "focus": ws.focused_pane(window).map(|p| p.get()),

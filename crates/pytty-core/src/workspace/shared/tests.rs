@@ -714,6 +714,51 @@ fn a_session_without_a_tab_gets_one() {
     assert!(main.sessions().contains(&format!("x/{id}")));
 }
 
+/// A machine with Windows has no `/bin/sh` for the shell integration. Its shell starts then
+/// without it, in one session.
+#[test]
+fn a_machine_that_cannot_start_the_integration_starts_its_shell() {
+    let Some(world) = World::new(&["x"]) else {
+        return;
+    };
+    let conn = world.machine("x").connect();
+    let session = |command: &[&str], cwd: Option<&str>| crate::session::SessionConfig {
+        command: command.iter().map(|&arg| arg.to_owned()).collect(),
+        cwd: cwd.map(Into::into),
+        tyttyy: Some(conn.clone()),
+        ..Default::default()
+    };
+    let prepared = || session(&["/pytty-is-not-here/sh"], None);
+    let plain = session(
+        &["/bin/sh", "-c", "echo plain; cat"],
+        Some("/pytty-is-gone"),
+    );
+    let wakeup: crate::session::Wakeup = Arc::new(|| ());
+    let start = Instant::now();
+    let shell =
+        Workspace::start_remote(prepared(), plain.clone(), wakeup.clone(), PaneStart::Fresh)
+            .unwrap();
+    while !shell.text(false).unwrap().contains("plain") {
+        assert!(start.elapsed() < LONG, "no shell");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(world.machine("x").running().len(), 1);
+
+    // No second try when the machine did not answer.
+    world.machine("x").sleep();
+    let start = Instant::now();
+    while conn.is_connected() {
+        assert!(start.elapsed() < LONG, "still connected");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let Err(crate::Error::Spawn(err)) =
+        Workspace::start_remote(prepared(), plain, wakeup, PaneStart::Fresh)
+    else {
+        panic!("it started");
+    };
+    assert!(!pytty_pty::tyttyy::NotStarted::is_in(&err), "{err}");
+}
+
 /// A phone or a server has no terminal of its own at first.
 #[test]
 fn a_member_without_a_window_waits_for_the_tabs() {

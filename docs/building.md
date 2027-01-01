@@ -416,6 +416,23 @@ argument it makes the `.rpm` and the `.deb`:
 | `deb` | `pytty-linux-deb:dev` (`docker/linux-deb.Dockerfile`, Ubuntu 26.04, own target volume) | `cargo-deb` 3.8; depends from `dpkg-shlibdeps` | clean `ubuntu:26.04`: `apt install`, `build/linux/package-deb.png` |
 | `flatpak` | `pytty-linux:dev`, privileged (bubblewrap); runtimes and build state in volumes `pytty-flatpak-system`, `pytty-flatpak` | `flatpak-builder` (GNOME 51 runtime, Flathub `rust-stable`, offline sources refreshed first), `flatpak-builder-lint` (it shows only new findings, see [Before publishing](linux.md#before-publishing)) | install the bundle, run it headless: the shell must run on the host (`package-flatpak-host-shell.png`) and quitting must name the host's `sleep` (`package-flatpak.png`); the app's output goes to `package-flatpak.log`, and the build shows its end only if the test fails |
 
+The rpm and the deb install `/usr/libexec/tyttyy`, and the Flatpak installs a static musl
+`/app/libexec/tyttyy`, which keeps the programs of the panes
+([architecture](architecture.md#the-pty-daemon)). `scripts/tyttyy.sh` pins the commit of
+https://github.com/perkelelabs/tyttyy and builds it with the `Cargo.lock` of that commit. The
+Flatpak manifest (`apps/linux/flatpak/com.perkelelabs.PyTTY.yml`) pins the same commit and
+`docker/flatpak-sources.sh` checks that they match and generates `tyttyy-cargo-sources.json`.
+To take a newer commit, update `commit` in `scripts/tyttyy.sh` and
+`apps/linux/flatpak/com.perkelelabs.PyTTY.yml`, then build the packages: the install tests run
+with it. `scripts/linux.sh headless` puts it in `libexec/`. The install tests check that a
+program outlives a quit in this `tyttyy`, that a program started in `pytty-ptyd` moves to
+`tyttyy`, and that a running Flatpak holder survives removal of its old deployment. The macOS
+app does not bundle `tyttyy` yet ([linux.md](linux.md#tyttyy-in-the-packages)).
+
+`scripts/ci/linux.sh package` writes the release files to `dist/`:
+`pytty-<version>-fedora44-x86_64.rpm`, `pytty-<version>-ubuntu26.04-x86_64.deb`, and
+`pytty-<version>-x86_64.flatpak`.
+
 Every package installs `/usr/bin/pytty`, `com.perkelelabs.PyTTY.desktop` (D-Bus activatable, with
 New Window and Toggle Quick Terminal actions), the D-Bus service
 `com.perkelelabs.PyTTY.service`, the AppStream metainfo, hicolor icons (PNGs rendered from the
@@ -427,5 +444,5 @@ on every package build. `PYTTY_NO_PACKAGE_TEST=1` skips the install tests.
 `PYTTY_NO_FLATPAK_LINT=1` skips the `flatpak-builder-lint` runs of the Flatpak build.
 `just install-fast` sets the two variables. Packaging
 metadata lives in `apps/linux/Cargo.toml`, the Flatpak manifest and its generated
-`cargo-sources.json` / `zig-packages.json` in `apps/linux/flatpak/`.
+`cargo-sources.json`, `tyttyy-cargo-sources.json` and `zig-packages.json` in `apps/linux/flatpak/`.
 

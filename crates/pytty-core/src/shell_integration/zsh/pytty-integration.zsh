@@ -49,6 +49,26 @@ _pytty_precmd() {
     fi
 }
 
+# The title of a command line: the typed line ($1), or the command of the job that it resumes
+# (`fg`, `fg %1`, `%1`). $2 is the line with its aliases expanded.
+_pytty_command_title() {
+    builtin emulate -L zsh
+    REPLY=$1
+    builtin local spec=
+    builtin local -a words
+    words=(${(z)2})
+    if [[ $words[1] == fg ]]; then
+        words[1]=()
+        spec=${words[1]:-%+}
+    elif [[ $words[1] == %* ]]; then
+        spec=$words[1]
+    fi
+    if [[ $spec == %* ]] && (( $#words < 2 )); then
+        builtin zmodload zsh/parameter 2>/dev/null
+        { REPLY=${jobtexts[$spec]:-$1} } 2>/dev/null
+    fi
+}
+
 _pytty_preexec() {
     builtin emulate -L zsh
     _pytty_running=1
@@ -58,7 +78,10 @@ _pytty_preexec() {
         _pytty_urlencode "$1"
         builtin print -rn -- $'\e]133;C;cmdline_url='$REPLY$'\a'
     fi
-    _pytty_has title && builtin print -rn -- $'\e]2;'${1//[[:cntrl:]]/}$'\a'
+    if _pytty_has title; then
+        _pytty_command_title "$1" "$2"
+        builtin print -rn -- $'\e]2;'${REPLY//[[:cntrl:]]/}$'\a'
+    fi
 }
 
 # Install the hooks at the first prompt, after .zshrc, so they run around every theme's
