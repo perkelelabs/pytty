@@ -111,8 +111,11 @@ function Test-Pane([string] $Pane, [string] $What) {
     "ok: $What works"
 }
 
-# The folders of old versions that setup keeps next to the install folder.
-function Get-OldVersion { Get-ChildItem (Split-Path $installDir) -Directory -Filter 'pytty.pytty-setup-*' }
+# The folders of old versions that setup keeps next to the install folder. The uninstaller also
+# removes the folder above when it is empty.
+function Get-OldVersion {
+    Get-ChildItem (Split-Path $installDir) -Directory -Filter 'pytty.pytty-setup-*' -ErrorAction Ignore
+}
 
 # The user PATH as stored: unexpanded, with its registry type.
 function Get-UserPath {
