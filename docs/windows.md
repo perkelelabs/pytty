@@ -479,12 +479,15 @@ sidebar, so the rectangles of panes, dividers and title bars have its width in t
   installed fonts there: with a family that is only in `[font] files` the sidebar uses
   Cascadia Mono or Consolas.
 - The machines list shows when `machines(window)` has rows; the spaces are those of the
-  machine on screen. Both lists scroll together with the wheel.
+  machine on screen. Both lists scroll together with the wheel. A space whose tabs are all in
+  one git repository shows its PNG or ICO project favicon (SVG favicons are not drawn), and
+  all space names align in one column when any space has a favicon.
 - The agents list is below a divider and scrolls on its own. It shows the rows of
   `agents_list(window)`, so `[sidebar] agents_scope` and the order decide which agents and
   where: grouped has a heading row for each space (with `agents_scope = "all"` or
   `"window"`), priority a line between the agents that need the user and the others. A row
-  has the state symbol, the place, the program and the title of the task on up to two lines
+  has the state symbol, the vector icon of its agent program (in `SidebarLook::agent_icon_color`),
+  the place, the program and the title of the task on up to two lines
   (`SidebarFonts::title_lines` measures them); it is bold when the agent needs the user, and
   the row of the focused pane has the selection colour. With no agent it shows "no agents".
 - A click on an agent calls `activate_pane`; on a heading row it does the same with the pane

@@ -427,6 +427,22 @@ pub fn row_columns(row: Rect, font_px: f32, scale: Scale, trailing: usize) -> (R
     )
 }
 
+/// Reserve a square icon slot at the left of `area` (for a project favicon or agent icon),
+/// returning `(icon_rect, remaining_text_rect)`.
+pub fn icon_column(area: Rect, font_px: f32, scale: Scale) -> (Rect, Rect) {
+    let size = font_px.round().min((area.h - scale.px(2.0)).max(1.0));
+    let gap = (font_px * 0.35).round().max(scale.px(4.0));
+    let step = size + gap;
+    if area.w <= step {
+        return (Rect::new(area.x, area.y, 0.0, 0.0), area);
+    }
+    let y = area.y + ((area.h - size) / 2.0).round();
+    (
+        Rect::new(area.x, y, size, size),
+        Rect::new(area.x + step, area.y, area.w - step, area.h),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -707,5 +723,18 @@ mod tests {
             assert!(text.right() <= word.x);
             assert!(word.right() <= row.right());
         }
+    }
+
+    #[test]
+    fn icon_column_splits_square_icon_and_text_without_overlap() {
+        let row = Rect::new(0.0, 10.0, 200.0, 22.0);
+        let size = font_px(12.0, Scale(1.0));
+        let (_, name, _) = row_columns(row, size, Scale(1.0), 0);
+        let (icon, text) = icon_column(name, size, Scale(1.0));
+        assert_eq!(icon.w, icon.h);
+        assert!(icon.w > 0.0);
+        assert!(icon.y >= name.y && icon.bottom() <= name.bottom());
+        assert!(text.x > icon.right());
+        assert_eq!(text.right(), name.right());
     }
 }

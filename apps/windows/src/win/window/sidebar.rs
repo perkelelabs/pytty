@@ -3,13 +3,14 @@
 //! `paint::sidebar` draws it.
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use pytty_core::{
-    AgentPaneState, AgentsListRow, AgentsSort, MachineLink, MachineRow, MouseButton, PaneId,
-    STATE_CONTRAST, SidebarLook, SpaceId, TabId, Unavailable,
+    AgentIcon, AgentPaneState, AgentsListRow, AgentsSort, MachineLink, MachineRow, MouseButton,
+    PaneId, ProjectIcon, STATE_CONTRAST, SidebarLook, SpaceId, TabId, Unavailable,
 };
 use windows::Win32::Foundation::POINT;
-use windows::Win32::Graphics::Direct2D::ID2D1DeviceContext;
+use windows::Win32::Graphics::Direct2D::{ID2D1DeviceContext, ID2D1Factory1};
 use windows::Win32::Graphics::DirectWrite::IDWriteFactory;
 use windows::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
@@ -37,6 +38,7 @@ struct SpaceRow {
     number: usize,
     name: String,
     state: Option<AgentPaneState>,
+    icon: Option<Arc<ProjectIcon>>,
     active: bool,
 }
 
@@ -49,6 +51,8 @@ struct AgentRow {
     tab: Option<TabId>,
     /// `None` for a heading row.
     state: Option<AgentPaneState>,
+    /// Program icon; `None` for a heading row.
+    icon: Option<AgentIcon>,
     /// Where the agent is, or the text of a heading row.
     heading: String,
     /// The program, with the label that it sends.
@@ -204,6 +208,7 @@ impl Sidebar {
     pub fn draw(
         &mut self,
         dc: &ID2D1DeviceContext,
+        factory: &ID2D1Factory1,
         dwrite: &IDWriteFactory,
         scale: Scale,
         opacity: f32,
@@ -251,6 +256,8 @@ impl Sidebar {
                 target: false,
                 symbol: symbol(row.state, row.active),
                 number: None,
+                icon: None,
+                icon_column: false,
                 name: &row.name,
                 word: match row.link {
                     MachineLink::Here | MachineLink::Connected => "",
@@ -260,6 +267,10 @@ impl Sidebar {
                 },
                 dim: !matches!(row.link, MachineLink::Here | MachineLink::Connected),
             });
+        let has_space_icon = self
+            .spaces
+            .iter()
+            .any(|s| matches!(s.icon.as_deref(), Some(ProjectIcon::Pixels { .. })));
         let spaces =
             self.spaces
                 .iter()
@@ -272,6 +283,8 @@ impl Sidebar {
                     target: target == Some(i),
                     symbol: symbol(row.state, row.active || target == Some(i)),
                     number: Some(row.number),
+                    icon: row.icon.as_deref(),
+                    icon_column: has_space_icon,
                     name: &row.name,
                     word: "",
                     dim: agent_drag.is_some_and(|(_, d)| d.refuse.contains(&row.id)),
@@ -285,6 +298,7 @@ impl Sidebar {
             .map(|(i, (row, place))| SidebarAgent {
                 place: *place,
                 symbol: symbol(row.state, row.focused),
+                icon: row.icon,
                 heading: &row.heading,
                 about: &row.about,
                 title: &row.title,
@@ -313,6 +327,7 @@ impl Sidebar {
         });
         paint::sidebar(
             dc,
+            factory,
             dwrite,
             fonts,
             &SidebarView {
@@ -422,6 +437,7 @@ impl Window {
                         id: s.id,
                         number: s.number,
                         name: s.name,
+                        icon: s.icon,
                     })
                     .collect();
                 let focused = ws.focused_pane(self.core);
@@ -433,6 +449,7 @@ impl Window {
                             pane: heading.space.and_then(|space| ws.space_pane(space)),
                             tab: None,
                             state: None,
+                            icon: None,
                             heading: heading.title,
                             about: String::new(),
                             title: String::new(),
@@ -442,6 +459,7 @@ impl Window {
                             pane: Some(row.pane),
                             tab: row.tab,
                             state: Some(row.agent.state),
+                            icon: Some(row.agent.icon()),
                             about: row.agent.subtitle(),
                             heading: row.heading,
                             title: row.title.unwrap_or_default(),
