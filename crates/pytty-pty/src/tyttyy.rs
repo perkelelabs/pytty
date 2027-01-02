@@ -116,11 +116,17 @@ pub struct SessionSummary {
     pub viewer_count: u32,
     /// The last report of the program, or of a client ([`crate::PtyMaster::tyttyy_report_status`]).
     pub status: Option<StatusReport>,
+    /// When the work that `status` tells of last began, ended or began to need the user
+    /// (Unix time in ms of the host). 0: not known, or a `tyttyy` before 1.8.
+    pub status_unix_ms: u64,
     pub offset: u64,
     pub title: String,
     pub foreground_process: Option<String>,
     pub echo_enabled: bool,
 }
+
+/// The report that a session keeps, and its [`SessionSummary::status_unix_ms`].
+pub type KeptStatus = (Option<StatusReport>, u64);
 
 impl SessionSummary {
     /// Whether it is the short-lived session of [`TyttyyConnection::put_file`], which no
@@ -329,6 +335,16 @@ impl<'a> Dec<'a> {
             msg: self.opt_str()?,
         }))
     }
+    /// The time at the end of a message, which a `tyttyy` before 1.8 does not send.
+    fn status_time(&mut self) -> io::Result<u64> {
+        if self.0.len() >= 8 { self.u64() } else { Ok(0) }
+    }
+    /// A summary with its time directly after it.
+    fn timed_summary(&mut self) -> io::Result<SessionSummary> {
+        let mut summary = self.summary()?;
+        summary.status_unix_ms = self.status_time()?;
+        Ok(summary)
+    }
     fn summary(&mut self) -> io::Result<SessionSummary> {
         let id = self.str()?;
         let name = self.opt_str()?;
@@ -374,6 +390,7 @@ impl<'a> Dec<'a> {
             has_writer,
             viewer_count,
             status,
+            status_unix_ms: 0,
             offset,
             title,
             foreground_process,
@@ -475,6 +492,7 @@ enum Reply {
     StatusChanged {
         session: String,
         status: Option<StatusReport>,
+        status_unix_ms: u64,
     },
     AttachedChanged,
     AgentLog(AgentLog),
@@ -495,12 +513,15 @@ fn decode_reply(tag: u8, body: &[u8]) -> io::Result<Option<Reply>> {
         },
         2 => Reply::Ok,
         3 => Reply::Failed(d.str()?),
-        4 => Reply::Spawned(Box::new(d.summary()?)),
+        4 => Reply::Spawned(Box::new(d.timed_summary()?)),
         5 => {
             let count = d.u32()? as usize;
             let mut items = Vec::with_capacity(count.min(1024));
             for _ in 0..count {
                 items.push(d.summary()?);
+            }
+            for item in &mut items {
+                item.status_unix_ms = d.status_time()?;
             }
             Reply::Sessions(items)
         }
@@ -570,7 +591,7 @@ fn decode_reply(tag: u8, body: &[u8]) -> io::Result<Option<Reply>> {
             size: d.size()?,
         },
         103 => match d.u8()? {
-            1 => Reply::Created(Box::new(d.summary()?)),
+            1 => Reply::Created(Box::new(d.timed_summary()?)),
             2 => Reply::Exited {
                 session: d.str()?,
                 status: d.exit_status()?,
@@ -578,6 +599,7 @@ fn decode_reply(tag: u8, body: &[u8]) -> io::Result<Option<Reply>> {
             3 => Reply::StatusChanged {
                 session: d.str()?,
                 status: d.opt_status_report()?,
+                status_unix_ms: d.status_time()?,
             },
             4 => {
                 let _ = d.str()?;
@@ -622,7 +644,7 @@ pub(crate) enum StreamItem {
     Data(Vec<u8>),
     Resize(PtySize),
     /// The report that the session keeps now.
-    Status(Option<StatusReport>),
+    Status(Option<StatusReport>, u64),
 }
 
 struct SessionStreamState {
@@ -818,7 +840,7 @@ pub struct TyttyyConnection {
     early_unsolicited: Mutex<Vec<Reply>>,
     last_summary_refresh: Mutex<Option<Instant>>,
     /// The offset and the status of each session, for [`Self::kept_status`].
-    kept_statuses: Mutex<HashMap<String, (u64, Option<StatusReport>)>>,
+    kept_statuses: Mutex<HashMap<String, (u64, KeptStatus)>>,
 }
 
 struct AttachGuard<'a>(&'a TyttyyConnection);
@@ -1353,7 +1375,8 @@ impl TyttyyConnection {
             let mut st = bridge.state.lock();
             // Newer output can have a newer report.
             if st.offset <= summary.offset {
-                st.chunks.push_back(StreamItem::Status(summary.status));
+                st.chunks
+                    .push_back(StreamItem::Status(summary.status, summary.status_unix_ms));
                 bridge.cv.notify_all();
             }
         }
@@ -1569,10 +1592,15 @@ impl TyttyyConnection {
                 drop(st);
                 let _ = self.send_ack(&session, offset);
             }
-            Reply::StatusChanged { status, .. } => {
+            Reply::StatusChanged {
+                status,
+                status_unix_ms,
+                ..
+            } => {
                 // In the order of the output, which can have a newer report.
                 let mut st = b.state.lock();
-                st.chunks.push_back(StreamItem::Status(status));
+                st.chunks
+                    .push_back(StreamItem::Status(status, status_unix_ms));
                 b.cv.notify_all();
             }
             Reply::Exited { status, .. } => {
@@ -1758,15 +1786,15 @@ impl TyttyyConnection {
         }
     }
 
-    /// The report that `session` keeps, when its output is at `offset` or later; the outer
+    /// The report that `session` keeps and its time, when its output is at `offset` or later; the outer
     /// `None` when the host does not tell. One list of the sessions serves all panes of a
     /// launch, except those whose program wrote something after it.
-    fn kept_status(self: &Arc<Self>, session: &str, offset: u64) -> Option<Option<StatusReport>> {
+    fn kept_status(self: &Arc<Self>, session: &str, offset: u64) -> Option<KeptStatus> {
         let mut kept = self.kept_statuses.lock();
         if kept.get(session).is_none_or(|(at, _)| *at < offset) {
             let list = self.sessions().ok()?;
             *kept = (list.into_iter())
-                .map(|s| (s.id, (s.offset, s.status)))
+                .map(|s| (s.id, (s.offset, (s.status, s.status_unix_ms))))
                 .collect();
         }
         // Not twice: a report of a client does not change the offset.
@@ -2103,8 +2131,8 @@ impl TyttyyReader {
                 .or_else(|| st.chunks.pop_front());
             match item {
                 Some(StreamItem::Resize(size)) => return Ok(crate::ReadEvent::Resize(size)),
-                Some(StreamItem::Status(status)) => {
-                    return Ok(crate::ReadEvent::Status(status));
+                Some(StreamItem::Status(status, time)) => {
+                    return Ok(crate::ReadEvent::Status(status, time));
                 }
                 Some(StreamItem::Data(chunk)) => {
                     drop(st);
@@ -2128,7 +2156,7 @@ impl Read for TyttyyReader {
         loop {
             match self.read_or_resize(buf)? {
                 crate::ReadEvent::Data(n) => return Ok(n),
-                crate::ReadEvent::Resize(_) | crate::ReadEvent::Status(_) => continue,
+                crate::ReadEvent::Resize(_) | crate::ReadEvent::Status(..) => continue,
                 crate::ReadEvent::Eof => return Ok(0),
             }
         }
@@ -2294,7 +2322,7 @@ impl TyttyyMaster {
     }
 
     /// See [`TyttyyConnection::kept_status`].
-    pub(crate) fn kept_status(&self) -> Option<Option<StatusReport>> {
+    pub(crate) fn kept_status(&self) -> Option<KeptStatus> {
         let offset = self.bridge.state.lock().offset;
         self.bridge.conn.kept_status(&self.bridge.id, offset)
     }
@@ -2536,10 +2564,14 @@ mod tests {
         event.opt_str(idle.app.as_deref());
         event.opt_str(None);
         event.opt_str(None);
+        // Before 1.8 the message ends here.
+        let old = decode_reply(103, &event.0).unwrap().unwrap();
+        event.u64(7);
 
         conn.handle_unsolicited(output(1, b"a"));
         conn.handle_unsolicited(decode_reply(103, &event.0).unwrap().unwrap());
         conn.handle_unsolicited(output(2, b"b"));
+        conn.handle_unsolicited(old);
         bridge.state.lock().eof = true;
 
         let mut reader = TyttyyReader {
@@ -2550,8 +2582,9 @@ mod tests {
         let mut buf = [0u8; 8];
         let mut next = || reader.read_or_resize(&mut buf).unwrap();
         assert_eq!(next(), crate::ReadEvent::Data(1));
-        assert_eq!(next(), crate::ReadEvent::Status(Some(idle)));
+        assert_eq!(next(), crate::ReadEvent::Status(Some(idle.clone()), 7));
         assert_eq!(next(), crate::ReadEvent::Data(1));
+        assert_eq!(next(), crate::ReadEvent::Status(Some(idle), 0));
         assert_eq!(next(), crate::ReadEvent::Eof);
     }
 

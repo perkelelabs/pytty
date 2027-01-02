@@ -76,7 +76,7 @@ impl Answers<'_> {
                 loop {
                     match st.chunks.pop_front()? {
                         super::StreamItem::Data(data) => break Some(data),
-                        super::StreamItem::Resize(_) | super::StreamItem::Status(_) => continue,
+                        super::StreamItem::Resize(_) | super::StreamItem::Status(..) => continue,
                     }
                 }
             });

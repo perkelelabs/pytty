@@ -127,7 +127,7 @@ impl AnyMaster {
         }
     }
 
-    pub(crate) fn tyttyy_kept_status(&self) -> Option<Option<StatusReport>> {
+    pub(crate) fn tyttyy_kept_status(&self) -> Option<crate::tyttyy::KeptStatus> {
         match self {
             Self::ConPty(_) => None,
             Self::Tyttyy(master) => master.kept_status(),

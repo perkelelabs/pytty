@@ -506,6 +506,8 @@ struct Shared {
     focused: AtomicBool,
     commands: Mutex<CommandTracker>,
     status: Mutex<StatusTracker>,
+    /// See [`Session::work_time`].
+    work_time: AtomicU64,
     clipboard: Mutex<ClipboardReads>,
     remote: Mutex<HostTracker>,
     /// Reads of output so far, for telling idle sessions ([`Compressor`]).
@@ -606,6 +608,7 @@ impl Shared {
                 notify_only_unfocused: true,
             }),
             status: Mutex::new(StatusTracker::default()),
+            work_time: AtomicU64::new(0),
             clipboard: Mutex::new(ClipboardReads {
                 policy: Osc52Read::Ask,
                 writes: true,
@@ -1431,9 +1434,9 @@ impl Session {
                 }
             }
             shared.initial_replay_remaining.store(0, Ordering::Release);
-            if !shared.status.lock().snapshot().records.is_empty()
-                && let Some(kept) = pty.master.tyttyy_kept_status()
-            {
+            // Also without a record: the program can be idle after work that no client saw.
+            if let Some((kept, time)) = pty.master.tyttyy_kept_status() {
+                shared.work_time.store(time, Ordering::Release);
                 let kept = kept.and_then(from_tyttyy_report);
                 shared.update_status(|status| status.resume(kept.as_ref()));
             }
@@ -2944,6 +2947,13 @@ impl Session {
             .update_status(|status| status.apply(&VtEvent::ProgramStatus(report)));
     }
 
+    /// When the work of the agent in the pane last began, ended or began to need the user
+    /// (Unix time in ms), as its `tyttyy` session keeps it for all devices. 0: not known.
+    /// [`Event::StatusChanged`] tells of a change.
+    pub(crate) fn work_time(&self) -> u64 {
+        self.shared.work_time.load(Ordering::Acquire)
+    }
+
     /// What the pane's programs report about their state (see [`Event::StatusChanged`]).
     pub fn status(&self) -> PaneStatus {
         self.shared.status.lock().snapshot()
@@ -4208,8 +4218,8 @@ impl Pipeline {
                     self.apply_stream_resize(size);
                     continue;
                 }
-                Ok(pytty_pty::ReadEvent::Status(kept)) => {
-                    self.apply_stream_status(kept);
+                Ok(pytty_pty::ReadEvent::Status(kept, time)) => {
+                    self.apply_stream_status(kept, time);
                     continue;
                 }
                 Ok(pytty_pty::ReadEvent::Data(n)) => n,
@@ -4242,7 +4252,11 @@ impl Pipeline {
 
     /// A `tyttyy` session keeps another report now, in stream order. Reports of the program
     /// are in the output too: this is for a result that the user saw on another device.
-    fn apply_stream_status(&self, kept: Option<StatusReport>) {
+    fn apply_stream_status(&self, kept: Option<StatusReport>, time: u64) {
+        if self.shared.work_time.swap(time, Ordering::AcqRel) != time {
+            // The order of the agents can change while their status stays.
+            self.shared.update_status(|_| true);
+        }
         let kept = match kept.map(from_tyttyy_report) {
             // A state that this version does not know.
             Some(None) => return,

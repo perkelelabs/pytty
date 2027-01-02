@@ -524,8 +524,9 @@ impl From<ProgramError> for io::Error {
 pub enum ReadEvent {
     Data(usize),
     Resize(PtySize),
-    /// The report that a `tyttyy` session keeps now, from its program or from a client.
-    Status(Option<tyttyy::StatusReport>),
+    /// The report that a `tyttyy` session keeps now, from its program or from a client,
+    /// and its time ([`tyttyy::SessionSummary::status_unix_ms`]).
+    Status(Option<tyttyy::StatusReport>, u64),
     Eof,
 }
 
@@ -853,7 +854,7 @@ impl PtyMaster {
     /// If backed by `tyttyy`, the status report that the session keeps (`Some(None)`: it
     /// keeps none). It can be newer than the last one in the output: see
     /// [`Self::tyttyy_report_status`].
-    pub fn tyttyy_kept_status(&self) -> Option<Option<tyttyy::StatusReport>> {
+    pub fn tyttyy_kept_status(&self) -> Option<tyttyy::KeptStatus> {
         self.0.tyttyy_kept_status()
     }
 
