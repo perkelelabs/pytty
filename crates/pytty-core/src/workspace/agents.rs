@@ -403,6 +403,8 @@ struct PaneWork {
     is_agent: bool,
     /// The shell showed a prompt in this batch of events.
     prompted: bool,
+    /// [`crate::Session::work_time`]; 0: not known.
+    host_time: u64,
 }
 
 /// State of a consecutive `first_agent` priority cycle.
@@ -527,8 +529,9 @@ impl AgentPanes {
     /// Follow all `panes` at the `time` of the batch ([`AgentPanes::batch_time`]). Work that
     /// begins or ends, or that needs the user for another reason, makes a pane the newest
     /// one. A result that the user saw keeps the time of its end, so to look at a pane does
-    /// not change its place among the idle ones. The work goes when its agent ends. Whether a
-    /// time changed.
+    /// not change its place among the idle ones. The work goes when its agent ends. The time
+    /// that the host keeps comes first: it has also the work that this pytty did not see.
+    /// Whether a time changed.
     fn update_work(&mut self, panes: impl Iterator<Item = PaneWork>, time: u64) -> bool {
         use AgentPaneState::{Idle, Unknown, Working};
         let mut changed = false;
@@ -539,6 +542,7 @@ impl AgentPanes {
             state,
             is_agent,
             prompted,
+            host_time,
         } in panes
         {
             let last = self.work.get(&pane).copied();
@@ -552,7 +556,8 @@ impl AgentPanes {
                 }
                 continue;
             }
-            if let Some(last) = last
+            if host_time == 0
+                && let Some(last) = last
                 && last.restored
                 && state == Unknown
             {
@@ -566,6 +571,10 @@ impl AgentPanes {
                 continue;
             }
             let since = match (last, state) {
+                _ if host_time != 0 => {
+                    changed |= last.is_none_or(|last| last.since != host_time);
+                    host_time
+                }
                 // The worker can still have the name of the agent that ended: the next agent
                 // does not get its time.
                 (_, Unknown) if prompted => {
@@ -604,11 +613,15 @@ impl AgentPanes {
         pane: PaneId,
         next_state: AgentPaneState,
         is_agent: bool,
+        host_time: u64,
         time: u64,
     ) -> (Reverse<u64>, bool) {
         let last = self.work.get(&pane).copied();
         let known = last.filter(|last| last.state == AgentPaneState::Done);
-        let since = known.map_or(time, |last| last.since);
+        let since = match host_time {
+            0 => known.map_or(time, |last| last.since),
+            host_time => host_time,
+        };
         self.newest = self.newest.max(since);
         if is_agent {
             self.work.insert(
@@ -1193,7 +1206,9 @@ impl Workspace {
             let time = self.agents_batch_time();
             let state = self.pane_state(pane).unwrap_or(AgentPaneState::Unknown);
             let is_agent = self.is_agent_pane(pane);
-            let (recency, dirty) = self.agent_panes.note_seen_done(pane, state, is_agent, time);
+            let host_time = self.session(pane).map_or(0, Session::work_time);
+            let (recency, dirty) =
+                (self.agent_panes).note_seen_done(pane, state, is_agent, host_time, time);
             self.agent_panes.held = Some(HeldAgent { pane, recency });
             self.agent_panes.revision += 1;
             self.checkpoint_dirty |= dirty;
@@ -1535,6 +1550,7 @@ impl Workspace {
                         state: self.pane_state(pane)?,
                         is_agent: self.is_agent_pane(pane),
                         prompted: prompted.contains(&pane),
+                        host_time: self.session(pane)?.work_time(),
                     })
                 })
                 .collect();
@@ -1872,6 +1888,7 @@ mod tests {
             state,
             is_agent: true,
             prompted: false,
+            host_time: 0,
         })
     }
 
@@ -1943,12 +1960,43 @@ mod tests {
                 state: Unknown,
                 is_agent,
                 prompted,
+                host_time: 0,
             };
             assert!(panes.update_work([ended].into_iter(), 50));
             assert_eq!(panes.recency(pane).0, 0);
             assert_eq!(panes.saved_work(pane), None);
             assert_eq!(panes.newest, 30, "a removal is no new work");
         }
+    }
+
+    /// The time that a `tyttyy` session keeps is the same on all devices: it also counts
+    /// for a pane that was idle when this pytty saw it for the first time.
+    #[test]
+    fn the_time_of_the_host_comes_first() {
+        use AgentPaneState::{Done, Idle};
+        let pane = PaneId::from_raw(1);
+        let of = |state, host_time| {
+            [PaneWork {
+                pane,
+                state,
+                is_agent: true,
+                prompted: false,
+                host_time,
+            }]
+            .into_iter()
+        };
+        let mut panes = AgentPanes::default();
+        panes.restore_work(pane, "idle", 5);
+        assert!(panes.update_work(of(Idle, 20), 90), "worked while away");
+        assert_eq!(panes.recency(pane).0, 20);
+        assert!(!panes.update_work(of(Idle, 20), 91));
+        assert!(panes.update_work(of(Done, 30), 92));
+        assert_eq!(
+            panes.note_seen_done(pane, Idle, true, 30, 93).0,
+            Reverse(30)
+        );
+        assert!(!panes.update_work(of(Idle, 30), 94));
+        assert_eq!(panes.recency(pane).0, 30);
     }
 
     #[test]
@@ -1964,6 +2012,7 @@ mod tests {
                     state,
                     is_agent: true,
                     prompted: true,
+                    host_time: 0,
                 };
                 assert!(!panes.update_work([prompt].into_iter(), time));
                 assert_eq!(panes.recency(pane).0, 30, "{state:?}");
@@ -1978,7 +2027,7 @@ mod tests {
         let mut panes = AgentPanes::default();
         assert!(panes.update_work(agents([(pane, Working)]), 30));
         assert_eq!(
-            panes.note_seen_done(pane, Unknown, false, 40),
+            panes.note_seen_done(pane, Unknown, false, 0, 40),
             (Reverse(40), true)
         );
         assert_eq!(panes.saved_work(pane), None);
@@ -2003,6 +2052,7 @@ mod tests {
                 state: Unknown,
                 is_agent,
                 prompted,
+                host_time: 0,
             };
             assert_eq!(panes.update_work([work].into_iter(), 40), changed);
             assert_eq!(panes.recency(pane).0, since);
@@ -2015,7 +2065,7 @@ mod tests {
         let [a, b] = [1, 2].map(PaneId::from_raw);
         let mut panes = AgentPanes::default();
         let time = panes.batch_time(30);
-        panes.note_seen_done(a, Idle, true, time);
+        panes.note_seen_done(a, Idle, true, 0, time);
         assert!(panes.update_work(agents([(a, Idle), (b, Done)]), time));
         assert_eq!(panes.recency(a), Reverse(30));
         assert_eq!(panes.recency(a), panes.recency(b));
@@ -2029,7 +2079,7 @@ mod tests {
         let [a, b] = [1, 2].map(PaneId::from_raw);
         let mut panes = AgentPanes::default();
         assert_eq!(
-            panes.note_seen_done(a, Idle, true, TIME),
+            panes.note_seen_done(a, Idle, true, 0, TIME),
             (Reverse(TIME), true)
         );
         assert_eq!(panes.saved_work(a), Some(("idle".to_owned(), TIME)));
@@ -2038,7 +2088,7 @@ mod tests {
         let mut panes = AgentPanes::default();
         assert!(panes.update_work(agents([(b, Done)]), TIME));
         assert_eq!(
-            panes.note_seen_done(b, Idle, true, TIME + 50_000),
+            panes.note_seen_done(b, Idle, true, 0, TIME + 50_000),
             (Reverse(TIME), false)
         );
         assert_eq!(panes.saved_work(b), Some(("idle".to_owned(), TIME)));

@@ -11,12 +11,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use pytty_core::{
-    Action, CellPoint, Config, Direction, Event, FileToSend, GridSize, HostConfig, MachineLink,
-    Mods, MouseAction, MouseButton, MouseEvent, Notify, OwnMachine, ProgramState, Session,
-    SessionConfig, SpawnOptions, TabMoveState, Unavailable, Workspace, WorkspaceEvent,
+    Action, AgentsSort, CellPoint, Config, Direction, Event, FileToSend, GridSize, HostConfig,
+    MachineLink, Mods, MouseAction, MouseButton, MouseEvent, Notify, OwnMachine, ProgramState,
+    Session, SessionConfig, SpawnOptions, TabMoveState, Unavailable, Workspace, WorkspaceEvent,
 };
 use pytty_pty::PtySize;
-use pytty_pty::tyttyy::{Role, TyttyyConnection};
+use pytty_pty::tyttyy::{Role, SessionSummary, TyttyyConnection};
 
 static DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
 static ENV_LOCK: Mutex<()> = Mutex::new(());
@@ -494,6 +494,79 @@ fn a_seen_result_stays_seen_after_a_reattach() {
 
     let (ws, agent, _) = restart(ws);
     wait_for_state(&ws, agent, ProgramState::Idle);
+}
+
+/// Two agents worked while this device was away: it has no times of its own, and gets the
+/// order from the sessions. Needs `tyttyy` 1.8.
+#[test]
+fn a_device_that_was_away_has_the_newest_work_first() {
+    let Ok(bin) = find_tyttyy_bin() else {
+        eprintln!("skipping: tyttyy binary not present");
+        return;
+    };
+    let state = TempState::new("order");
+    let restore_dir = state.dir.join("workspace");
+    std::fs::create_dir_all(&restore_dir).unwrap();
+    let mut cfg = Config::default();
+    cfg.restore.enabled = true;
+    cfg.restore.processes = true;
+    cfg.sidebar.agents_sort = AgentsSort::Priority;
+
+    let agent = |seconds: u32| SpawnOptions {
+        host: Some("local".into()),
+        command: Some(vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            format!(
+                "printf '\\033]7501;state=working:app=claude\\007'; sleep {seconds}
+                printf '\\033]7501;state=idle:app=claude\\007'; sleep 60"
+            ),
+        ]),
+        ..SpawnOptions::default()
+    };
+    let (mut ws, _) = Workspace::new(cfg.clone(), Arc::new(|_: Notify| {}));
+    let win = ws.open_window_with(None, &agent(1)).unwrap();
+    let first = ws.focused_pane(win).unwrap();
+    assert!(ws.perform_with(Action::NewTab, first, &agent(2)).unwrap());
+    ws.save_session(&restore_dir, false).unwrap();
+    drop(ws);
+
+    let conn = TyttyyConnection::connect("local", vec![bin, "serve".into()]).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let sessions = conn.sessions().unwrap();
+        let idle = |s: &&SessionSummary| s.status.as_ref().is_some_and(|status| status.state == 0);
+        if sessions.iter().filter(idle).count() == 2 {
+            if sessions.iter().any(|s| s.status_unix_ms == 0) {
+                eprintln!("skipping: tyttyy before 1.8");
+                return;
+            }
+            break;
+        }
+        assert!(Instant::now() < deadline, "{sessions:?}");
+        thread::sleep(Duration::from_millis(50));
+    }
+
+    let saved = restore_dir.join("session.toml");
+    let text = std::fs::read_to_string(&saved).unwrap();
+    let without_times: Vec<&str> = (text.lines())
+        .filter(|line| !line.trim_start().starts_with("agent_s"))
+        .collect();
+    std::fs::write(&saved, without_times.join("\n")).unwrap();
+    let (mut ws, _) = Workspace::new(cfg, Arc::new(|_: Notify| {}));
+    let win = ws.restore_session(&restore_dir).unwrap()[0];
+    let tabs = ws.snapshot(win).unwrap().tabs;
+    let newest_first: Vec<_> = tabs.iter().rev().map(|tab| tab.focused).collect();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        ws.poll_events();
+        let rows: Vec<_> = ws.agent_panes(win).iter().map(|row| row.pane).collect();
+        if rows == newest_first {
+            return;
+        }
+        assert!(Instant::now() < deadline, "{rows:?}, want {newest_first:?}");
+        thread::sleep(Duration::from_millis(25));
+    }
 }
 
 #[test]

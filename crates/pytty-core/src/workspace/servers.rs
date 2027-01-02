@@ -411,6 +411,7 @@ mod tests {
             has_writer: false,
             viewer_count: 0,
             status: None,
+            status_unix_ms: 0,
             offset: 0,
             title: title.to_owned(),
             foreground_process: Some("claude".to_owned()),
